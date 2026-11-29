@@ -1,16 +1,56 @@
 """The desktop's local, length-prefixed IPC. No agent process is launched here."""
 import json
+import logging
 import socket
 import struct
 import threading
+import time
 import uuid
 from concurrent.futures import Future, TimeoutError
 
-from bridge.clients.codex.transport import connect_stream
+from bridge.clients.codex.transport import connect_stream, connection_failure_code
 
 
 class IPCError(Exception):
     pass
+
+
+class IPCConnectionError(IPCError):
+    """An observed failure before a desktop connection was established."""
+    def __init__(self, message, code, *, retryable=True, stage='connect', os_error=None):
+        super().__init__(message)
+        self.code = code
+        self.retryable = retryable
+        self.stage = stage
+        self.os_error = os_error
+
+
+def connection_error(error):
+    code = connection_failure_code(error)
+    os_error = getattr(error, 'winerror', None) or error.errno
+    retryable = True
+    if code == 'desktop_endpoint_missing':
+        message = '未找到 Codex 桌面控制通道。请确认 Codex 已运行；如果已经运行，当前桌面版本可能未提供此连接通道，请更新兼容的手机连接组件后重试。'
+        retryable = False
+    elif code == 'desktop_access_denied':
+        message = '无法访问 Codex 桌面连接通道，请检查是否与 Codex 使用同一系统用户和权限级别后重试。'
+        retryable = False
+    elif code == 'desktop_endpoint_busy':
+        message = 'Codex 桌面连接通道繁忙，请稍后重新连接。'
+    else:
+        message = '连接 Codex 桌面通道失败，请检查电脑端后重新连接。'
+    return IPCConnectionError(message, code, retryable=retryable, os_error=os_error)
+
+
+# Both versions use conversationState snapshots and revisioned Immer patches.
+# Keep this allowlist explicit: an unknown desktop schema is not safe to apply.
+DESKTOP_STREAM_VERSIONS = frozenset((11, 13))
+
+
+def validate_stream_version(version):
+    if type(version) is not int or version not in DESKTOP_STREAM_VERSIONS:
+        received = str(version) if type(version) is int else '未知'
+        raise IPCError(f'Codex 桌面会话协议版本不兼容（收到 {received}，支持 11、13）；请更新手机连接组件后重连。')
 
 
 class DesktopIPC:
@@ -36,6 +76,8 @@ class DesktopIPC:
         self.path = str(path)
         self.on_event = on_event or (lambda event: None)
         self.on_disconnect = on_disconnect or (lambda: None)
+        self.connection_error = None
+        self.retry_at = 0
         self.socket = None
         self.client_id = None
         self.pending = {}
@@ -43,22 +85,47 @@ class DesktopIPC:
         self.write_lock = threading.Lock()
         self.connect_lock = threading.Lock()
 
+    def allow_retry(self):
+        """A user reconnect may recheck an endpoint after the desktop changed."""
+        with self.lock:
+            self.connection_error = None
+            self.retry_at = 0
+
+    def _failed_connection(self, error):
+        with self.lock:
+            self.connection_error = error
+            self.retry_at = time.monotonic() + 15
+        logging.getLogger(__name__).warning(
+            "Desktop IPC unavailable code=%s stage=%s os_error=%s",
+            error.code, error.stage, error.os_error)
+
     def connect(self):
         with self.connect_lock:
             if self.client_id and self.socket:
                 return
+            with self.lock:
+                previous = self.connection_error
+                if previous and (not previous.retryable or time.monotonic() < self.retry_at):
+                    raise previous
             try:
                 sock = connect_stream(self.path)
             except OSError as exc:
-                raise IPCError("桌面 App 未连接，请打开 Codex App。") from exc
+                failure = connection_error(exc)
+                self._failed_connection(failure)
+                raise failure from exc
             self.socket = sock
             threading.Thread(target=self._read_loop, args=(sock,), daemon=True).start()
             try:
                 result = self.request("initialize", {"clientType": "codex-mobile-bridge"}, timeout=5)
                 self.client_id = result["result"]["clientId"]
-            except Exception:
+                self.allow_retry()
+            except Exception as exc:
                 self.close()
-                raise
+                failure = IPCConnectionError(
+                    '已找到 Codex 桌面连接通道，但初始化连接失败；请检查桌面版本与手机组件是否兼容后重试。',
+                    'desktop_handshake_failed', stage='initialize')
+                self._failed_connection(failure)
+                raise failure from exc
 
     def _send(self, message):
         data = json.dumps(message, ensure_ascii=False, separators=(",", ":")).encode()
@@ -147,8 +214,10 @@ class DesktopIPC:
                     targets = message.get("targetClientIds")
                     if not targets or self.client_id in targets:
                         self.on_event(message)
-        except (OSError, EOFError, ValueError, IPCError):
-            pass
+        except (OSError, EOFError, ValueError, IPCError) as exc:
+            logging.getLogger(__name__).warning(
+                "Desktop IPC read stopped cause=%s os_error=%s",
+                type(exc).__name__, getattr(exc, 'winerror', None) or getattr(exc, 'errno', None))
         finally:
             disconnected = False
             with self.lock:

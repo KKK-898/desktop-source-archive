@@ -11,7 +11,7 @@ use serde_json::Value;
 #[path = "model_metadata.rs"]
 mod model_metadata;
 pub(crate) use model_metadata::{
-    builtin_model_metadata, builtin_model_metadata_catalog, provider_presets,
+    builtin_model_metadata, builtin_model_metadata_catalog, builtin_model_metadata_source, provider_presets,
     resolved_model_metadata,
 };
 
@@ -192,6 +192,47 @@ pub(crate) fn is_codex_conversation_model(model: &str) -> bool {
         .any(|name| release(&canonical, name))
 }
 
+// Anthropic's model comparison lists the context window separately for each
+// release: https://platform.claude.com/docs/en/models/overview
+const CLAUDE_1M: &[&str] = &[
+    "claude-fable-5", "claude-fable-5-1", "claude-fable-5-2",
+    "claude-mythos-5", "claude-mythos-5-1", "claude-mythos-5-2",
+    "claude-opus-5", "claude-opus-5-5", "claude-sonnet-5", "claude-sonnet-5-5",
+    "claude-haiku-5-5", "claude-opus-4-8", "claude-opus-4-7", "claude-opus-4-6",
+    "claude-sonnet-4-6",
+];
+const CLAUDE_200K: &[&str] = &[
+    "claude-sonnet-4-5", "claude-haiku-4-5", "claude-opus-4-5",
+    "claude-opus-4-1", "claude-opus-4", "claude-sonnet-4",
+];
+
+pub(crate) fn claude_model_context_window(model: &str) -> Option<u64> {
+    let (base, _) = super::claude_model_base(model);
+    let canonical = canonical_model_name(base);
+    let model = canonical.strip_prefix("anthropic/").unwrap_or(&canonical);
+    if !model.starts_with("claude-") {
+        return None;
+    }
+    // Accept the dotted model version used by some relays. Preserve all other
+    // separators so a custom namespace or unrelated variant cannot match.
+    let mut model = super::canonical_claude_model(model);
+    if let Some(dot) = model.find('.') {
+        let before = model.as_bytes().get(dot.wrapping_sub(1));
+        let after = model.as_bytes().get(dot + 1);
+        if before.is_some_and(u8::is_ascii_digit) && after.is_some_and(u8::is_ascii_digit) {
+            model.replace_range(dot..=dot, "-");
+        }
+    }
+    [(CLAUDE_1M, 1_000_000), (CLAUDE_200K, 200_000)]
+        .into_iter()
+        .find(|(names, _)| names.iter().any(|name| release(&model, name)))
+        .map(|(_, window)| window)
+}
+
+pub(crate) fn claude_model_ids() -> impl Iterator<Item = &'static str> {
+    CLAUDE_1M.iter().chain(CLAUDE_200K).copied()
+}
+
 pub(crate) fn fallback_capabilities(model: &str) -> ModelCapabilities {
     if let Some(capabilities) = builtin_model_metadata(model)
         .as_ref()
@@ -227,35 +268,8 @@ pub(crate) fn fallback_capabilities(model: &str) -> ModelCapabilities {
     if m == "gpt-5.3-codex-spark" {
         return ModelCapabilities::known(128_000, false, false);
     }
-    if [
-        "claude-fable-5",
-        "claude-fable-5.1",
-        "claude-mythos-5",
-        "claude-mythos-5.1",
-        "claude-opus-5",
-        "claude-sonnet-5",
-        "claude-opus-4-8",
-        "claude-opus-4-7",
-        "claude-opus-4-6",
-        "claude-sonnet-4-6",
-    ]
-    .iter()
-    .any(|name| release(m, name))
-    {
-        return ModelCapabilities::known(1_000_000, true, false);
-    }
-    if [
-        "claude-sonnet-4-5",
-        "claude-haiku-4-5",
-        "claude-opus-4-5",
-        "claude-opus-4-1",
-        "claude-opus-4",
-        "claude-sonnet-4",
-    ]
-    .iter()
-    .any(|name| release(m, name))
-    {
-        return ModelCapabilities::known(200_000, true, false);
+    if let Some(window) = claude_model_context_window(m) {
+        return ModelCapabilities::known(window, true, false);
     }
     if release(m, "grok-4.5") {
         return ModelCapabilities::known(500_000, true, false);
@@ -313,6 +327,21 @@ pub(crate) fn fallback_capabilities(model: &str) -> ModelCapabilities {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn claude_windows_match_releases_and_dated_snapshots() {
+        for model in ["claude-fable-5", "claude-fable-5.1", "claude-fable-5-2",
+            "claude-mythos-5-1-20261001", "claude-mythos-5.2", "claude-opus-5-5",
+            "claude-sonnet-5-5", "claude-haiku-5-5", "anthropic/claude-opus-4.6"] {
+            assert_eq!(claude_model_context_window(model), Some(1_000_000), "{model}");
+        }
+        assert_eq!(claude_model_context_window("claude-opus-fable-5 [1M]"), Some(1_000_000));
+        assert_eq!(claude_model_context_window("anthropic/claude-opus-4.6-20260301[1m]"), Some(1_000_000));
+        assert_eq!(claude_model_context_window("claude-haiku-4-5-2025-10-01[1m]"), Some(200_000));
+        for model in ["other/claude-opus-5", "claude-fable-5-custom", "claude-haiku-5-1", "claude-private[1m]"] {
+            assert_eq!(claude_model_context_window(model), None, "{model}");
+        }
+    }
 
     #[test]
     fn pinned_metadata_is_used_without_inventing_unknown_windows() {

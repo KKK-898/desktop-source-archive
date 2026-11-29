@@ -36,7 +36,7 @@ async function fixture(t, viewport = { width: 1440, height: 900 }) {
   return { page, errors, apply: theme => page.evaluate(value => window.__gaogeCodexThemeController.apply(value), theme),
     status: () => page.evaluate(() => window.__gaogeCodexThemeController.status()) };
 }
-const geometrySelectors = ['[data-app-navigation-rail]', 'aside', '[data-app-shell-main-surface]', '.thread-footer',
+const geometrySelectors = ['[data-app-navigation-rail]', 'aside', '[data-app-shell-surface-backing]', '[data-sidebar-navigation-root]', '#nested-sidebar', '[data-app-shell-main-surface]', '.thread-footer',
   '[data-app-shell-main-surface] [data-composer-layout]', '#scroll', '#portal', '[data-sonner-toaster]', '[data-image-preview-composer]'];
 async function geometry(page) {
   return page.evaluate(selectors => selectors.map(selector => {
@@ -49,11 +49,11 @@ async function paints(page) {
   return page.evaluate(() => {
     const css = selector => { const s = getComputedStyle(document.querySelector(selector)); return { color: s.backgroundColor, image: s.backgroundImage, radius: s.borderRadius }; };
     return { body: css('body'), frame: css('[data-app-shell-frame]'), rail: css('[data-app-navigation-rail]'),
-      sidebar: css('aside'), footer: css('.thread-footer'), surface: css('.surface-nr8PSS'), fade: css('.fade-AcMqqj'),
+      sidebar: css('aside'), backing: css('[data-app-shell-surface-backing]'), sidebarRoot: css('[data-sidebar-navigation-root]'), nestedSidebar: css('#nested-sidebar'), footer: css('.thread-footer'), surface: css('.surface-nr8PSS'), fade: css('.fade-AcMqqj'),
       composer: css('[data-composer-layout]'), tooltip: css('.Tooltip-FE0nMY'), toast: css('[role=alert]'), scroll: css('#scroll') };
   });
 }
-const fullPageSurfaceSelectors = ['html', 'body', '#root', '[data-app-shell-frame]',
+const fullPageSurfaceSelectors = ['html', 'body', '#root', '[data-app-shell-frame]', '[data-app-shell-surface-backing]',
   'main[data-app-shell-main-surface]', '.thread-scroll-container', '.thread-footer',
   '.background-uNUrfY.surface-nr8PSS', '.background-uNUrfY.fade-AcMqqj'];
 async function filterEffects(page, selectors) {
@@ -121,7 +121,7 @@ for (const width of [1440, 390]) {
     assert.deepEqual(await geometry(f.page), beforeGeometry);
     const colors = await paints(f.page);
     assert.match(colors.body.image, /blob:/);
-    for (const name of ['frame', 'footer', 'surface', 'fade']) assert.equal(colors[name].color, 'rgba(0, 0, 0, 0)', name);
+    for (const name of ['frame', 'backing', 'footer', 'surface', 'fade']) assert.equal(colors[name].color, 'rgba(0, 0, 0, 0)', name);
     assert.equal(colors.fade.image, 'none');
     for (const name of ['rail', 'sidebar', 'composer', 'tooltip', 'toast', 'scroll']) assert.match(colors[name].color, /^rgba\(20, 34, 54, 0\./, name);
     assert.equal(colors.scroll.radius, '50%');
@@ -134,6 +134,63 @@ for (const width of [1440, 390]) {
     assert.deepEqual(f.errors, []);
   });
 }
+const sidebarLayers = ['aside', '[data-sidebar-navigation-root]', '#app-shell-sidebar', '#nested-sidebar'];
+async function sidebarPaints(page) {
+  return page.evaluate(selectors => selectors.map(selector => {
+    const style = getComputedStyle(document.querySelector(selector));
+    // A canvas normalizes both legacy rgb() and CSS relative color syntax.
+    const context = document.createElement('canvas').getContext('2d');
+    context.fillStyle = style.backgroundColor; context.fillRect(0, 0, 1, 1);
+    return { selector, alpha: context.getImageData(0, 0, 1, 1).data[3] / 255,
+      image: style.backgroundImage, blur: style.backdropFilter, shadow: style.boxShadow };
+  }), sidebarLayers);
+}
+test('Codex 26.1120 sibling backing stays transparent and a docked sidebar has one glass layer', async t => {
+  const f = await fixture(t), beforeGeometry = await geometry(f.page), beforePaint = await paints(f.page);
+  const beforeSidebar = await sidebarPaints(f.page);
+  assert.equal(await f.page.locator('[data-app-shell-surface-backing]').evaluate(element =>
+    element.parentElement === document.querySelector('main').parentElement && !element.closest('main')), true);
+  await f.apply(payload());
+  assert.equal((await paints(f.page)).backing.color, 'rgba(0, 0, 0, 0)');
+  const layers = await sidebarPaints(f.page), painted = layers.filter(layer => layer.alpha > 0);
+  assert.equal(painted.length, 1, JSON.stringify(layers));
+  assert.ok(Math.abs(painted[0].alpha - 0.72) < 0.005, 'one panelSoft layer preserves configured opacity');
+  assert.ok(painted[0].blur.includes('blur(8px)'));
+  assert.equal(layers.filter(layer => layer.blur !== 'none').length, 1, 'nested sidebar cannot blur the same wallpaper again');
+  await assertClearPageSurfaces(f.page);
+  assert.deepEqual(await geometry(f.page), beforeGeometry);
+  await f.page.locator('#sidebar-chat').click();
+  assert.equal(await f.page.evaluate(() => sidebarClicks), 1);
+  await f.apply(null);
+  assert.deepEqual(await paints(f.page), beforePaint);
+  assert.deepEqual(await sidebarPaints(f.page), beforeSidebar);
+  assert.deepEqual(await geometry(f.page), beforeGeometry);
+  assert.deepEqual(f.errors, []);
+});
+test('a nested floating sidebar keeps one translucent layer instead of native forced opaque RGB', async t => {
+  const f = await fixture(t);
+  await f.page.evaluate(() => {
+    document.querySelector('aside').setAttribute('data-app-shell-left-panel-appearance', 'default');
+    document.querySelector('#nested-sidebar').classList.add('bg-(--app-shell-sidebar-popover-background)');
+  });
+  const beforeGeometry = await geometry(f.page), beforePaint = await sidebarPaints(f.page);
+  assert.equal(beforePaint.at(-1).alpha, 1, 'native popover formula deliberately forces alpha to one');
+  await f.apply(payload());
+  const layers = await sidebarPaints(f.page), painted = layers.filter(layer => layer.alpha > 0);
+  assert.equal(painted.length, 1, JSON.stringify(layers));
+  assert.equal(painted[0].selector, '#nested-sidebar', 'the floating panel owns its local glass');
+  assert.ok(Math.abs(painted[0].alpha - 0.72) < 0.005);
+  assert.ok(painted[0].blur.includes('blur(8px)'));
+  assert.equal(layers.filter(layer => layer.blur !== 'none').length, 1);
+  assert.equal(painted[0].shadow, beforePaint.at(-1).shadow);
+  assert.deepEqual(await geometry(f.page), beforeGeometry);
+  await f.page.locator('#sidebar-chat').click();
+  assert.equal(await f.page.evaluate(() => sidebarClicks), 1);
+  await f.apply(null);
+  assert.deepEqual(await sidebarPaints(f.page), beforePaint);
+  assert.deepEqual(await geometry(f.page), beforeGeometry);
+  assert.deepEqual(f.errors, []);
+});
 test('active signature is idempotent and updated same-id content replaces the owned blob once', async t => {
   const f = await fixture(t);
   await f.page.evaluate(() => { window.revoked = []; const revoke = URL.revokeObjectURL.bind(URL); URL.revokeObjectURL = value => { revoked.push(value); revoke(value); }; });
@@ -147,11 +204,12 @@ test('active signature is idempotent and updated same-id content replaces the ow
   assert.deepEqual(await f.page.evaluate(() => revoked), [before.blob]);
   assert.equal(await f.page.locator('#gaoge-codex-theme-style').count(), 1);
 });
-test('a ready older runtime upgrades the same theme without keeping its full-page blur', async t => {
+test('a ready v3 runtime upgrades the same theme and removes the new native backing obstruction', async t => {
   const f = await fixture(t);
   const before = await paints(f.page);
   await f.apply(payload());
-  const olderVersion = expectedRuntimeVersion - 1;
+  const olderVersion = 3;
+  assert.ok(expectedRuntimeVersion >= 4, 'the v3 theme cache must be invalidated');
   await f.page.evaluate(version => {
     const runtime = window.__gaogeCodexThemeRuntime;
     const status = runtime.status();
@@ -162,15 +220,16 @@ test('a ready older runtime upgrades the same theme without keeping its full-pag
     runtime.status = () => ({ ...status, version });
     window.__gaogeCodexThemeController.version = version;
     document.querySelector('#gaoge-codex-theme-style').textContent =
-      ':root[data-gaoge-codex-theme="fixture-theme"][data-gaoge-codex-theme-runtime="wallpaper"] [data-app-shell-frame] {' +
-      'backdrop-filter:blur(14px)!important;-webkit-backdrop-filter:blur(14px)!important;}';
+      '[data-app-shell-surface-backing]{background:rgb(20,34,54)!important}' +
+      'aside,[data-sidebar-navigation-root]{background:rgba(20,34,54,.72)!important;backdrop-filter:blur(8px)}';
     window.upgradeRevoked = [];
     const revoke = URL.revokeObjectURL.bind(URL);
     URL.revokeObjectURL = value => { upgradeRevoked.push(value); revoke(value); };
   }, olderVersion);
   assert.equal((await f.status()).version, olderVersion);
   assert.equal((await f.status()).ready, true);
-  assert.equal((await filterEffects(f.page, ['[data-app-shell-frame]']))[0].backdrop, 'blur(14px)');
+  assert.equal((await paints(f.page)).backing.color, 'rgb(20, 34, 54)');
+  assert.equal((await sidebarPaints(f.page)).filter(layer => layer.alpha > 0).length, 2);
   await f.page.evaluate('(() => {\n' + runtimeSource + '\n})()');
   const result = await f.apply(payload());
   assert.equal(result.version, expectedRuntimeVersion); assert.equal(result.ready, true);
@@ -184,6 +243,8 @@ test('a ready older runtime upgrades the same theme without keeping its full-pag
   })), { controller: expectedRuntimeVersion, runtime: expectedRuntimeVersion, status: expectedRuntimeVersion,
     replaced: true, newBlob: true, released: true });
   await assertClearPageSurfaces(f.page);
+  assert.equal((await paints(f.page)).backing.color, 'rgba(0, 0, 0, 0)');
+  assert.equal((await sidebarPaints(f.page)).filter(layer => layer.alpha > 0).length, 1);
   assert.equal(await f.page.locator('#gaoge-codex-theme-style').count(), 1);
   await f.apply(payload());
   assert.equal(await f.page.evaluate(() => upgradeRevoked.length), 1);
@@ -222,6 +283,25 @@ test('status detects removed styles and apply repairs them instead of returning 
   assert.equal((await f.status()).ready, false);
   assert.equal((await f.apply(payload())).ready, true);
 });
+test('status rejects a native backing obstruction even while the owned theme style remains intact', async t => {
+  const f = await fixture(t);
+  await f.apply(payload());
+  const owned = await f.page.locator('#gaoge-codex-theme-style').textContent();
+  await f.page.evaluate(() => {
+    const override = document.createElement('style');
+    override.id = 'native-obstruction-fixture';
+    override.textContent = '#root [data-app-shell-surface-backing]{background-color:rgb(20,34,54)!important}';
+    document.head.appendChild(override);
+  });
+  assert.equal(await f.page.locator('#gaoge-codex-theme-style').textContent(), owned);
+  const obstructed = await f.status();
+  assert.equal(obstructed.applied, false);
+  assert.equal(obstructed.ready, false);
+  assert.equal(obstructed.error, 'theme-wallpaper-obscured');
+  await f.page.locator('#native-obstruction-fixture').evaluate(element => element.remove());
+  assert.equal((await f.status()).ready, true, 'removing the obstruction restores verified status');
+  assert.deepEqual(f.errors, []);
+});
 test('unknown native layout and undecodable background are not reported as applied', async t => {
   const f = await fixture(t);
   await f.page.locator('[data-app-shell-main-surface]').evaluate(e => e.removeAttribute('data-app-shell-main-surface'));
@@ -243,7 +323,7 @@ test('a pending image completion cannot reenable a theme after restoring native 
 });
 test('installed native bundle contains the reviewed semantic surface contracts', { skip: !process.env.CODEX_NATIVE_APP_ASAR }, () => {
   const anchors = nativeThemeAnchors(process.env.CODEX_NATIVE_APP_ASAR);
-  assert.equal(Object.keys(anchors).length, 15);
+  assert.equal(Object.keys(anchors).length, 19);
 });
 test('QQ cleanup releases its own decorations when switching back to wallpaper', async t => {
   const f = await fixture(t);

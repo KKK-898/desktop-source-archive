@@ -357,6 +357,7 @@ export function installTauriDesktopApi() {
     generateLocalImage: (request) => callDesktop('gaoge_generate_local_image', request),
     configureCodex: (request) => callDesktop('gaoge_configure_codex', request),
     getAggregateModelSettings: () => callDesktop('gaoge_get_aggregate_model_settings'),
+    getAggregateModelMetadata: model => callDesktop('gaoge_get_aggregate_model_metadata', model),
     saveAggregateModelSettings: (request) => callDesktop('gaoge_save_aggregate_model_settings', request),
     configureAggregateLogin: (request) => callDesktop('gaoge_configure_aggregate_login', request),
     disableAggregateLogin: () => callDesktop('gaoge_disable_aggregate_login'),
@@ -438,8 +439,9 @@ export function installTauriDesktopApi() {
       subscribeDesktopEvent('gaoge-codex-login-progress', callback)
     ),
     disableCodexFuelPack: (request) => callDesktop('gaoge_disable_codex_fuel_pack', request),
+    getClaudeRelayStatus: (request) => callDesktop('gaoge_get_claude_relay_status', request),
     configureClaude: (request) => callDesktop('gaoge_configure_claude', request),
-    disableClaudeRelay: () => callDesktop('gaoge_disable_claude_relay'),
+    disableClaudeRelay: (request) => callDesktop('gaoge_disable_claude_relay', request),
     syncCodexSessions: () => callDesktop('gaoge_sync_codex_sessions'),
     setCodexPlugins: (request) => callDesktop('gaoge_set_codex_plugins', request),
     getCodexPluginsStatus: () => callDesktop('gaoge_get_codex_plugins_status'),
@@ -493,6 +495,17 @@ export function installTauriDesktopApi() {
       subscribeDesktopEvent('gaoge-main-window-restored', callback)
     ),
     downloadInvoiceFile,
+    async saveInvoiceServiceList(fileName, bytes) {
+      const extension = fileName.toLowerCase().endsWith('.zip') ? 'zip' : 'pdf'
+      const filePath = await save({
+        title: '保存服务清单',
+        defaultPath: fileName,
+        filters: [{ name: extension.toUpperCase(), extensions: [extension] }],
+      })
+      if (!filePath) return { saved: false }
+      await writeFile(filePath, bytes)
+      return { saved: true, filePath }
+    },
   }
   window.gaogeDesktop = { ...(window.gaogeDesktop || {}), ...desktopApi }
 }

@@ -10,6 +10,27 @@ import vue from '@vitejs/plugin-vue'
 import { chromium } from 'playwright'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
+const localizationFixtures = [
+  {
+    id: 'plugins_6a56fb5f5ea481918f9a87c2d13f0b7c', name: 'superdesign', displayName: '01 Superdesign',
+    description: 'Superdesign adds a design skill to ChatGPT for web UI, presentations, and graphics.',
+    author: 'Superdesign dev, Inc.',
+    tags: ['design', 'ui-design', 'web-design', 'landing-pages', 'dashboards', 'wireframes', 'mockups', 'prototyping', 'design-systems', 'branding', 'graphics', 'posters', 'presentations', 'slide-decks', 'image-generation', 'infinite-canvas', 'design-drafts'],
+  },
+  {
+    id: 'plugins_6a8f9d0180648191a781fc7d2351bf34', name: '1password', displayName: '1Password',
+    description: 'Use the local 1Password MCP server to manage 1Password Developer Environments and local .env mounts from Codex.',
+    author: '1Password', tags: ['1password', 'mcp', 'developer-environments', 'secrets', 'environment', 'env', '.env'],
+    requiresAuth: true,
+  },
+  {
+    id: 'plugins_6a6461a8af948191a8aa6c1ee444b84b', name: 'yaps-translation', displayName: 'Accurate Translation',
+    description: 'Translate text and files locally without metered translation API tokens.',
+    author: 'Yaps AI',
+    tags: ['translate', 'translation', 'translate-text', 'translate-document', 'translate-markdown', 'translate-notes', 'translate-subtitles', 'translate-srt', 'accurate-translation', 'free-translation', 'token-free-translation', 'translate-without-api', 'save-api-tokens', 'no-api-tokens', 'local-translator', 'offline-translator', 'private-translator', 'document-translator', 'subtitle-translation', 'offline-translation'],
+    installed: true, installedVersion: '1.0.0', enabled: true, managed: true,
+  },
+]
 let server, browser, baseUrl, artifacts
 const failures = []
 const html = '<!doctype html><html><head><meta charset="UTF-8"><style>body{margin:0;background:#fff;font-family:Arial,sans-serif}#app{max-width:1100px;margin:28px auto;padding:0 24px}.mode-dark{background:#171c24}</style></head><body><div id="app"></div><script type="module">import {createApp,h,ref} from "vue";import Market from "/src/components/CodexPluginMarket.vue";const app=createApp({setup(){const revision=ref(0);window.__finishRestart=()=>{revision.value++};return()=>h(Market,{restartRevision:revision.value,confirmUninstall:async name=>{window.__market.confirmedNames.push(name);return window.__market.confirmUninstall},onRestart:()=>{window.__market.restarts++}})}});app.mount("#app");window.__unmountMarket=()=>app.unmount();</script></body></html>'
@@ -51,7 +72,7 @@ async function pageFor(options = {}) {
   page.on('pageerror', error => { failures.push(error.message); console.error('Browser error:', error.message) })
   await page.addInitScript(opts => {
     const entry = (id, extra = {}) => ({ id, name: id, displayName: id, description: 'Useful tools and skills', version: '1.0.0', author: 'Example', tags: [], license: 'MIT', bytes: 23000, skills: 1, requiresAuth: false, installed: false, installedVersion: null, updateAvailable: false, installable: true, enabled: false, managed: false, ...extra })
-    const entries = [
+    const entries = opts.localizedCatalog ? opts.localizationFixtures.map(plugin => entry(plugin.id, plugin)) : [
       entry('alpha', { displayName: 'Alpha Design', author: 'Ada', tags: ['design', 'ui'] }),
       entry('beta', { displayName: 'Beta Connect', requiresAuth: true }),
       entry('gamma', { displayName: 'Gamma Update', installed: true, installedVersion: '0.9.0', updateAvailable: true, enabled: true, managed: true }),
@@ -88,13 +109,14 @@ async function pageFor(options = {}) {
         return { status: 'ok', restartRequired: true }
       },
     }
-  }, options)
+  }, { ...options, localizationFixtures })
   await page.goto(baseUrl + '/__plugin_market_test.html')
   await page.getByRole('heading', { name: '安装插件', exact: true }).waitFor()
   await page.waitForFunction(() => document.querySelector('[aria-label="安装插件"]')?.getAttribute('aria-busy') === 'false')
   return page
 }
 const card = (page, name) => page.locator('.plugin-card').filter({ has: page.getByRole('heading', { name, exact: true }) })
+const originalCard = (page, name) => page.locator('.plugin-card').filter({ has: page.locator('.plugin-card-heading h3').filter({ hasText: /./ }).and(page.locator(`[title*="${name}"]`)) })
 
  test('search, source selection, pagination and authorization filters use the real component', async () => {
   const page = await pageFor()
@@ -190,4 +212,97 @@ test('leaving the page during installation ignores late completion', async () =>
     assert.equal(await page.evaluate(() => window.__market.calls.filter(call => call.method === 'list').length), before)
     assert.equal(await page.locator('.codex-plugin-market').count(), 0)
   } finally { await page.close() }
+})
+
+test('Chinese metadata and category counts support bilingual search and installed filters', async () => {
+  const page = await pageFor({ localizedCatalog: true })
+  try {
+    const categories = page.getByRole('navigation', { name: '插件分类' })
+    assert.equal(await page.locator('.plugin-group').count(), 3)
+    for (const fixture of localizationFixtures) {
+      const plugin = originalCard(page, fixture.displayName)
+      assert.match(await plugin.getByRole('heading').innerText(), /[\u3400-\u9fff]/)
+      assert.match(await plugin.locator('.plugin-description').innerText(), /[\u3400-\u9fff]/)
+      assert.notEqual(await plugin.locator('.plugin-description').innerText(), fixture.description)
+      assert.match(await plugin.locator('.plugin-tag').innerText(), /[\u3400-\u9fff]/)
+    }
+    assert.equal(await categories.getByRole('button', { name: /^设计创作/ }).textContent(), '设计创作1')
+    assert.equal(await categories.getByRole('button', { name: /^翻译写作/ }).textContent(), '翻译写作1')
+    assert.equal(await categories.getByRole('button', { name: /^安全管理/ }).textContent(), '安全管理1')
+
+    const search = page.getByRole('searchbox', { name: '搜索插件' })
+    await search.fill('设计')
+    assert.equal(await page.locator('.plugin-card').count(), 1)
+    await originalCard(page, '01 Superdesign').waitFor()
+    await search.fill('Superdesign')
+    await originalCard(page, '01 Superdesign').waitFor()
+    assert.equal(await page.locator('.plugin-card').count(), 1)
+    await search.fill('翻译写作')
+    await originalCard(page, 'Accurate Translation').waitFor()
+    assert.equal(await page.locator('.plugin-card').count(), 1)
+    await search.fill('Yaps translation')
+    await originalCard(page, 'Accurate Translation').waitFor()
+    await page.getByRole('button', { name: '清空搜索', exact: true }).click()
+    await page.getByRole('group', { name: '筛选插件' }).getByRole('button', { name: /^已安装/ }).click()
+    assert.equal(await page.locator('.plugin-card').count(), 1)
+    assert.equal(await categories.getByRole('button', { name: /^设计创作/ }).textContent(), '设计创作0')
+    assert.equal(await categories.getByRole('button', { name: /^翻译写作/ }).textContent(), '翻译写作1')
+    const designCategory = categories.getByRole('button', { name: /^设计创作/ })
+    await designCategory.focus()
+    await page.keyboard.press('Enter')
+    await page.getByRole('heading', { name: '这个分类中没有符合条件的插件', exact: true }).waitFor()
+    assert.equal(await designCategory.getAttribute('aria-pressed'), 'true')
+    await page.getByRole('button', { name: '查看全部插件', exact: true }).click()
+    assert.equal(await page.locator('.plugin-card').count(), 3)
+    assert.equal(await categories.getByRole('button', { name: /^全部分类/ }).getAttribute('aria-pressed'), 'true')
+  } finally { await page.close() }
+})
+
+test('translated plugin operations retain the original identity after refresh and source changes', async () => {
+  const page = await pageFor({ localizedCatalog: true })
+  try {
+    const plugin = originalCard(page, '01 Superdesign')
+    const chineseName = await plugin.getByRole('heading').innerText()
+    await plugin.getByRole('button', { name: '安装', exact: true }).click()
+    await plugin.getByRole('button', { name: `停用 ${chineseName}`, exact: true }).waitFor()
+    assert.deepEqual(await page.evaluate(() => window.__market.calls.filter(call => call.method === 'install')), [
+      { method: 'install', source: 'public', id: localizationFixtures[0].id },
+    ])
+    await page.getByRole('button', { name: '刷新插件市场', exact: true }).click()
+    await plugin.getByRole('heading', { name: chineseName, exact: true }).waitFor()
+    await page.evaluate(() => { window.__market.confirmUninstall = true })
+    await plugin.getByRole('button', { name: `卸载 ${chineseName}`, exact: true }).click()
+    await plugin.getByRole('button', { name: '安装', exact: true }).waitFor()
+    assert.deepEqual(await page.evaluate(() => window.__market.confirmedNames), [chineseName])
+
+    await page.getByRole('combobox', { name: '插件市场来源' }).selectOption('full')
+    await card(page, 'Full Library Plugin').waitFor()
+    assert.equal(await page.getByRole('navigation', { name: '插件分类' }).getByRole('button', { name: /^全部分类/ }).textContent(), '全部分类1')
+    await page.getByRole('combobox', { name: '插件市场来源' }).selectOption('public')
+    await plugin.getByRole('heading', { name: chineseName, exact: true }).waitFor()
+  } finally { await page.close() }
+})
+
+test('category changes reset pagination and the Chinese layout fits narrow and dark screens', async () => {
+  const page = await pageFor()
+  try {
+    await page.getByRole('button', { name: '加载更多', exact: true }).click()
+    assert.equal(await page.locator('.plugin-card').count(), 30)
+    const categories = page.getByRole('navigation', { name: '插件分类' })
+    await categories.getByRole('button', { name: /^其他工具/ }).click()
+    assert.ok(await page.locator('.plugin-card').count() <= 24)
+    await categories.getByRole('button', { name: /^全部分类/ }).click()
+    assert.equal(await page.locator('.plugin-card').count(), 24)
+  } finally { await page.close() }
+
+  const localizedPage = await pageFor({ localizedCatalog: true })
+  try {
+    await localizedPage.screenshot({ path: path.join(artifacts, 'market-chinese-light.png'), fullPage: true })
+    await localizedPage.evaluate(() => document.body.classList.add('mode-dark'))
+    await localizedPage.screenshot({ path: path.join(artifacts, 'market-chinese-dark.png'), fullPage: true })
+    await localizedPage.setViewportSize({ width: 390, height: 844 })
+    assert.equal(await localizedPage.evaluate(() => document.documentElement.scrollWidth > window.innerWidth), false)
+    assert.equal(await localizedPage.locator('.plugin-card').count(), 3)
+    await localizedPage.screenshot({ path: path.join(artifacts, 'market-chinese-narrow.png'), fullPage: true })
+  } finally { await localizedPage.close() }
 })

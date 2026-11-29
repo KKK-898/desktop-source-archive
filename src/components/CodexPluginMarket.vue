@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { AlertCircle, ArrowDownToLine, ArrowUpCircle, Check, ChevronDown, KeyRound, LoaderCircle, Package, Power, RefreshCcw, Search, Trash2, X } from 'lucide-vue-next'
+import { localizePlugin, PLUGIN_CATEGORIES, type PluginCategoryId } from '../codex-plugin-catalog'
 
 const props = withDefaults(defineProps<{
   restartBusy?: boolean
@@ -16,6 +17,7 @@ type MarketFilter = 'all' | 'installable' | 'installed' | 'updates' | 'auth'
 type MutationKind = 'install' | 'uninstall' | 'enable' | 'disable'
 const source = ref<GaogeDesktopCodexPluginMarketSource>('public')
 const filter = ref<MarketFilter>('all')
+const category = ref<PluginCategoryId | 'all'>('all')
 const query = ref('')
 const catalog = ref<GaogeDesktopCodexPluginMarketListResponse | null>(null)
 const loading = ref(true)
@@ -36,6 +38,11 @@ let pollingInFlight = false
 const desktopAvailable = computed(() => Boolean(window.gaogeDesktop?.listCodexPlugins))
 const busy = computed(() => loading.value || Boolean(actionId.value) || props.restartBusy)
 const plugins = computed(() => catalog.value?.plugins || [])
+const localizedPlugins = computed(() => plugins.value.map(plugin => ({
+  ...plugin,
+  localized: localizePlugin(plugin, source.value),
+})))
+const localizedById = computed(() => new Map(localizedPlugins.value.map(plugin => [plugin.id, plugin.localized])))
 const counts = computed(() => ({
   all: plugins.value.length,
   installable: plugins.value.filter(plugin => plugin.installable && !plugin.installed).length,
@@ -50,21 +57,37 @@ const tabs = computed(() => [
   { id: 'updates' as const, label: '有更新', count: counts.value.updates },
   { id: 'auth' as const, label: '需服务授权', count: counts.value.auth },
 ])
-const filteredPlugins = computed(() => {
+const matchingPlugins = computed(() => {
   const terms = query.value.trim().toLocaleLowerCase().split(/\s+/).filter(Boolean)
-  return plugins.value.filter(plugin => {
+  return localizedPlugins.value.filter(plugin => {
     if (filter.value === 'installable' && (!plugin.installable || plugin.installed)) return false
     if (filter.value === 'installed' && !plugin.installed) return false
     if (filter.value === 'updates' && !plugin.updateAvailable) return false
     if (filter.value === 'auth' && !plugin.requiresAuth) return false
     if (!terms.length) return true
-    const haystack = [plugin.displayName, plugin.name, plugin.description, plugin.author, ...(plugin.tags || [])].join(' ').toLocaleLowerCase()
+    const categoryLabel = PLUGIN_CATEGORIES.find(item => item.id === plugin.localized.category)?.label || ''
+    const haystack = [
+      plugin.localized.title, plugin.localized.description, ...plugin.localized.tags, categoryLabel,
+      plugin.displayName, plugin.name, plugin.description, plugin.author, ...(plugin.tags || []),
+    ].join(' ').toLocaleLowerCase()
     return terms.every(term => haystack.includes(term))
   })
 })
+const categoryOptions = computed(() => PLUGIN_CATEGORIES.map(item => ({
+  ...item,
+  count: matchingPlugins.value.filter(plugin => plugin.localized.category === item.id).length,
+})))
+const filteredPlugins = computed(() => PLUGIN_CATEGORIES
+  .filter(item => category.value === 'all' || category.value === item.id)
+  .flatMap(item => matchingPlugins.value.filter(plugin => plugin.localized.category === item.id)))
 const visiblePlugins = computed(() => filteredPlugins.value.slice(0, visibleCount.value))
+const visibleGroups = computed(() => categoryOptions.value.map(item => ({
+  ...item,
+  plugins: visiblePlugins.value.filter(plugin => plugin.localized.category === item.id),
+})).filter(item => item.plugins.length))
 const emptyLabel = computed(() => {
   if (query.value.trim()) return '没有找到匹配的插件'
+  if (category.value !== 'all') return '这个分类中没有符合条件的插件'
   if (filter.value === 'installed') return '这个市场中还没有已安装的插件'
   if (filter.value === 'updates') return '已安装的插件暂无更新'
   if (filter.value === 'auth') return '这个市场中没有需要服务授权的插件'
@@ -78,7 +101,7 @@ function errorText(cause: unknown, fallback: string) {
   if (cause instanceof Error && cause.message) return cause.message
   return fallback
 }
-function displayName(plugin: GaogeDesktopCodexMarketPlugin) { return plugin.displayName || plugin.name }
+function displayName(plugin: GaogeDesktopCodexMarketPlugin) { return localizedById.value.get(plugin.id)?.title || plugin.displayName || plugin.name }
 function formatBytes(bytes: number) {
   if (!Number.isFinite(bytes) || bytes <= 0) return ''
   if (bytes < 1024) return `${bytes} B`
@@ -191,9 +214,10 @@ function requestRestart() {
 function clearFilters() {
   query.value = ''
   filter.value = 'all'
+  category.value = 'all'
 }
 watch(() => props.restartRevision, () => { restartRequired.value = false })
-watch([query, filter], () => { visibleCount.value = 24 })
+watch([query, filter, category], () => { visibleCount.value = 24 })
 watch(source, () => {
   catalog.value = null
   visibleCount.value = 24
@@ -213,7 +237,7 @@ onBeforeUnmount(() => {
 <template>
   <section class="codex-plugin-market" aria-label="安装插件" :aria-busy="loading">
     <header class="plugin-page-heading">
-      <div><span class="plugin-eyebrow">CHATGPT · PLUGINS</span><h1>安装插件</h1><p>发现技能与工具，让 ChatGPT 帮你完成更多工作。</p></div>
+      <div><span class="plugin-eyebrow">技能与工具</span><h1>安装插件</h1><p>按用途发现插件，让 ChatGPT 帮你完成更多工作。</p></div>
       <button class="plugin-button primary" type="button" :disabled="busy || !desktopAvailable" @click="requestRestart"><RefreshCcw :size="15" :class="{ spinning: restartBusy }" />{{ restartBusy ? '正在重启' : '重启 ChatGPT' }}</button>
     </header>
 
@@ -223,7 +247,7 @@ onBeforeUnmount(() => {
     <div v-if="notice || (restartFeedbackVisible && restartNotice)" class="plugin-feedback success" role="status"><Check :size="16" /><span>{{ notice || (restartFeedbackVisible ? restartNotice : '') }}</span></div>
 
     <div class="plugin-toolbar">
-      <label class="plugin-search"><Search :size="17" /><input v-model="query" type="search" placeholder="搜索名称、作者、描述或标签" aria-label="搜索插件" /><button v-if="query" class="plugin-clear" type="button" aria-label="清空搜索" @click="query = ''"><X :size="14" /></button></label>
+      <label class="plugin-search"><Search :size="17" /><input v-model="query" type="search" placeholder="搜索中文名称、原名、用途或标签" aria-label="搜索插件" /><button v-if="query" class="plugin-clear" type="button" aria-label="清空搜索" @click="query = ''"><X :size="14" /></button></label>
       <div class="plugin-source"><select v-model="source" aria-label="插件市场来源" :disabled="busy"><option value="public">公开精选</option><option value="full">全部插件</option></select><ChevronDown :size="14" /></div>
       <button class="plugin-icon-button" type="button" :disabled="busy || !desktopAvailable" aria-label="刷新插件市场" title="刷新插件市场" @click="loadCatalog(true)"><RefreshCcw :size="17" :class="{ spinning: loading }" /></button>
     </div>
@@ -232,20 +256,30 @@ onBeforeUnmount(() => {
       <div class="plugin-filters" role="group" aria-label="筛选插件"><button v-for="tab in tabs" :key="tab.id" type="button" :class="{ active: filter === tab.id }" :aria-pressed="filter === tab.id" @click="filter = tab.id">{{ tab.label }}<span>{{ tab.count }}</span></button></div>
       <span v-if="catalog" class="plugin-cache-label">{{ catalog.cached ? '本地缓存' : '已同步' }}</span>
     </div>
+    <nav v-if="catalog" class="plugin-categories" aria-label="插件分类">
+      <button type="button" :class="{ active: category === 'all' }" :aria-pressed="category === 'all'" @click="category = 'all'">全部分类<span>{{ matchingPlugins.length }}</span></button>
+      <button v-for="item in categoryOptions" :key="item.id" type="button" :class="{ active: category === item.id }" :aria-pressed="category === item.id" @click="category = item.id">{{ item.label }}<span>{{ item.count }}</span></button>
+    </nav>
     <div v-if="marketWarnings.length" class="plugin-catalog-warning" role="status"><AlertCircle :size="14" /><span>{{ marketWarnings.join('；') }}</span></div>
 
     <div v-if="loading && !catalog" class="plugin-state"><LoaderCircle class="spinning" :size="29" /><h2>正在加载插件市场</h2><p>首次加载可能需要一点时间，请稍候。</p></div>
     <div v-else-if="!desktopAvailable" class="plugin-state"><Package :size="34" /><h2>请在桌面版中安装插件</h2><p>插件将安装到这台电脑上的 ChatGPT 配置目录。</p></div>
     <div v-else-if="!catalog && error" class="plugin-state"><AlertCircle :size="31" /><h2>暂时无法加载插件市场</h2><p>检查网络连接后，再刷新列表。</p><button class="plugin-button secondary" type="button" :disabled="busy" @click="loadCatalog(true)"><RefreshCcw :size="14" />重新加载</button></div>
-    <div v-else-if="!filteredPlugins.length" class="plugin-state"><Package :size="34" /><h2>{{ emptyLabel }}</h2><p>{{ query.trim() ? '换个关键词，或试试按作者和标签搜索。' : '可以切换筛选或市场来源，继续发现其他插件。' }}</p><button v-if="query || filter !== 'all'" class="plugin-button secondary" type="button" @click="clearFilters">查看全部插件</button></div>
-    <div v-else class="plugin-grid">
-      <article v-for="plugin in visiblePlugins" :key="plugin.id" class="plugin-card" :class="{ 'is-working': actionId === plugin.id }">
-        <div class="plugin-card-heading"><span class="plugin-package-icon"><Package :size="18" /></span><h2 :title="displayName(plugin)">{{ displayName(plugin) }}</h2><span v-if="plugin.requiresAuth" class="plugin-auth-badge" title="首次使用时需要连接外部服务" aria-label="需要服务授权"><KeyRound :size="13" /></span><span v-if="plugin.installed" class="plugin-installed-badge" :class="{ disabled: !plugin.enabled }">{{ plugin.enabled ? '已启用' : '已停用' }}</span></div>
-        <p class="plugin-description" :title="plugin.description">{{ plugin.description || '这个插件暂未提供描述。' }}</p>
-        <div class="plugin-card-details"><span v-if="plugin.author" :title="plugin.author">{{ plugin.author }}</span><span v-if="plugin.skills">{{ plugin.skills }} 个技能</span><span v-if="plugin.tags?.length" class="plugin-tag" :title="plugin.tags.join(' · ')">{{ plugin.tags[0] }}</span></div>
+    <div v-else-if="!filteredPlugins.length" class="plugin-state"><Package :size="34" /><h2>{{ emptyLabel }}</h2><p>{{ query.trim() ? '换个关键词，或试试按作者和标签搜索。' : '可以切换分类、筛选或市场来源，继续发现其他插件。' }}</p><button v-if="query || filter !== 'all' || category !== 'all'" class="plugin-button secondary" type="button" @click="clearFilters">查看全部插件</button></div>
+    <div v-else class="plugin-groups">
+      <section v-for="group in visibleGroups" :key="group.id" class="plugin-group" :aria-labelledby="`plugin-category-${group.id}`">
+        <header class="plugin-group-heading"><h2 :id="`plugin-category-${group.id}`">{{ group.label }}</h2><span>{{ group.plugins.length < group.count ? `已显示 ${group.plugins.length} / ${group.count} 个插件` : `${group.count} 个插件` }}</span></header>
+        <div class="plugin-grid">
+      <article v-for="plugin in group.plugins" :key="plugin.id" class="plugin-card" :class="{ 'is-working': actionId === plugin.id }">
+        <div class="plugin-card-heading"><span class="plugin-package-icon"><Package :size="18" /></span><h3 :title="plugin.localized.originalName !== displayName(plugin) ? `${displayName(plugin)}（${plugin.localized.originalName}）` : displayName(plugin)">{{ displayName(plugin) }}</h3><span v-if="plugin.requiresAuth" class="plugin-auth-badge" title="首次使用时需要连接外部服务" aria-label="需要服务授权"><KeyRound :size="13" /></span><span v-if="plugin.installed" class="plugin-installed-badge" :class="{ disabled: !plugin.enabled }">{{ plugin.enabled ? '已启用' : '已停用' }}</span></div>
+        <p class="plugin-description" :title="plugin.localized.description">{{ plugin.localized.description }}</p>
+        <details v-if="plugin.description && plugin.description !== plugin.localized.description" class="plugin-original"><summary>查看原文</summary><p>{{ plugin.description }}</p></details>
+        <div class="plugin-card-details"><span v-if="plugin.author" :title="plugin.author">{{ plugin.author }}</span><span v-if="plugin.skills">{{ plugin.skills }} 个技能</span><span v-if="plugin.localized.tags.length" class="plugin-tag" :title="plugin.localized.tags.join(' · ')">{{ plugin.localized.tags[0] }}</span></div>
         <div class="plugin-card-footer"><div class="plugin-version"><span :title="plugin.installedVersion && plugin.installedVersion !== plugin.version ? `已安装 v${plugin.installedVersion}` : ''">v{{ plugin.version || plugin.installedVersion || '—' }}</span><span v-if="formatBytes(plugin.bytes)">{{ formatBytes(plugin.bytes) }}</span><span v-if="plugin.installed && plugin.updateAvailable" class="plugin-update-label">有更新</span></div><div class="plugin-card-actions"><template v-if="plugin.installed && plugin.managed"><button class="plugin-icon-button" type="button" :disabled="busy" :aria-label="`${plugin.enabled ? '停用' : '启用'} ${displayName(plugin)}`" :title="plugin.enabled ? '停用插件' : '启用插件'" @click="mutate(plugin, plugin.enabled ? 'disable' : 'enable')"><Power :size="15" /></button><button class="plugin-icon-button remove" type="button" :disabled="busy" :aria-label="`卸载 ${displayName(plugin)}`" title="卸载插件" @click="mutate(plugin, 'uninstall')"><Trash2 :size="15" /></button></template><button v-if="plugin.installable && (!plugin.installed || (plugin.updateAvailable && plugin.managed))" class="plugin-button install" type="button" :disabled="busy" @click="mutate(plugin, 'install')"><LoaderCircle v-if="actionId === plugin.id" :size="14" class="spinning" /><ArrowUpCircle v-else-if="plugin.updateAvailable" :size="14" /><ArrowDownToLine v-else :size="14" />{{ actionLabel(plugin) }}</button><span v-else-if="plugin.installed && !plugin.managed" class="plugin-external-install" title="此插件由其他来源安装，请在原安装入口中管理。">其他来源安装</span><span v-else-if="!plugin.installed" class="plugin-external-install">暂不可安装</span></div></div>
         <div v-if="actionId === plugin.id" class="plugin-progress" role="status"><LoaderCircle :size="13" class="spinning" /><span>{{ progressMessage || actionLabel(plugin) }}</span></div>
       </article>
+        </div>
+      </section>
     </div>
 
     <div v-if="filteredPlugins.length > visibleCount" class="plugin-load-more"><span>已显示 {{ visiblePlugins.length }} / {{ filteredPlugins.length }} 个插件</span><button class="plugin-button secondary" type="button" @click="visibleCount += 24">加载更多<ChevronDown :size="14" /></button></div>
@@ -289,6 +323,16 @@ onBeforeUnmount(() => {
 .plugin-filters button span { font-size: 10px; color: var(--pm-muted); font-variant-numeric: tabular-nums; }
 .plugin-filters button.active span { color: var(--pm-accent); }
 .plugin-cache-label { margin-left: auto; color: var(--pm-muted); font-size: 10px; white-space: nowrap; }
+.plugin-categories { display: flex; flex-wrap: wrap; align-items: center; gap: 7px; padding: 12px; border: 1px solid var(--pm-border); border-radius: 10px; background: var(--pm-card); }
+.plugin-categories button { display: inline-flex; align-items: center; gap: 7px; min-height: 32px; padding: 0 10px; border: 1px solid transparent; border-radius: 7px; color: var(--pm-muted); background: transparent; font-size: 11px; }
+.plugin-categories button:hover { color: var(--pm-text); background: var(--pm-bg); }
+.plugin-categories button.active { color: var(--pm-accent); border-color: color-mix(in srgb, var(--pm-accent) 23%, var(--pm-border)); background: var(--pm-accent-bg); }
+.plugin-categories button span { font-size: 10px; font-variant-numeric: tabular-nums; }
+.plugin-groups { display: grid; gap: 24px; }
+.plugin-group { min-width: 0; }
+.plugin-group-heading { display: flex; align-items: baseline; flex-wrap: wrap; gap: 10px; margin-bottom: 11px; }
+.plugin-group-heading h2 { margin: 0; font-size: 14px; font-weight: 650; }
+.plugin-group-heading > span { color: var(--pm-muted); font-size: 10px; }
 .plugin-feedback { display: flex; align-items: flex-start; gap: 9px; padding: 11px 13px; border: 1px solid var(--pm-border); border-radius: 9px; font-size: 12px; line-height: 1.6; }
 .plugin-feedback > svg { flex-shrink: 0; margin-top: 2px; }
 .plugin-feedback span { overflow-wrap: anywhere; }
@@ -305,11 +349,14 @@ onBeforeUnmount(() => {
 .plugin-card.is-working { border-color: color-mix(in srgb, var(--pm-accent) 45%, var(--pm-border)); }
 .plugin-card-heading { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .plugin-package-icon { display: inline-flex; color: var(--pm-muted); flex-shrink: 0; }
-.plugin-card-heading h2 { margin: 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; line-height: 1.4; font-weight: 650; }
+.plugin-card-heading h3 { margin: 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; line-height: 1.4; font-weight: 650; }
 .plugin-auth-badge { display: inline-flex; padding: 3px; color: var(--pm-muted); border-radius: 5px; background: color-mix(in srgb, var(--pm-muted) 9%, transparent); }
 .plugin-installed-badge { margin-left: auto; color: #299b76; background: #299b7610; border-radius: 4px; padding: 3px 6px; font-size: 9px; white-space: nowrap; }
 .plugin-installed-badge.disabled { color: var(--pm-muted); background: color-mix(in srgb, var(--pm-muted) 9%, transparent); }
 .plugin-description { margin: 10px 0 9px; color: var(--pm-muted); font-size: 11px; line-height: 1.8; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; min-height: 39px; overflow-wrap: anywhere; }
+.plugin-original { margin: -3px 0 10px; color: var(--pm-muted); font-size: 10px; line-height: 1.7; }
+.plugin-original summary { width: fit-content; cursor: pointer; }
+.plugin-original p { margin: 7px 0 0; padding: 8px 10px; border-left: 2px solid var(--pm-border); overflow-wrap: anywhere; white-space: pre-wrap; }
 .plugin-card-details { display: flex; align-items: center; gap: 9px; min-width: 0; min-height: 18px; margin-bottom: 8px; color: var(--pm-muted); font-size: 9px; }
 .plugin-card-details > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .plugin-card-details > span:first-child { max-width: 45%; }

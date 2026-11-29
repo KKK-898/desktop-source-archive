@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, onUnmounted, ref, watch, type Ref } from 'vue'
+import { computed, defineAsyncComponent, nextTick, onMounted, onUnmounted, ref, watch, type Ref } from 'vue'
 import packageMetadata from '../../package.json'
 import releaseLicenseText from '../../LICENSE?raw'
 import TutorialVideoDialog from './TutorialVideoDialog.vue'
@@ -8,13 +8,14 @@ import OfficialSubscriptionSessionRecovery from './OfficialSubscriptionSessionRe
 import CodexConfigUpgradeDialog from './CodexConfigUpgradeDialog.vue'
 import MobileConnectionPanel from './MobileConnectionPanel.vue'
 import LoginBrandPanel from './LoginBrandPanel.vue'
-import CodexPluginMarket from './CodexPluginMarket.vue'
+const CodexPluginMarket = defineAsyncComponent(() => import('./CodexPluginMarket.vue'))
 import CodexSessionImportDialog from './CodexSessionImportDialog.vue'
 import AggregateModelSettings from './AggregateModelSettings.vue'
 import { defaultOfficialSubscriptionPlans, normalizeOfficialSubscriptionPlan, requireOfficialReferralReceipt, type OfficialSubscriptionPlan, type OfficialReferralSelection } from '../official-subscription'
 import { invoke } from '@tauri-apps/api/core'
 import * as QRCode from 'qrcode'
 import { requireMatchingRechargeReceipt, requireOnlinePaymentConfig, sameRechargeQuote } from '../online-payment-config'
+import { describeClaudeRelay, getClaudeKeyGroups } from '../claude-relay-state'
 import {
   IMAGE_GENERATION_MODELS,
   buildImageGenerationParameters,
@@ -30,6 +31,7 @@ import { getImageToolsMigrationFeedback, getImageToolsTargetFeedback } from '../
 import aggregateOpenAiLogo from '../assets/provider-logos/openai.svg'
 import aggregateClaudeLogo from '../assets/provider-logos/claude.svg'
 import aggregateDeepSeekLogo from '../assets/provider-logos/deepseek.svg'
+import aggregateGeminiLogo from '../assets/provider-logos/gemini.svg'
 import aggregateGlmLogo from '../assets/provider-logos/glm.svg'
 import aggregateGrokLogo from '../assets/provider-logos/grok.svg'
 import aggregateKimiLogo from '../assets/provider-logos/kimi.svg'
@@ -94,6 +96,7 @@ import {
   cancelPaymentOrder,
   cancelSmsReceiverNumber,
   createDesktopInvoiceBatchApplication,
+  downloadDesktopInvoiceServiceList,
   createDesktopProjectOutsourcingRequest,
   createAffiliateShareToken,
   createPaymentOrder,
@@ -200,6 +203,7 @@ import {
   getImageGenerationsUrl,
   getOpenAIBaseUrl,
   getPayOrigin,
+  getRelayOrigin,
   getRuntimeDomainConfig,
   getRuntimeServers,
   getSelectedRuntimeServer,
@@ -230,6 +234,8 @@ import {
   type OfficialSubscriptionReceipt,
 } from '../official-subscription-delivery'
 import { reportFeatureError } from '../error-report'
+import { fetchAggregateGeminiModels } from '../aggregate-gemini-models'
+import { extractProviderReasoningLevels, listedReasoningLevels } from '../provider-reasoning-levels'
 import {
   aggregateGroupFailureReason,
   ensureAggregateApiKeyWithCache,
@@ -464,6 +470,7 @@ interface AggregateProviderDefinition {
   description: string
   tool: ToolKey | null
   groupType: GroupType | null
+  protocol?: GaogeAggregateProtocol
   defaultModels?: string[]
   icon: LucideIcon
   logo: string
@@ -481,6 +488,9 @@ interface AggregateProviderView extends AggregateProviderDefinition {
 
 interface AggregateGroupView extends LoginGroupOption {
   models: string[]
+  modelReasoningLevels?: Record<string, string[]>
+  baseUrl?: string
+  catalogEmpty: boolean
   modelReady: boolean
   modelError: string
   loading: boolean
@@ -637,7 +647,9 @@ interface DetailLine {
 
 interface ModelListResult {
   models: string[]
+  modelReasoningLevels?: Record<string, string[]>
   baseUrl: string
+  modelSupports1m?: Record<string, boolean>
   fallback?: boolean
   builtinCatalog?: boolean
   message?: string
@@ -646,6 +658,7 @@ interface ModelListResult {
 
 interface AggregateModelListResult extends ModelListResult {
   modelError?: string
+  catalogEmpty?: boolean
 }
 
 interface CodexModelFetchOptions {
@@ -665,6 +678,7 @@ interface ResolvedCodexModelSelection {
   model: string
   origin: CodexModelSelectionOrigin
   supportedModels: string[]
+  modelReasoningLevels?: Record<string, string[]>
   fallback: boolean
   warning: string
 }
@@ -814,7 +828,7 @@ type NewThemeLoginMode = 'redeem' | 'account' | 'register'
 type ToolKey = 'codex' | 'claude'
 type CodexLoginMode = 'existing-account' | 'no-account'
 type CompatKey = ToolKey | 'image2'
-type GroupType = CompatKey | 'grok' | 'kimi' | 'deepseek' | 'glm'
+type GroupType = CompatKey | 'grok' | 'kimi' | 'deepseek' | 'glm' | 'gemini'
 type SettingToggleKey = 'sessionSync' | 'plugins' | 'sessionDelete' | 'language'
 type CodexRouteMode = 'relay' | 'official'
 type CodexModelSelectionMode = 'upstream' | 'locked'
@@ -1045,6 +1059,9 @@ const CODEX_MODEL_CACHE_TTL_MS = 20_000
 const CODEX_MODEL_FALLBACK_CACHE_TTL_MS = 5_000
 const codexModelListCache = new Map<string, CodexModelListCacheEntry>()
 const codexModelListRequests = new Map<string, Promise<ModelListResult>>()
+let modelDiscoveryGeneration = 0
+let codexRefreshGeneration = 0
+const aggregateGroupRefreshes = new Map<string, symbol>()
 const CLAUDE_DEFAULT_MODEL = 'claude-opus-4-8'
 const CLAUDE_FABLE_MODEL = 'claude-fable-5'
 const CLAUDE_LEGACY_FABLE_MODEL = 'claude-opus-fable-5'
@@ -1131,6 +1148,20 @@ const aggregateProviderDefinitions: AggregateProviderDefinition[] = [
     available: true,
   },
   {
+    id: 'gemini',
+    name: 'Google / Gemini',
+    eyebrow: 'Gemini 模型供应商',
+    description: '按分组同步 Gemini 模型。添加上游账号后，点击「刷新模型」即可更新目录。',
+    tool: 'claude',
+    groupType: 'gemini',
+    protocol: 'geminiGenerateContent',
+    icon: Sparkles,
+    logo: aggregateGeminiLogo,
+    tone: 'cyan',
+    capabilities: ['独立分组 Key', '上游模型目录'],
+    available: true,
+  },
+  {
     id: 'kimi',
     name: 'Kimi / Moonshot AI',
     eyebrow: 'Kimi 模型供应商',
@@ -1187,7 +1218,6 @@ const CODEX_LOCKED_MODEL_STORAGE_KEY = 'gaoge_desktop_codex_locked_model'
 const CODEX_MODEL_SELECTION_DEFAULTED_STORAGE_KEY = 'gaoge_desktop_codex_model_selection_defaulted_v2'
 const CODEX_MODEL_SELECTION_ORIGIN_STORAGE_KEY = 'gaoge_desktop_codex_model_selection_origin_v1'
 const CODEX_DEFAULT_MODEL_MIGRATION_STORAGE_KEY = 'gaoge_desktop_codex_default_model_migrated_v4'
-const CLAUDE_CONFIGURED_STORAGE_KEY = 'gaoge_desktop_claude_configured'
 const LOGIN_GROUP_STORAGE_KEY = 'gaoge_desktop_selected_login_groups'
 const DEFAULT_API_KEY_ID_STORAGE_KEY = 'gaoge_desktop_default_api_key_ids'
 const ANNOUNCEMENT_READ_STORAGE_KEY = 'gaoge_desktop_read_announcement_ids'
@@ -1972,16 +2002,21 @@ const usagePages = ref(1)
 const usageApiKeyFilter = ref('all')
 const usageSummary = ref<UsageStats | null>(null)
 const defaultUsageDateRange = getDefaultUsageDateRange()
+const usageTodayDate = ref(defaultUsageDateRange.endDate)
 const usageCustomStartDate = ref(defaultUsageDateRange.startDate)
 const usageCustomEndDate = ref(defaultUsageDateRange.endDate)
+const usageDateRangeIsCustom = ref(false)
 const isUsageLoading = ref(false)
 const usageError = ref('')
 const groups = ref<GroupOption[]>([])
 const selectedGroup = ref<Record<ToolKey, number>>(readStoredLoginGroups())
-const connectedTools = ref<Record<ToolKey, boolean>>({
-  codex: false,
-  claude: localStorage.getItem(CLAUDE_CONFIGURED_STORAGE_KEY) === 'true',
-})
+const connectedTools = ref({ codex: false })
+const claudeRelayStatus = ref<GaogeClaudeRelayStatus | null>(null)
+const isClaudeRelayChecking = ref(false)
+let claudeRelayCheckGeneration = 0
+const claudeRelay = computed(() => describeClaudeRelay(claudeRelayStatus.value, selectedGroup.value.claude))
+const claudeRelayNeedsRetry = computed(() => !claudeRelayStatus.value ||
+  [claudeRelayStatus.value.code, claudeRelayStatus.value.desktop].some(side => side.route === 'unknown'))
 const isToolConnecting = ref<Record<ToolKey, boolean>>({ codex: false, claude: false })
 const isToolLatencyTesting = ref<Record<ToolKey, boolean>>({ codex: false, claude: false })
 const toolErrors = ref<Record<ToolKey, string>>({ codex: '', claude: '' })
@@ -1997,6 +2032,7 @@ const lockedCodexModel = ref(readStoredLockedCodexModel())
 const codexModelOptions = ref<string[]>([...CODEX_FALLBACK_MODELS])
 const codexModelCatalogSource = ref<CodexModelCatalogSource>('fallback')
 const claudeModelOptions = ref<string[]>([])
+const claudeModelSupports1m = ref<Record<string, boolean>>({})
 const claudeModelsGroupId = ref<number | null>(null)
 const codexRouterStatus = ref<GaogeDesktopCodexRouterSettings | null>(null)
 let finishCodexConfigUpgradeMutation: (() => void) | null = null
@@ -2214,6 +2250,8 @@ const showInvoiceApplyDialog = ref(false)
 const isInvoiceSyncing = ref(false)
 const isInvoiceSubmitting = ref(false)
 const invoiceDownloadingIds = ref<string[]>([])
+const serviceListApplication = ref<InvoiceApplication | null>(null)
+const generatingServiceListId = ref('')
 const invoiceDownloadDialog = ref<InvoiceDownloadDialogState>({
   open: false,
   jobId: '',
@@ -2876,10 +2914,6 @@ const clientAnnouncements = computed<ClientAnnouncementView[]>(() => (
 ))
 const codexGroups = computed(() => groups.value.filter((group) => group.type === 'codex'))
 const claudeGroups = computed(() => groups.value.filter((group) => group.type === 'claude'))
-const grokGroups = computed(() => groups.value.filter((group) => group.type === 'grok'))
-const kimiGroups = computed(() => groups.value.filter((group) => group.type === 'kimi'))
-const deepSeekGroups = computed(() => groups.value.filter((group) => group.type === 'deepseek'))
-const glmGroups = computed(() => groups.value.filter((group) => group.type === 'glm'))
 const image2Groups = computed(() => groups.value.filter((group) => group.type === 'image2'))
 const codexAccounts = computed(() => normalizeCodexAccountList(codexAccountsState.value?.accounts))
 const currentCodexAccount = computed(() => {
@@ -3173,7 +3207,7 @@ const loginPanels = computed<Record<string, LoginPanel>>(() => ({
     subtitle: '选择分组后同时配置 Claude Code 与 Claude Desktop 中转路由。',
     provider: 'Claude Assistant',
     tone: 'violet',
-    status: connectedTools.value.claude ? '双端已配置' : '未写入配置',
+    status: isClaudeRelayChecking.value ? '正在检测本机配置' : claudeRelay.value.label,
     groups: getLoginGroupOptions('claude'),
     models: getLoginModelOptions('claude'),
     steps: [
@@ -3198,7 +3232,7 @@ const isActiveToolConfigured = computed(() => {
   if (activeTool.value === 'codex') {
     return isCodexRelayConfigured.value && normalizedCodexRelaySource.value !== 'aggregate'
   }
-  if (activeTool.value === 'claude') return connectedTools.value.claude
+  if (activeTool.value === 'claude') return claudeRelay.value.canDisable
   return false
 })
 const isCodexLoginRelayActive = computed(() => (
@@ -3223,8 +3257,8 @@ const loginActionButtonText = computed(() => {
     return isCodexLoginActionClose.value ? '关闭加油' : '开始加油'
   }
   if (activeTool.value === 'codex' && isCodexFuelPackClosing.value) return '正在关闭'
+  if (activeTool.value === 'claude') return claudeRelay.value.canDisable ? '退出中转' : '开始登录'
   if (isToolConnecting.value[activeTool.value] || isCodexFuelPackOpening.value) return '正在登录'
-  if (activeTool.value === 'claude' && connectedTools.value.claude) return '退出登录'
   if (isCodexLoginActionClose.value) return '关闭登录'
   return '开始登录'
 })
@@ -3237,11 +3271,13 @@ const isLoginActionBusy = computed(() => (
   activeTool.value
     ? isToolConnecting.value[activeTool.value] ||
       isToolGroupSyncing.value[activeTool.value] ||
+      (activeTool.value === 'claude' && isClaudeRelayChecking.value) ||
       isCodexFuelPackOpening.value ||
       (activeTool.value === 'codex' && (isCodexFuelAccountChecking.value || isCodexFuelPackClosing.value || isCodexRestarting.value))
     : false
 ))
-const isLoginStartDisabled = computed(() => isLoginActionBusy.value)
+const isLoginStartDisabled = computed(() => isLoginActionBusy.value ||
+  (activeTool.value === 'claude' && claudeRelayNeedsRetry.value))
 const isForceOfficialCodexBusy = computed(() => (
   activeTool.value === 'codex' &&
   (isToolConnecting.value.codex || isCodexFuelAccountChecking.value || isCodexFuelPackOpening.value || isCodexFuelPackClosing.value || isCodexRestarting.value)
@@ -3255,8 +3291,21 @@ const aggregateExternalModelCount = computed(() => aggregateEnabledExternalProvi
 function onAggregateModelSettingsSaved(settings: GaogeAggregateSettings) {
   aggregateExternalProviders.value = settings.providers
 }
+function aggregateDefaultGroupProtocol(provider: AggregateProviderDefinition, group: Pick<LoginGroupOption, 'platform'>): GaogeAggregateProtocol {
+  const platform = String(group.platform || '').trim().toLowerCase()
+  if (provider.id === 'gemini' && platform === 'gemini') return 'geminiChatCompletions'
+  return provider.protocol || 'responses'
+}
+async function aggregateTestWireApi(provider: AggregateProviderDefinition, groupId: number) {
+  const settings = await window.gaogeDesktop?.getAggregateModelSettings?.()
+  const saved = settings?.groups.find((group) => group.providerId === provider.id && group.groupId === String(groupId))
+  const group = (provider as AggregateProviderView).groups?.find((candidate) => candidate.id === groupId)
+  const protocol = saved?.protocol || aggregateDefaultGroupProtocol(provider, group || { platform: '' })
+  return protocol === 'anthropicMessages' ? 'messages' : protocol
+}
 const aggregateModelSettingsGroups = computed(() => aggregateAvailableProviders.value.flatMap(provider => provider.groups.map(group => ({
   providerId: provider.id, providerName: provider.name, groupId: String(group.id), groupName: group.name, models: group.models,
+  protocol: aggregateDefaultGroupProtocol(provider, group),
 }))))
 const aggregateProviders = computed<AggregateProviderView[]>(() => (
   aggregateProviderDefinitions.map((provider) => {
@@ -3273,6 +3322,9 @@ const aggregateProviders = computed<AggregateProviderView[]>(() => (
         return {
           ...group,
           models,
+          modelReasoningLevels: result?.fallback ? undefined : result?.modelReasoningLevels,
+          catalogEmpty: result?.catalogEmpty === true,
+          baseUrl: provider.id === 'gemini' ? result?.baseUrl : undefined,
           modelReady: isAggregateModelResultReady(result),
           modelError,
           loading: aggregateGroupLoading.value[key] === true,
@@ -3292,6 +3344,7 @@ const aggregateProviders = computed<AggregateProviderView[]>(() => (
       models,
       connected: Boolean(
         provider.available &&
+        providerGroups.some((group) => !group.catalogEmpty) &&
         aggregateLoginStatus.value?.providers?.some((item) => item.id === provider.id && item.keyConfigured),
       ),
       loading: providerGroups.some((group) => group.loading),
@@ -3301,6 +3354,10 @@ const aggregateProviders = computed<AggregateProviderView[]>(() => (
 const aggregateAvailableProviders = computed(() => aggregateProviders.value.filter((provider) => (
   provider.available && provider.groups.length > 0
 )))
+const aggregateLoginProviders = computed(() => aggregateAvailableProviders.value.flatMap((provider) => {
+  const groups = provider.groups.filter((group) => !group.catalogEmpty || !group.keyReady || group.keyError || group.modelError)
+  return groups.length ? [{ ...provider, groups }] : []
+}))
 const aggregateCanvasProviders = computed(() => aggregateAvailableProviders.value.filter((provider) => (
   provider.tool && provider.groups.length > 0
 )))
@@ -3337,11 +3394,7 @@ const aggregateActionButtonText = computed(() => {
 const aggregateCanStart = computed(() => Boolean(
   authToken.value &&
   window.gaogeDesktop?.configureAggregateLogin &&
-  aggregateAvailableProviders.value.every((provider) => (
-    provider.groups.length > 0 && provider.groups.every((group) => (
-      isAggregateGroupReady(group)
-    ))
-  )) &&
+  aggregateLoginProviders.value.every((provider) => provider.groups.every(isAggregateGroupReady)) &&
   (aggregateModelChoices.value.length + aggregateExternalModelCount.value) > 0 &&
   !isAggregateLoginLoading.value &&
   !isAggregateModelsLoading.value,
@@ -3566,7 +3619,6 @@ const usageApiKeyOptions = computed(() => [
     name: key.name || `Key #${key.id}`,
   })),
 ])
-const usageTodayDate = computed(() => formatUsageDate(new Date()))
 const isUsageDateRangeValid = computed(() => {
   const startDate = usageCustomStartDate.value
   const endDate = usageCustomEndDate.value
@@ -3699,7 +3751,7 @@ const image2GenerationOptions = computed<ImageGenerationOptions>(() => ({
 const image2CanGenerate = computed(() => !isImage2Generating.value)
 const image2KeyStatus = computed(() => compatibleKeys.value.image2 ? '已自动读取 Image2 Key' : '生成时自动读取 Image2 Key')
 const image2ReferenceCountText = computed(() => `${image2References.value.length}/${IMAGE2_MAX_REFERENCES}`)
-const apiKeyGroupOptions = computed(() => groups.value.filter((group) => ['codex', 'claude', 'grok', 'kimi', 'deepseek', 'glm', 'image2'].includes(group.type)))
+const apiKeyGroupOptions = groups
 const selectedApiKeyGroup = computed(() => (
   apiKeyGroupOptions.value.find((group) => group.id === selectedApiKeyGroupId.value) ||
   apiKeyGroupOptions.value[0] ||
@@ -4732,8 +4784,7 @@ function formatUsageDate(date: Date) {
   return `${year}-${month}-${day}`
 }
 
-function getDefaultUsageDateRange() {
-  const end = new Date()
+function getDefaultUsageDateRange(end = new Date()) {
   const start = new Date(end)
   start.setDate(end.getDate() - 6)
   return {
@@ -5685,7 +5736,10 @@ function handleDesktopAuthRefreshed(event: Event) {
 }
 
 function handleAuthRefreshVisibilityChange() {
-  if (document.visibilityState === 'visible') refreshAuthSessionIfNeeded('visible')
+  if (document.visibilityState === 'visible') {
+    refreshAuthSessionIfNeeded('visible')
+    if (activePage.value === '使用 Claude') void refreshClaudeRelayStatus()
+  }
 }
 
 function handleAuthRefreshOnline() {
@@ -5719,13 +5773,6 @@ function persistAuth(response: AuthResponse, password?: string) {
 function clearLocalAuthState() {
   stopDesktopAnnouncementPolling()
   stopPendingRechargeBonusRetryTimer()
-  aggregateApiKeyCache.clear()
-  aggregateApiKeyRequests.clear()
-  aggregateGroupModelResults.value = {}
-  aggregateGroupLoading.value = {}
-  aggregateGroupKeyReady.value = {}
-  aggregateGroupKeyErrors.value = {}
-  aggregateConnectionTests.value = {}
   selectedAggregateProviderId.value = ''
   authToken.value = ''
   refreshToken.value = ''
@@ -6069,10 +6116,8 @@ async function handleNewThemeLogout() {
   activePage.value = '仪表盘'
   usageRows.value = []
   dashboardStats.value = null
-  connectedTools.value = {
-    codex: false,
-    claude: localStorage.getItem(CLAUDE_CONFIGURED_STORAGE_KEY) === 'true',
-  }
+  connectedTools.value.codex = false
+  claudeRelayStatus.value = null
   compatibleKeys.value = { codex: '', claude: '', image2: '' }
   setDesktopWindowLayout('login')
 }
@@ -6598,6 +6643,13 @@ function isGrokGroup(group: Group) {
   return platform === 'grok' || platform === 'xai' || /(?:^|[^a-z0-9])(gork|grok)(?:[^a-z0-9]|$)/i.test(name)
 }
 
+function isGeminiGroup(group: Group) {
+  const platform = String(group.platform || '').trim().toLowerCase()
+  if (platform === 'gemini' || platform === 'google') return true
+  const name = String(group.name || '').trim()
+  return platform === 'antigravity' && /(?:^|[^a-z0-9])(?:gemini|genimi)(?:[^a-z0-9]|$)/i.test(name)
+}
+
 function isKimiGroup(group: Group) {
   const platform = String(group.platform || '').trim().toLowerCase()
   const name = String(group.name || '').trim().toLowerCase()
@@ -6668,6 +6720,9 @@ function aggregateStateKeyFromScopedCacheKey(cacheKey: string) {
 }
 
 function pruneInactiveAggregateGroupState(activeKeys: Set<string>) {
+  for (const key of aggregateGroupRefreshes.keys()) {
+    if (!activeKeys.has(key)) aggregateGroupRefreshes.delete(key)
+  }
   aggregateGroupModelResults.value = pruneAggregateRecord(aggregateGroupModelResults.value, activeKeys)
   aggregateGroupLoading.value = pruneAggregateRecord(aggregateGroupLoading.value, activeKeys)
   aggregateGroupKeyReady.value = pruneAggregateRecord(aggregateGroupKeyReady.value, activeKeys)
@@ -6692,18 +6747,16 @@ function pruneInactiveAggregateGroupState(activeKeys: Set<string>) {
 }
 
 function toGroupOption(group: Group): GroupOption | null {
-  const platform = String(group.platform || '').toLowerCase()
-  const type: GroupType | null = isGrokGroup(group)
-    ? 'grok'
-    : isKimiGroup(group)
-      ? 'kimi'
-      : isDeepSeekGroup(group)
-        ? 'deepseek'
-        : isGlmGroup(group)
-          ? 'glm'
-          : platform === 'openai'
-            ? isImage2Group(group) ? 'image2' : 'codex'
-            : platform === 'anthropic' ? 'claude' : null
+  const platform = String(group.platform || '').trim().toLowerCase()
+  const type: GroupType | null =
+    isGeminiGroup(group) ? 'gemini'
+    : isGrokGroup(group) ? 'grok'
+    : isKimiGroup(group) ? 'kimi'
+    : isDeepSeekGroup(group) ? 'deepseek'
+    : isGlmGroup(group) ? 'glm'
+    : platform === 'openai' ? (isImage2Group(group) ? 'image2' : 'codex')
+    : platform === 'anthropic' ? 'claude'
+    : null
   if (!type) return null
   const rateMultiplier = Number(group.rate_multiplier)
   const normalizedRate = Number.isFinite(rateMultiplier) && rateMultiplier > 0 ? rateMultiplier : null
@@ -6712,19 +6765,10 @@ function toGroupOption(group: Group): GroupOption | null {
     name: group.name,
     type,
     platform,
-    badge: type === 'codex'
-      ? 'Codex'
-      : type === 'image2'
-        ? 'Image2'
-        : type === 'grok'
-          ? 'Grok'
-          : type === 'kimi'
-            ? 'Kimi'
-            : type === 'deepseek'
-              ? 'DeepSeek'
-              : type === 'glm'
-                ? 'GLM'
-                : 'Claude',
+    badge: {
+      codex: 'Codex', claude: 'Claude', image2: 'Image2', grok: 'Grok',
+      kimi: 'Kimi', deepseek: 'DeepSeek', glm: 'GLM', gemini: 'Gemini',
+    }[type],
     rateMultiplier: normalizedRate,
     rateText: formatGroupRateMultiplier(normalizedRate),
   }
@@ -6961,9 +7005,10 @@ async function syncUsageDashboardStats(options: { silent?: boolean } = {}) {
 }
 
 async function syncUsage(options: { silent?: boolean; force?: boolean; includeSummary?: boolean } = {}) {
-  if (!authToken.value) return
-  const force = options.force === true
-  const includeSummary = options.includeSummary !== false
+  const rolled = syncUsageCalendar()
+  if (!authToken.value || !isUsageDateRangeValid.value) return
+  const force = rolled || options.force === true
+  const includeSummary = rolled || options.includeSummary !== false
   if (force) {
     usageSyncGeneration += 1
     isUsageLoading.value = false
@@ -6971,7 +7016,7 @@ async function syncUsage(options: { silent?: boolean; force?: boolean; includeSu
     return
   }
   const generation = usageSyncGeneration
-  const silent = options.silent === true
+  const silent = options.silent === true && !rolled
   if (!silent) usageError.value = ''
   isUsageLoading.value = true
   try {
@@ -7056,6 +7101,45 @@ function stopDashboardAutoRefresh() {
   dashboardRefreshTimer = null
 }
 
+function syncUsageCalendar(now = new Date()) {
+  const today = formatUsageDate(now)
+  if (today === usageTodayDate.value) return false
+  usageTodayDate.value = today
+  if (usageDateRangeIsCustom.value) return false
+  const range = getDefaultUsageDateRange(now)
+  usageCustomStartDate.value = range.startDate
+  usageCustomEndDate.value = range.endDate
+  usagePage.value = 1
+  usageRows.value = []
+  usageTotal.value = 0
+  usagePages.value = 1
+  usageSummary.value = null
+  return true
+}
+
+watch(activePage, function watchUsageDay(page, _previousPage, onCleanup) {
+  if (page !== '使用明细') return
+  let timer: number
+  function checkDay() {
+    window.clearTimeout(timer)
+    const now = new Date()
+    if (document.visibilityState !== 'hidden' && syncUsageCalendar(now)) {
+      void syncUsage({ force: true })
+    }
+    const midnight = new Date(now)
+    midnight.setHours(24, 0, 0, 0)
+    timer = window.setTimeout(checkDay, midnight.getTime() - now.getTime())
+  }
+  checkDay()
+  window.addEventListener('focus', checkDay)
+  document.addEventListener('visibilitychange', checkDay)
+  onCleanup(() => {
+    window.clearTimeout(timer)
+    window.removeEventListener('focus', checkDay)
+    document.removeEventListener('visibilitychange', checkDay)
+  })
+}, { immediate: true })
+
 function getUsageTimeRangeQuery() {
   return {
     startDate: usageCustomStartDate.value,
@@ -7111,20 +7195,7 @@ function getLoginGroupOptions(tool: ToolKey): LoginGroupOption[] {
 }
 
 function getAggregateGroupOptions(provider: AggregateProviderDefinition): LoginGroupOption[] {
-  if (!provider.groupType) return []
-  const available = provider.groupType === 'codex'
-    ? codexGroups.value
-    : provider.groupType === 'claude'
-      ? claudeGroups.value
-      : provider.groupType === 'grok'
-        ? grokGroups.value
-        : provider.groupType === 'kimi'
-          ? kimiGroups.value
-          : provider.groupType === 'deepseek'
-            ? deepSeekGroups.value
-            : provider.groupType === 'glm'
-              ? glmGroups.value
-              : image2Groups.value
+  const available = groups.value.filter((group) => group.type === provider.groupType)
   return available.map((group) => ({
     id: group.id,
     name: group.name,
@@ -7144,11 +7215,9 @@ function aggregateGroupTool(provider: AggregateProviderDefinition, group: LoginG
 
 function normalizeClaudeModelName(model: string) {
   const normalized = model.trim()
-  const withoutContextMarker = normalized.replace(/\s*\[1m\]\s*$/i, '')
-  if (withoutContextMarker.toLowerCase() === CLAUDE_LEGACY_FABLE_MODEL) {
-    return CLAUDE_FABLE_MODEL
-  }
-  return normalized
+  const bare = normalized.replace(/\s*\[1m\]$/i, '')
+  const name = bare.toLowerCase() === CLAUDE_LEGACY_FABLE_MODEL ? CLAUDE_FABLE_MODEL : bare
+  return name && bare !== normalized ? `${name}[1m]` : name
 }
 
 let lastApiFailoverNoticeRequestId = ''
@@ -7167,11 +7236,34 @@ function handleApiConnectionState(event: Event) {
 }
 
 function isClaudeFableModel(model: string) {
-  return normalizeClaudeModelName(model).toLowerCase() === CLAUDE_FABLE_MODEL
+  return /^(?:anthropic\/)?claude-fable-\d/i.test(normalizeClaudeModelName(model))
 }
 
 function uniqueClaudeModels(models: string[]) {
-  return Array.from(new Set(models.map(normalizeClaudeModelName).filter(Boolean)))
+  const unique = new Map<string, string>()
+  for (const value of models) {
+    const model = normalizeClaudeModelName(value)
+    const key = model.replace(/\[1m\]$/i, '').toLowerCase()
+    if (key && (!unique.has(key) || model.endsWith('[1m]'))) unique.set(key, model)
+  }
+  return Array.from(unique.values())
+}
+
+function normalizeClaudeListing(result: ModelListResult): ModelListResult {
+  const models = uniqueClaudeModels(result.models.filter(Boolean))
+  const declarations = result.modelReasoningLevels
+  const levels = new Map<string, string[]>()
+  if (!result.fallback && declarations) {
+    const listed = new Set(models)
+    for (const id of result.models) {
+      if (!Object.hasOwn(declarations, id)) continue
+      const normalized = normalizeClaudeModelName(id)
+      if (listed.has(normalized) && (id === normalized || !levels.has(normalized))) {
+        levels.set(normalized, [...declarations[id]])
+      }
+    }
+  }
+  return { ...result, models, modelReasoningLevels: levels.size ? Object.fromEntries(levels) : undefined }
 }
 
 function findClaudeModelByKeyword(models: string[], keyword: string) {
@@ -7263,6 +7355,18 @@ async function selectLoginGroup(group: LoginGroupOption) {
   const previousGroupName = selectedLoginGroup.value
   if (previousGroupId === group.id && previousGroupName === group.name) return
 
+  if (tool === 'claude') {
+    selectedLoginGroup.value = group.name
+    selectedGroup.value.claude = group.id
+    saveSelectedLoginGroup('claude', group.id)
+    claudeModelOptions.value = []
+    claudeModelsGroupId.value = null
+    selectedLoginModel.value = '自动匹配'
+    toolErrors.value.claude = ''
+    if (authToken.value) await refreshClaudeModels()
+    return
+  }
+
   const wasToolConfigured = isActiveToolConfigured.value
   isToolGroupSyncing.value[tool] = true
   let groupChanged = false
@@ -7283,12 +7387,7 @@ async function selectLoginGroup(group: LoginGroupOption) {
     groupChanged = true
     toolErrors.value[tool] = ''
 
-    if (tool === 'claude') {
-      claudeModelOptions.value = []
-      claudeModelsGroupId.value = null
-      selectedLoginModel.value = '自动匹配'
-      if (authToken.value) await refreshClaudeModels()
-    } else if (authToken.value) {
+    if (authToken.value) {
       await refreshCodexModels()
     }
 
@@ -7302,12 +7401,7 @@ async function selectLoginGroup(group: LoginGroupOption) {
       selectedGroup.value[tool] = previousGroupId
       selectedLoginGroup.value = previousGroupName
       saveSelectedLoginGroup(tool, previousGroupId)
-      if (tool === 'claude') {
-        claudeModelOptions.value = []
-        claudeModelsGroupId.value = null
-        selectedLoginModel.value = '自动匹配'
-        if (authToken.value) await refreshClaudeModels()
-      } else if (authToken.value) {
+      if (authToken.value) {
         await refreshCodexModels()
       }
     }
@@ -7348,23 +7442,39 @@ function selectedToolGroupId(tool: ToolKey) {
   return byName?.id || getToolGroups(tool)[0]?.id || 0
 }
 
-function extractModelNames(payload: unknown) {
+function modelListEntries(payload: unknown): unknown[] {
   const body = payload as Record<string, unknown>
-  const candidates = Array.isArray(body?.data)
+  return Array.isArray(body?.data)
     ? body.data
     : Array.isArray(body?.models)
       ? body.models
       : Array.isArray(payload)
         ? payload
         : []
-  return Array.from(new Set(candidates
-    .map((item) => {
-      if (typeof item === 'string') return item
-      const row = item as Record<string, unknown>
-      return String(row?.id || row?.name || row?.model || row?.model_id || row?.model_name || row?.slug || '')
-    })
-    .map((item) => item.trim())
-    .filter(Boolean)))
+}
+
+function modelListEntryName(item: unknown) {
+  if (typeof item === 'string') return item.trim()
+  const row = item as Record<string, unknown> | null
+  return String(row?.id || row?.name || row?.model || row?.model_id || row?.model_name || row?.slug || '').trim()
+}
+
+function extractModelNames(payload: unknown) {
+  return Array.from(new Set(modelListEntries(payload).map(modelListEntryName).filter(Boolean)))
+}
+
+function extractClaudeOneMillionCapabilities(payload: unknown) {
+  const declarations = new Map<string, boolean>()
+  for (const item of modelListEntries(payload)) {
+    if (!item || typeof item !== 'object') continue
+    const row = item as Record<string, unknown>
+    const name = modelListEntryName(row)
+    const window = [row.context_window, row.contextWindow, row.context_length, row.max_context_window, row.max_input_tokens]
+      .find((value): value is number => typeof value === 'number' && Number.isSafeInteger(value) && value > 0)
+    const supported = window === undefined ? row.supports1m : window >= 1_000_000
+    if (name && typeof supported === 'boolean') declarations.set(name, supported)
+  }
+  return Object.fromEntries(declarations)
 }
 
 function extractCodexConversationModelNames(payload: unknown) {
@@ -7385,7 +7495,8 @@ async function fetchCodexModelsWithBrowser(apiKey: string, requestedBaseUrl = cu
     const errorBody = body?.error as Record<string, unknown> | undefined
     throw new Error(String(errorBody?.message || body?.message || `模型列表读取失败：HTTP ${response.status}`))
   }
-  return { models: extractCodexConversationModelNames(payload), baseUrl }
+  return { models: extractCodexConversationModelNames(payload), baseUrl,
+    modelReasoningLevels: extractProviderReasoningLevels(modelListEntries(payload), modelListEntryName) }
 }
 
 function codexFallbackModelResult(error?: unknown): ModelListResult {
@@ -7401,13 +7512,27 @@ function cloneModelListResult(result: ModelListResult, cached = false): ModelLis
   return {
     ...result,
     models: [...result.models],
+    modelReasoningLevels: result.fallback ? undefined : listedReasoningLevels(result.models, result.modelReasoningLevels),
     cached,
   }
 }
 
-function codexModelListCacheKey(options: CodexModelFetchOptions) {
-  const baseUrl = currentCodexBaseUrl().replace(/\/+$/, '').toLowerCase()
-  return `${options.groupId}:${options.apiKeyId || 0}:${baseUrl}`
+function resetModelDiscovery() {
+  modelDiscoveryGeneration++
+  codexRefreshGeneration++
+  codexModelListCache.clear()
+  codexModelListRequests.clear()
+  aggregateGroupRefreshes.clear()
+  aggregateApiKeyCache.clear()
+  aggregateApiKeyRequests.clear()
+  aggregateGroupModelResults.value = {}
+  aggregateGroupLoading.value = {}
+  aggregateGroupKeyReady.value = {}
+  aggregateGroupKeyErrors.value = {}
+  aggregateConnectionTests.value = {}
+  codexModelOptions.value = [...CODEX_FALLBACK_MODELS]
+  codexModelCatalogSource.value = 'fallback'
+  isCodexModelsLoading.value = false
 }
 
 async function requestCodexModelList(apiKey: string): Promise<ModelListResult> {
@@ -7462,7 +7587,16 @@ async function requestAggregateCodexModelList(
 }
 
 async function fetchCodexModelList(apiKey: string, options: CodexModelFetchOptions): Promise<ModelListResult> {
-  const cacheKey = codexModelListCacheKey(options)
+  const generation = modelDiscoveryGeneration
+  const baseUrl = currentCodexBaseUrl()
+  const controlUrl = getCurrentApiBaseUrl()
+  if (!globalThis.crypto?.subtle) return requestCodexModelList(apiKey)
+  const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(apiKey)))
+  if (generation !== modelDiscoveryGeneration || baseUrl !== currentCodexBaseUrl() || controlUrl !== getCurrentApiBaseUrl()) {
+    throw new Error('账号或线路已切换，请重新刷新模型。')
+  }
+  const fingerprint = Array.from(digest, byte => byte.toString(16).padStart(2, '0')).join('')
+  const cacheKey = JSON.stringify([generation, baseUrl, controlUrl, options.groupId, options.apiKeyId, fingerprint])
   const pending = codexModelListRequests.get(cacheKey)
   if (pending) return cloneModelListResult(await pending)
 
@@ -7476,10 +7610,9 @@ async function fetchCodexModelList(apiKey: string, options: CodexModelFetchOptio
     .then((result) => {
       const ttl = result.fallback ? CODEX_MODEL_FALLBACK_CACHE_TTL_MS : CODEX_MODEL_CACHE_TTL_MS
       const normalized = cloneModelListResult(result)
-      codexModelListCache.set(cacheKey, {
-        expiresAt: Date.now() + ttl,
-        result: normalized,
-      })
+      if (generation === modelDiscoveryGeneration) {
+        codexModelListCache.set(cacheKey, { expiresAt: Date.now() + ttl, result: normalized })
+      }
       return normalized
     })
     .finally(() => {
@@ -7512,7 +7645,11 @@ async function resolveCodexModelSelection(
   options: Omit<CodexModelFetchOptions, 'force'>,
 ): Promise<ResolvedCodexModelSelection> {
   const mode: CodexModelSelectionMode = 'upstream'
+  const generation = modelDiscoveryGeneration
   const result = await fetchCodexModelList(apiKey, { ...options, force: true })
+  if (generation !== modelDiscoveryGeneration || options.groupId !== selectedToolGroupId('codex')) {
+    throw new Error('账号、线路或分组已切换，请重新开始登录。')
+  }
   const upstreamModels = !result.fallback
     ? extractCodexConversationModelNames({ models: result.models })
     : []
@@ -7540,6 +7677,7 @@ async function resolveCodexModelSelection(
     model,
     origin,
     supportedModels,
+    modelReasoningLevels: source === 'upstream' ? listedReasoningLevels(availableModels, result.modelReasoningLevels) : undefined,
     fallback: source === 'fallback',
     warning: source === 'fallback' ? '暂未读取到上游模型目录，已使用四个默认模型。' : '',
   }
@@ -7569,7 +7707,8 @@ async function fetchClaudeModelsWithBrowser(apiKey: string): Promise<ModelListRe
       }
 
       const models = extractModelNames(payload)
-      if (models.length > 0) return { models, baseUrl }
+      if (models.length > 0) return { models, baseUrl, modelSupports1m: extractClaudeOneMillionCapabilities(payload),
+        modelReasoningLevels: extractProviderReasoningLevels(modelListEntries(payload), modelListEntryName) }
       lastError = 'Claude 没有返回可用模型。'
     } catch (error) {
       lastError = getModelListErrorMessage(error, 'claude')
@@ -7584,28 +7723,19 @@ async function requestMappedProviderModelList(
   group: LoginGroupOption,
   groupTool: ToolKey,
   apiKey: ApiKey,
-  options: { force?: boolean } = {},
 ): Promise<ModelListResult> {
-  const result: ModelListResult = groupTool === 'claude'
-    ? window.gaogeDesktop?.fetchClaudeModels
-      ? await window.gaogeDesktop.fetchClaudeModels({
-        apiKey: apiKey.key,
-        baseUrl: currentClaudeBaseUrl(),
-        allowFallback: false,
-      })
-      : await fetchClaudeModelsWithBrowser(apiKey.key)
-    : await fetchCodexModelList(apiKey.key, {
-      groupId: group.id,
-      apiKeyId: apiKey.id,
-      force: options.force,
+  if (groupTool !== 'claude') return requestAggregateCodexModelList(apiKey, provider)
+  const result = normalizeClaudeListing(window.gaogeDesktop?.fetchClaudeModels
+    ? await window.gaogeDesktop.fetchClaudeModels({
+      apiKey: apiKey.key,
+      baseUrl: currentClaudeBaseUrl(),
+      allowFallback: false,
     })
-  const models = groupTool === 'claude'
-    ? uniqueClaudeModels(result.models)
-    : extractCodexConversationModelNames({ models: result.models })
-  if (result.fallback || models.length === 0) {
+    : await fetchClaudeModelsWithBrowser(apiKey.key))
+  if (result.fallback || result.models.length === 0) {
     throw new Error(result.message || `${provider.name} / ${group.name} 没有返回可用模型。`)
   }
-  return { ...result, models, fallback: false, builtinCatalog: false }
+  return { ...result, fallback: false, builtinCatalog: false }
 }
 
 function claudeFallbackModelResult(error?: unknown): ModelListResult {
@@ -7619,11 +7749,10 @@ function claudeFallbackModelResult(error?: unknown): ModelListResult {
 
 async function requestClaudeModelList(apiKey: string): Promise<ModelListResult> {
   try {
-    const result: ModelListResult = window.gaogeDesktop?.fetchClaudeModels
+    const result = normalizeClaudeListing(window.gaogeDesktop?.fetchClaudeModels
       ? await window.gaogeDesktop.fetchClaudeModels({ apiKey, baseUrl: currentClaudeBaseUrl() })
-      : await fetchClaudeModelsWithBrowser(apiKey)
-    const models = uniqueClaudeModels(result.models.filter(Boolean))
-    if (result.fallback || models.length === 0) {
+      : await fetchClaudeModelsWithBrowser(apiKey))
+    if (result.fallback || result.models.length === 0) {
       return {
         ...claudeFallbackModelResult(result.message || '上游模型列表为空。'),
         ...result,
@@ -7631,7 +7760,7 @@ async function requestClaudeModelList(apiKey: string): Promise<ModelListResult> 
         fallback: true,
       }
     }
-    return { ...result, models, fallback: false }
+    return { ...result, fallback: false }
   } catch (error) {
     reportPageError('one-click-login', 'fetch-claude-models', error)
     return claudeFallbackModelResult(error)
@@ -7639,6 +7768,7 @@ async function requestClaudeModelList(apiKey: string): Promise<ModelListResult> 
 }
 
 async function refreshCodexModels(options: { force?: boolean } = {}): Promise<ModelListResult | null> {
+  const refresh = ++codexRefreshGeneration
   loginModelsNotice.value = ''
   loginModelsError.value = ''
   if (!authToken.value) {
@@ -7646,6 +7776,7 @@ async function refreshCodexModels(options: { force?: boolean } = {}): Promise<Mo
     return null
   }
   if (codexGroups.value.length === 0) await syncGroups()
+  if (refresh !== codexRefreshGeneration) return null
   const groupId = selectedToolGroupId('codex')
   if (!groupId) {
     loginModelsError.value = '未找到可用的 Codex 分组。'
@@ -7654,23 +7785,34 @@ async function refreshCodexModels(options: { force?: boolean } = {}): Promise<Mo
   isCodexModelsLoading.value = true
   try {
     const apiKey = await ensureToolDefaultApiKeyForGroup('codex', groupId)
+    if (refresh !== codexRefreshGeneration || groupId !== selectedToolGroupId('codex')) return null
     const result = await fetchCodexModelList(apiKey.key, {
       groupId,
       apiKeyId: apiKey.id,
       force: options.force,
     })
+    if (refresh !== codexRefreshGeneration || groupId !== selectedToolGroupId('codex')) return null
     applyCodexModelList(result)
     return result
   } catch (error) {
+    if (refresh !== codexRefreshGeneration || groupId !== selectedToolGroupId('codex')) return null
     reportPageError('one-click-login', 'refresh-codex-models', error)
     loginModelsError.value = getModelListErrorMessage(error, 'codex')
     return null
   } finally {
-    isCodexModelsLoading.value = false
+    if (refresh === codexRefreshGeneration) isCodexModelsLoading.value = false
   }
 }
 
-async function refreshClaudeModels() {
+let claudeModelFetchGeneration = 0
+async function readClaudeGroupKey(groupId: number) {
+  const keys = await getApiKeys(authToken.value, { groupId, status: 'active' })
+  return keys.items.find(item => item.group_id === groupId && item.status === 'active' && item.key)?.key
+}
+
+async function refreshClaudeModels(loginKey?: string) {
+  const generation = ++claudeModelFetchGeneration
+  const server = currentClaudeBaseUrl()
   loginModelsNotice.value = ''
   loginModelsError.value = ''
   if (!authToken.value) {
@@ -7678,6 +7820,7 @@ async function refreshClaudeModels() {
     return
   }
   if (claudeGroups.value.length === 0) await syncGroups()
+  if (generation !== claudeModelFetchGeneration || server !== currentClaudeBaseUrl()) return
   const groupId = selectedToolGroupId('claude')
   if (!groupId) {
     loginModelsError.value = '未找到可用的 Claude 分组。'
@@ -7689,19 +7832,27 @@ async function refreshClaudeModels() {
   }
   isClaudeModelsLoading.value = true
   try {
-    const apiKey = await ensureToolDefaultApiKeyForGroup('claude', groupId)
-    const result = await requestClaudeModelList(apiKey.key)
+    const apiKey = loginKey || await readClaudeGroupKey(groupId)
+    if (generation !== claudeModelFetchGeneration || groupId !== selectedToolGroupId('claude') || server !== currentClaudeBaseUrl()) return
+    if (!apiKey) {
+      if (generation === claudeModelFetchGeneration) loginModelsNotice.value = '当前分组还没有可用密钥，写入配置时将获取模型。'
+      return
+    }
+    const result = await requestClaudeModelList(apiKey)
+    if (generation !== claudeModelFetchGeneration || groupId !== selectedToolGroupId('claude') || server !== currentClaudeBaseUrl()) return
     const models = uniqueClaudeModels(result.models)
     claudeModelOptions.value = models
+    claudeModelSupports1m.value = result.modelSupports1m || {}
     claudeModelsGroupId.value = groupId
     loginModelsNotice.value = result.fallback
       ? `上游模型获取失败，已启用 ${CLAUDE_FALLBACK_MODELS.length} 个内置 Claude 兼容模型。${result.message ? ` ${result.message}` : ''}`
       : `已刷新 ${models.length} 个 Claude 模型。`
   } catch (error) {
+    if (generation !== claudeModelFetchGeneration) return
     reportPageError('one-click-login', 'refresh-claude-models', error)
     loginModelsError.value = getModelListErrorMessage(error, 'claude')
   } finally {
-    isClaudeModelsLoading.value = false
+    if (generation === claudeModelFetchGeneration) isClaudeModelsLoading.value = false
   }
 }
 
@@ -7711,7 +7862,7 @@ async function refreshLoginModels() {
     return
   }
   if (activeTool.value === 'claude') {
-    await refreshClaudeModels()
+    await Promise.all([refreshClaudeModels(), refreshClaudeRelayStatus()])
   }
 }
 
@@ -7725,7 +7876,7 @@ function aggregateGroupStateKey(providerId: string, groupId: number) {
 
 function aggregateApiKeyCacheKey(providerId: string, groupId: number) {
   const userScope = String(authUser.value?.id || authUser.value?.email || 'anonymous')
-  return `${userScope}:${aggregateGroupStateKey(providerId, groupId)}`
+  return `${modelDiscoveryGeneration}:${userScope}:${aggregateGroupStateKey(providerId, groupId)}`
 }
 
 function normalizeAggregateApiKey(value: ApiKey): ApiKey {
@@ -7766,6 +7917,7 @@ function setAggregateGroupKeyFailed(stateKey: string, error: unknown) {
 async function ensureAggregateApiKey(providerId: string, groupId: number) {
   const stateKey = aggregateGroupStateKey(providerId, groupId)
   const cacheKey = aggregateApiKeyCacheKey(providerId, groupId)
+  const generation = modelDiscoveryGeneration
   return ensureAggregateApiKeyWithCache({
     stateKey,
     cacheKey,
@@ -7773,56 +7925,61 @@ async function ensureAggregateApiKey(providerId: string, groupId: number) {
     requests: aggregateApiKeyRequests,
     load: () => ensureNamedApiKey(aggregateApiKeyName(providerId, groupId), groupId, authToken.value),
     normalize: normalizeAggregateApiKey,
-    onReady: setAggregateGroupKeyReady,
-    onError: setAggregateGroupKeyFailed,
+    onReady: key => { if (generation === modelDiscoveryGeneration) setAggregateGroupKeyReady(key) },
+    onError: (key, error) => { if (generation === modelDiscoveryGeneration) setAggregateGroupKeyFailed(key, error) },
   })
 }
 
 async function refreshAggregateGroupModels(
   provider: AggregateProviderDefinition,
   group: LoginGroupOption,
-  options: { force?: boolean } = {},
 ) {
   if (!provider.tool || !group.id) return
   const groupTool = aggregateGroupTool(provider, group)
   if (!groupTool) return
   const key = aggregateGroupStateKey(provider.id, group.id)
+  const revision = Symbol()
+  aggregateGroupRefreshes.set(key, revision)
   const emptyBaseUrl = groupTool === 'claude' ? currentClaudeBaseUrl() : currentCodexBaseUrl()
   await refreshAggregateGroupRuntime<ApiKey, AggregateModelListResult>({
     ensureKey: () => ensureAggregateApiKey(provider.id, group.id),
-    fetchModels: async (apiKey) => provider.defaultModels?.length
-      ? requestAggregateCodexModelList(apiKey, provider)
-      : provider.id === 'kimi' || provider.id === 'deepseek'
-        ? requestMappedProviderModelList(provider, group, groupTool, apiKey, options)
-        : groupTool === 'codex'
-          ? fetchCodexModelList(apiKey.key, {
-            groupId: group.id,
-            apiKeyId: apiKey.id,
-            force: options.force,
-          })
-          : requestClaudeModelList(apiKey.key),
+    fetchModels: async (apiKey) => {
+      if (aggregateGroupRefreshes.get(key) !== revision) throw new Error('分组信息已变更。')
+      if (provider.id === 'gemini') return fetchAggregateGeminiModels(apiKey.key, getRelayOrigin(), group.platform)
+      if (provider.defaultModels?.length) return requestAggregateCodexModelList(apiKey, provider)
+      if (provider.id === 'kimi' || provider.id === 'deepseek') {
+        return requestMappedProviderModelList(provider, group, groupTool, apiKey)
+      }
+      return groupTool === 'codex'
+        ? requestAggregateCodexModelList(apiKey, provider).catch(codexFallbackModelResult)
+        : requestClaudeModelList(apiKey.key)
+    },
     normalizeModels: (models) => groupTool === 'claude'
       ? uniqueClaudeModels(models)
       : extractCodexConversationModelNames({ models }),
     emptyBaseUrl,
     formatKeyError: getApiKeyErrorMessage,
-    formatModelError: (error) => getModelListErrorMessage(error, groupTool),
+    formatModelError: (error) => provider.id === 'gemini' ? getErrorMessage(error) : getModelListErrorMessage(error, groupTool),
     onLoading: (loading) => {
+      if (aggregateGroupRefreshes.get(key) !== revision) return
       aggregateGroupLoading.value = { ...aggregateGroupLoading.value, [key]: loading }
+      if (!loading) aggregateGroupRefreshes.delete(key)
     },
     onResult: (result) => {
+      if (aggregateGroupRefreshes.get(key) !== revision) return
       aggregateGroupModelResults.value = {
         ...aggregateGroupModelResults.value,
         [key]: result,
       }
     },
     onFailure: (_phase, error) => {
+      if (aggregateGroupRefreshes.get(key) !== revision) return
       reportPageError('aggregate-login', `refresh-${provider.id}-${group.id}`, error)
     },
   })
 }
 
-async function refreshAggregateModels(options: { force?: boolean; groupsAlreadySynced?: boolean } = {}) {
+async function refreshAggregateModels(options: { groupsAlreadySynced?: boolean } = {}) {
   aggregateLoginError.value = ''
   aggregateLoginNotice.value = ''
   if (!authToken.value) {
@@ -7836,16 +7993,16 @@ async function refreshAggregateModels(options: { force?: boolean; groupsAlreadyS
       provider.available && provider.tool && provider.groupType
         ? getAggregateGroupOptions(provider)
           .filter((group) => group.id > 0)
-          .map((group) => refreshAggregateGroupModels(provider, group, options))
+          .map((group) => refreshAggregateGroupModels(provider, group))
         : []
     ))
     await Promise.all(jobs)
-    const keyFailureGroups = aggregateAvailableProviders.value.flatMap((provider) => (
+    const keyFailureGroups = aggregateLoginProviders.value.flatMap((provider) => (
       provider.groups
         .filter((group) => !group.keyReady || Boolean(group.keyError))
         .map((group) => `${provider.name} / ${group.name}：${aggregateGroupFailureReason(group)}`)
     ))
-    const modelFailureGroups = aggregateAvailableProviders.value.flatMap((provider) => (
+    const modelFailureGroups = aggregateLoginProviders.value.flatMap((provider) => (
       provider.groups
         .filter((group) => group.keyReady && !group.keyError && (!group.modelReady || Boolean(group.modelError)))
         .map((group) => `${provider.name} / ${group.name}：${aggregateGroupFailureReason(group)}`)
@@ -7868,7 +8025,10 @@ async function refreshAggregateModels(options: { force?: boolean; groupsAlreadyS
     const builtinCatalogGroups = aggregateAvailableProviders.value.flatMap((provider) => (
       provider.groups.filter((group) => group.builtinCatalog).map((group) => `${provider.name} / ${group.name}`)
     ))
-    aggregateLoginNotice.value = `已聚合 ${aggregateAvailableProviders.value.length} 个供应商、${aggregateGroupCount.value} 个分组，共 ${aggregateModelChoices.value.length} 条模型路由。${fallbackGroups.length ? ` ${fallbackGroups.length} 个分组已使用内置兜底模型。` : ''}${builtinCatalogGroups.length ? ` ${builtinCatalogGroups.length} 个分组已使用默认支持模型。` : ''}`
+    const readyGroupCount = aggregateLoginProviders.value.reduce((count, provider) => count + provider.groups.length, 0)
+    const emptyGroupCount = aggregateGroupCount.value - readyGroupCount
+    const emptyNotice = emptyGroupCount ? ` ${emptyGroupCount} 个分组暂无可用模型。` : ''
+    aggregateLoginNotice.value = `已聚合 ${aggregateLoginProviders.value.length} 个供应商、${readyGroupCount} 个分组，共 ${aggregateModelChoices.value.length} 条模型路由。${emptyNotice}${fallbackGroups.length ? ` ${fallbackGroups.length} 个分组已使用内置兜底模型。` : ''}${builtinCatalogGroups.length ? ` ${builtinCatalogGroups.length} 个分组已使用默认支持模型。` : ''}`
   } catch (error) {
     reportPageError('aggregate-login', 'refresh-models', error)
     aggregateLoginError.value = getErrorMessage(error)
@@ -7961,7 +8121,7 @@ async function testAggregateGroupConnection(
       ? uniqueClaudeModels(result?.models || group.models)
       : extractCodexConversationModelNames({ models: result?.models || group.models })
     if (models.length === 0 || Boolean(result?.modelError)) {
-      await refreshAggregateGroupModels(provider, group, { force: true })
+      await refreshAggregateGroupModels(provider, group)
       result = aggregateGroupModelResults.value[stateKey]
       models = groupTool === 'claude'
         ? uniqueClaudeModels(result?.models || [])
@@ -7976,9 +8136,9 @@ async function testAggregateGroupConnection(
     const response = await window.gaogeDesktop.testProviderLatency({
       tool: groupTool,
       apiKey: apiKey.key,
-      baseUrl: result?.baseUrl || (groupTool === 'claude' ? currentClaudeBaseUrl() : currentCodexBaseUrl()),
+      baseUrl: (provider.id === 'gemini' && result?.baseUrl) || group.baseUrl || (groupTool === 'claude' ? currentClaudeBaseUrl() : currentCodexBaseUrl()),
       model,
-      wireApi: 'responses',
+      wireApi: await aggregateTestWireApi(provider, group.id),
     })
     if (!response.ok) throw new Error(response.message || '模型调用失败。')
     const latencyMs = Number(response.latencyMs || 0)
@@ -7996,7 +8156,7 @@ async function testAggregateGroupConnection(
     }
     return true
   } catch (error) {
-    const message = getModelListErrorMessage(error, groupTool)
+    const message = provider.id === 'gemini' ? getErrorMessage(error) : getModelListErrorMessage(error, groupTool)
     updateAggregateConnectionTest(provider.id, group.id, {
       status: 'error', latencyMs: 0, model: '', message, testedAt: Date.now(),
     })
@@ -8014,7 +8174,7 @@ async function testAggregateProviderConnections(provider: AggregateProviderView)
   aggregateLoginError.value = ''
   aggregateLoginNotice.value = ''
   const results: boolean[] = []
-  for (const group of provider.groups) {
+  for (const group of provider.groups.filter((group) => !group.catalogEmpty)) {
     results.push(await testAggregateGroupConnection(provider, group, { announce: false }))
   }
   const successCount = results.filter(Boolean).length
@@ -8028,7 +8188,7 @@ async function testAggregateProviderConnections(provider: AggregateProviderView)
 
 async function testAllAggregateConnections() {
   if (isAggregateConnectionsTesting.value || isAnyAggregateConnectionTesting.value || isAggregateModelsLoading.value) return
-  const providers = aggregateCanvasProviders.value
+  const providers = aggregateLoginProviders.value
   const targets = providers.flatMap((provider) => provider.groups.map((group) => ({ provider, group })))
   if (targets.length === 0) {
     aggregateLoginError.value = '当前没有已经添加的上游分组，请先登录账户并刷新模型。'
@@ -8075,7 +8235,11 @@ async function testToolLatency(tool: ToolKey) {
   isToolLatencyTesting.value[tool] = true
   toolLatencyNotices.value[tool] = '正在测速...'
   try {
-    const apiKey = await ensureToolDefaultApiKeyForGroup(tool, groupId)
+    const baseUrl = tool === 'claude' ? currentClaudeBaseUrl() : currentCodexBaseUrl()
+    const apiKey = tool === 'claude'
+      ? await readClaudeGroupKey(groupId)
+      : (await ensureToolDefaultApiKeyForGroup(tool, groupId)).key
+    if (!apiKey) throw new Error('当前分组还没有可用于测速的密钥。')
     const selectedModel = tool === 'codex'
       ? codexModelSelectionMode.value === 'upstream'
         ? codexRouterForm.value.model
@@ -8085,8 +8249,8 @@ async function testToolLatency(tool: ToolKey) {
         : selectedLoginModel.value
     const result = await window.gaogeDesktop.testProviderLatency({
       tool,
-      apiKey: apiKey.key,
-      baseUrl: tool === 'claude' ? currentClaudeBaseUrl() : currentCodexBaseUrl(),
+      apiKey,
+      baseUrl,
       model: selectedModel,
     })
     if (!result.ok) throw new Error(result.message || '测速失败。')
@@ -8198,8 +8362,8 @@ function showManualOpenNotice(action: ManualOpenNoticeAction, message?: string) 
       message: '一键登录配置已写入。请手动打开 Claude 后使用。',
     },
     'claude-login-close': {
-      title: 'Claude 登录已关闭',
-      message: '已恢复官方默认路由。请手动打开 Claude 后使用。',
+      title: '已退出 Claude 中转',
+      message: '重新打开 Claude 后即可使用新的路由设置。',
     },
   }
   const notice = messages[action]
@@ -8239,13 +8403,41 @@ function setCodexFuelRecoveryAvailable(available: boolean) {
   }
 }
 
-function setClaudeConfigured(configured: boolean) {
-  connectedTools.value = { ...connectedTools.value, claude: configured }
-  if (configured) {
-    localStorage.setItem(CLAUDE_CONFIGURED_STORAGE_KEY, 'true')
+function claudeRelayRoutes(): GaogeClaudeRelayRoutes {
+  return { baseUrl: currentClaudeBaseUrl(), knownBaseUrls: runtimeServers.value.map(server => server.urls.anthropicBaseUrl) }
+}
+
+async function refreshClaudeRelayStatus() {
+  if (isToolConnecting.value.claude) return
+  const generation = ++claudeRelayCheckGeneration
+  isClaudeRelayChecking.value = activePage.value === '使用 Claude'
+  if (!isClaudeRelayChecking.value) {
+    claudeRelayStatus.value = null
     return
   }
-  localStorage.removeItem(CLAUDE_CONFIGURED_STORAGE_KEY)
+  const probe = window.gaogeDesktop?.getClaudeRelayStatus
+  let local: GaogeClaudeRelayStatus | null = null
+  try {
+    if (!probe) {
+      claudeRelayStatus.value = null
+      return
+    }
+    const routes = claudeRelayRoutes()
+    local = await probe({ ...routes, keyGroups: {} })
+    if (generation !== claudeRelayCheckGeneration) return
+    claudeRelayStatus.value = local
+    isClaudeRelayChecking.value = false
+    if (!authToken.value || local.code.route !== 'current' ||
+      (local.desktop.route !== 'unsupported' && (local.desktop.route !== 'current' || !local.sameCredential))) return
+    const keyGroups = await getClaudeKeyGroups(authToken.value)
+    if (generation !== claudeRelayCheckGeneration) return
+    const verified = await probe({ ...routes, keyGroups })
+    if (generation === claudeRelayCheckGeneration) claudeRelayStatus.value = verified
+  } catch {
+    if (generation === claudeRelayCheckGeneration) claudeRelayStatus.value = local
+  } finally {
+    if (generation === claudeRelayCheckGeneration) isClaudeRelayChecking.value = false
+  }
 }
 
 function syncRuntimeServerState() {
@@ -8349,7 +8541,6 @@ async function selectRuntimeServerFromUi(server: RuntimeServerView) {
     syncRuntimeServerState()
     hasConfirmedRuntimeServerSelectionThisSession.value = true
     clearCodexRelayState()
-    setClaudeConfigured(false)
     toolNotices.value.codex = '服务器已切换，请重新点击一键登录写入当前节点。'
     toolNotices.value.claude = '服务器已切换，请重新点击一键登录写入当前节点。'
     runtimeServerNotice.value = `已切换到 ${server.name}，当前页面数据正在刷新。`
@@ -8382,6 +8573,28 @@ function handleRuntimeServerChanged() {
     void loadCodexThemeCatalog({ silent: true })
   }
 }
+
+watch([() => runtimeConfigSnapshot.value.selectedServerId, () => runtimeConfigSnapshot.value.apiBaseUrl,
+  () => runtimeConfigSnapshot.value.openaiBaseUrl, () => runtimeConfigSnapshot.value.anthropicBaseUrl,
+  () => runtimeConfigSnapshot.value.relayOrigin, () => authUser.value?.id ?? authUser.value?.email,
+  () => Boolean(authToken.value)], resetModelDiscovery, { flush: 'sync' })
+
+watch(
+  [activePage, () => selectedGroup.value.claude, () => selectedRuntimeServer.value?.id,
+    () => selectedRuntimeServer.value?.urls.anthropicBaseUrl, authToken],
+  () => { void refreshClaudeRelayStatus() },
+  { immediate: true },
+)
+
+watch([() => selectedRuntimeServer.value?.id, () => selectedRuntimeServer.value?.urls.anthropicBaseUrl,
+  () => authUser.value?.id], () => {
+  claudeModelFetchGeneration++
+  isClaudeModelsLoading.value = false
+  claudeModelsGroupId.value = null
+  claudeModelOptions.value = []
+  claudeModelSupports1m.value = {}
+  if (activeTool.value === 'claude') selectedLoginModel.value = '自动匹配'
+})
 
 function invalidateCodexStatusRequests() {
   codexStatusGeneration += 1
@@ -9638,6 +9851,7 @@ async function applyEnabledCodexSettings(options: ApplyCodexSettingOptions = {})
 
 async function startAggregateLogin() {
   if (codexAccountMutationDepth > 0 || isAggregateLoginLoading.value) return
+  const discoveryGeneration = modelDiscoveryGeneration
   const finishLoginFeedback = beginCodexLoginFeedback()
   isAggregateLoginLoading.value = true
   try {
@@ -9657,7 +9871,7 @@ async function startAggregateLogin() {
     // Saved custom interfaces are loaded locally by the desktop backend. Only
     // participating relay groups require the relay's live group lookup.
     const needsRelayGroupSync = () => (
-      aggregateAvailableProviders.value.length > 0 || aggregateExternalModelCount.value === 0
+      aggregateLoginProviders.value.length > 0 || aggregateExternalModelCount.value === 0
     )
     try {
       if (needsRelayGroupSync()) await syncGroups({ silent: true, throwOnError: true })
@@ -9671,12 +9885,19 @@ async function startAggregateLogin() {
       await showCodexLoginFailure(aggregateLoginError.value)
       return
     }
-    if (aggregateAvailableProviders.value.some((provider) => provider.groups.some((group) => (
+    if (aggregateLoginProviders.value.some((provider) => provider.groups.some((group) => (
       !isAggregateGroupReady(group)
     )))) {
-      await refreshAggregateModels({ force: true })
+      await refreshAggregateModels()
     }
-    const unavailableGroups = aggregateAvailableProviders.value.flatMap((provider) => (
+    const noRoutableGroups = () => !aggregateLoginProviders.value.length && !aggregateExternalModelCount.value
+    const emptyCatalogMessage = '当前分组没有可用模型。请在中转站添加账号后刷新模型目录。'
+    if (noRoutableGroups()) {
+      aggregateLoginError.value = emptyCatalogMessage
+      await showCodexLoginFailure(aggregateLoginError.value)
+      return
+    }
+    const unavailableGroups = aggregateLoginProviders.value.flatMap((provider) => (
       provider.groups
         .filter((group) => !isAggregateGroupReady(group))
         .map((group) => `${provider.name} / ${group.name}：${aggregateGroupFailureReason(group)}`)
@@ -9702,10 +9923,10 @@ async function startAggregateLogin() {
       if ((aggregateAvailableProviders.value.length === 0 || aggregateGroupCount.value === 0) && aggregateExternalModelCount.value === 0) {
         throw new Error('当前没有启用中的可聚合分组，请先在中转站启用至少一个分组。')
       }
-      if (aggregateAvailableProviders.value.some((provider) => provider.groups.some((group) => (
+      if (aggregateLoginProviders.value.some((provider) => provider.groups.some((group) => (
         !isAggregateGroupReady(group)
       )))) {
-        await refreshAggregateModels({ force: true, groupsAlreadySynced: true })
+        await refreshAggregateModels({ groupsAlreadySynced: true })
         // Refreshing models can take time; revalidate enabled groups afterwards.
         // Already-ready groups use the single fresh lookup above.
         await syncGroups({ silent: true, throwOnError: true })
@@ -9713,7 +9934,8 @@ async function startAggregateLogin() {
       if ((aggregateAvailableProviders.value.length === 0 || aggregateGroupCount.value === 0) && aggregateExternalModelCount.value === 0) {
         throw new Error('中转站当前没有启用中的可聚合分组。')
       }
-      const finalUnavailableGroups = aggregateAvailableProviders.value.flatMap((provider) => (
+      if (noRoutableGroups()) throw new Error(emptyCatalogMessage)
+      const finalUnavailableGroups = aggregateLoginProviders.value.flatMap((provider) => (
         provider.groups
           .filter((group) => !isAggregateGroupReady(group))
           .map((group) => `${provider.name} / ${group.name}：${aggregateGroupFailureReason(group)}`)
@@ -9723,7 +9945,7 @@ async function startAggregateLogin() {
       }
       const imageTools = await tryEnsureCodexImageTools()
       const providerRequests: GaogeDesktopAggregateProviderRequest[] = []
-      for (const provider of aggregateAvailableProviders.value) {
+      for (const provider of aggregateLoginProviders.value) {
         if (!provider.tool) continue
         const providerGroups: GaogeDesktopAggregateGroupRequest[] = []
         let providerBaseUrl = ''
@@ -9733,9 +9955,10 @@ async function startAggregateLogin() {
           }
           const groupTool = aggregateGroupTool(provider, group)
           if (!groupTool) continue
-          const groupBaseUrl = groupTool === 'codex' ? currentCodexBaseUrl() : currentClaudeBaseUrl()
+          const groupBaseUrl = group.baseUrl || (groupTool === 'codex' ? currentCodexBaseUrl() : currentClaudeBaseUrl())
           if (!providerBaseUrl) providerBaseUrl = groupBaseUrl
           const apiKey = await ensureAggregateApiKey(provider.id, group.id)
+          if (discoveryGeneration !== modelDiscoveryGeneration) throw new Error('账号或线路已切换，请重新开始聚合登录。')
           const key = apiKey.key.trim()
           if (!key) throw new Error(`${provider.name} / ${group.name} 的独立 Key 无效，请刷新后重试。`)
           providerGroups.push({
@@ -9743,9 +9966,11 @@ async function startAggregateLogin() {
             name: group.name,
             rateText: group.rateText || '',
             platform: group.platform || (groupTool === 'claude' ? 'anthropic' : 'openai'),
+            protocol: aggregateDefaultGroupProtocol(provider, group),
             apiKey: key,
             baseUrl: groupBaseUrl,
             models: [...group.models],
+            modelReasoningLevels: listedReasoningLevels(group.models, group.modelReasoningLevels),
           })
         }
         providerRequests.push({
@@ -9755,6 +9980,7 @@ async function startAggregateLogin() {
           groups: providerGroups,
         })
       }
+      if (discoveryGeneration !== modelDiscoveryGeneration) throw new Error('账号或线路已切换，请重新开始聚合登录。')
       invalidateCodexStatusRequests()
       const result = await desktopApi.configureAggregateLogin({
         providers: providerRequests,
@@ -9861,6 +10087,7 @@ async function connectTool(tool: ToolKey, options: ConnectToolOptions = {}) {
       return
     }
     const groupId = selectedToolGroupId(tool)
+    const discoveryGeneration = modelDiscoveryGeneration
     if (!groupId) {
       toolErrors.value[tool] = `请先选择 ${tool === 'codex' ? 'Codex' : 'Claude'} 分组。`
       await showCodexLoginFailure(toolErrors.value[tool], Boolean(options.accountKey))
@@ -9898,7 +10125,8 @@ async function connectTool(tool: ToolKey, options: ConnectToolOptions = {}) {
       toolNotices.value.codex = `已取消${codexLoginActionName}。`
       return
     }
-    if (tool === 'claude' && !(await confirmClaudeClose('一键登录 Claude'))) {
+    if (tool === 'claude' && !(await confirmClaudeClose('一键登录 Claude', claudeRelay.value.hasExternalRoute
+      ? '此操作会用所选分组替换现有的第三方路由。' : undefined))) {
       toolNotices.value.claude = '已取消一键登录 Claude。'
       return
     }
@@ -9910,27 +10138,41 @@ async function connectTool(tool: ToolKey, options: ConnectToolOptions = {}) {
     isToolConnecting.value[tool] = true
     const finishAccountMutation = tool === 'codex' ? beginCodexAccountMutation() : () => {}
     try {
+      const claudeBaseUrl = tool === 'claude' ? currentClaudeBaseUrl() : ''
+      const currentUser = tool === 'claude' ? authUser.value?.id : undefined
       const apiKey = await ensureToolDefaultApiKeyForGroup(tool, groupId)
+      if (discoveryGeneration !== modelDiscoveryGeneration || selectedToolGroupId(tool) !== groupId) {
+        throw new Error('线路、分组或账号已切换，请重新开始登录。')
+      }
       if (tool === 'claude') {
+        if (claudeBaseUrl !== currentClaudeBaseUrl() || currentUser !== authUser.value?.id) {
+          throw new Error('线路或账号已切换，请重新开始登录。')
+        }
         if (claudeModelsGroupId.value !== groupId || claudeModelOptions.value.length === 0) {
-          await refreshClaudeModels()
+          await refreshClaudeModels(apiKey.key)
         }
         if (claudeModelsGroupId.value !== groupId || claudeModelOptions.value.length === 0) {
           throw new Error(loginModelsError.value || '请先刷新 Claude 模型列表。')
         }
         const availableClaudeModels = uniqueClaudeModels(claudeModelOptions.value)
         const requestedClaudeModel = selectedLoginModel.value === '自动匹配' ? '' : selectedLoginModel.value
-        const selectedClaudeModel = requestedClaudeModel && availableClaudeModels.includes(requestedClaudeModel)
-          ? requestedClaudeModel
-          : availableClaudeModels[0] || CLAUDE_DEFAULT_MODEL
+        const requestedId = normalizeClaudeModelName(requestedClaudeModel).replace(/\[1m\]$/i, '').toLowerCase()
+        const selectedClaudeModel = availableClaudeModels.find(model =>
+          model.replace(/\[1m\]$/i, '').toLowerCase() === requestedId,
+        ) || availableClaudeModels[0] || CLAUDE_DEFAULT_MODEL
         const desktopModels = uniqueClaudeModels([
           selectedClaudeModel,
           ...availableClaudeModels,
         ])
         const roleModels = getClaudeRoleModels(selectedClaudeModel, availableClaudeModels)
+        if (claudeBaseUrl !== currentClaudeBaseUrl() || groupId !== selectedToolGroupId('claude') || currentUser !== authUser.value?.id) {
+          throw new Error('线路、分组或账号已切换，请重新开始登录。')
+        }
         const result = await desktopApi!.configureClaude({
           apiKey: apiKey.key,
-          baseUrl: currentClaudeBaseUrl(),
+          baseUrl: claudeBaseUrl,
+          groupId,
+          modelSupports1m: claudeModelSupports1m.value,
           model: selectedClaudeModel,
           sonnetModel: roleModels.sonnetModel,
           haikuModel: roleModels.haikuModel,
@@ -9938,7 +10180,6 @@ async function connectTool(tool: ToolKey, options: ConnectToolOptions = {}) {
           ...(roleModels.fableModel ? { fableModel: roleModels.fableModel } : {}),
           desktopModels,
         })
-        setClaudeConfigured(true)
         recordCodexLoginDiagnostics('claude', { appPatch: result.appPatch }, [result.desktop?.message])
         toolNotices.value.claude = '登录成功'
         notify('登录成功', 'success')
@@ -9956,6 +10197,9 @@ async function connectTool(tool: ToolKey, options: ConnectToolOptions = {}) {
         fuelCheckGeneration !== codexFuelAccountCheckGeneration || activeCodexLoginMode.value !== 'existing-account'
       )) return
       const baseUrl = currentCodexBaseUrl()
+      if (discoveryGeneration !== modelDiscoveryGeneration || selectedToolGroupId(tool) !== groupId) {
+        throw new Error('线路、分组或账号已切换，请重新开始登录。')
+      }
       codexRouterForm.value.relayBaseUrl = baseUrl
       invalidateCodexStatusRequests()
       const result = await desktopApi!.configureCodex({
@@ -9975,6 +10219,7 @@ async function connectTool(tool: ToolKey, options: ConnectToolOptions = {}) {
         modelSelectionMode: modelSelection.mode,
         modelCatalogSource: modelSelection.source,
         supportedModels: modelSelection.supportedModels,
+        modelReasoningLevels: modelSelection.modelReasoningLevels,
         mode: 'relay',
         forceApiMode,
         ...(requireCurrentChatgptAccount ? { requireCurrentChatgptAccount: true } : {}),
@@ -10098,6 +10343,7 @@ async function connectTool(tool: ToolKey, options: ConnectToolOptions = {}) {
     } finally {
       finishAccountMutation()
       isToolConnecting.value[tool] = false
+      if (tool === 'claude') await refreshClaudeRelayStatus()
     }
   } finally {
     finishLoginFeedback()
@@ -10291,24 +10537,27 @@ async function closeClaudeRelayFromLoginPage() {
     toolErrors.value.claude = '当前不是桌面环境，无法退出 Claude 登录。'
     return
   }
-  const confirmed = await confirmClaudeClose(
-    '退出 Claude 中转',
-    '关闭后将移除 Claude Code 与 Claude Desktop 的 Gaoge 中转路由，并保留原有账号状态。',
-  )
+  const confirmed = await confirmAction('确定退出高歌接管的 Claude 中转吗？正在使用该中转的客户端可能需要关闭或重启。', {
+    tone: 'warning', title: '退出 Claude 中转', confirmText: '退出中转', cancelText: '取消',
+  })
   if (!confirmed) {
     toolNotices.value.claude = '已取消退出 Claude 中转。'
     return
   }
+  if (!claudeRelay.value.canDisable || activeTool.value !== 'claude') {
+    toolErrors.value.claude = '本机配置已变化，请确认当前线路后再退出。'
+    return
+  }
   isToolConnecting.value.claude = true
   try {
-    if (window.gaogeDesktop?.disableClaudeRelay) {
-      await window.gaogeDesktop.disableClaudeRelay()
-    } else {
-      await invoke('gaoge_disable_claude_relay')
-    }
-    setClaudeConfigured(false)
-    toolNotices.value.claude = '已退出 Claude 中转，已恢复官方默认路由并保留原账号状态。'
-    showManualOpenNotice('claude-login-close')
+    const request = claudeRelayRoutes()
+    const result = window.gaogeDesktop?.disableClaudeRelay
+      ? await window.gaogeDesktop.disableClaudeRelay(request)
+      : await invoke<GaogeDesktopClaudeDisableResponse>('gaoge_disable_claude_relay', { request })
+    const clients = [result.codeDisabled && 'Claude Code', result.desktopDisabled && 'Claude Desktop'].filter(Boolean)
+    const message = `${clients.join(' 与 ')} 已退出高歌中转。${result.needsRestart ? '请重新打开相应客户端。' : ''}`
+    toolNotices.value.claude = message
+    showManualOpenNotice('claude-login-close', message)
   } catch (error) {
     reportPageError('one-click-login', 'close-claude-relay', error)
     const message = getToolActionErrorMessage(error, 'claude')
@@ -10317,6 +10566,7 @@ async function closeClaudeRelayFromLoginPage() {
       : message
   } finally {
     isToolConnecting.value.claude = false
+    await refreshClaudeRelayStatus()
   }
 }
 
@@ -10332,7 +10582,7 @@ async function showMissingCodexFuelAccountDialog(error?: unknown) {
 }
 
 async function connectToolForActivePage() {
-  if (!activeTool.value || isLoginActionBusy.value) return
+  if (!activeTool.value || isLoginStartDisabled.value) return
   if (activeTool.value === 'codex' && codexAccountMutationDepth > 0) return
   if (activeTool.value === 'codex' && isCodexLoginActionClose.value) {
     const closingFuel = activeCodexLoginMode.value === 'existing-account'
@@ -10395,7 +10645,7 @@ async function connectToolForActivePage() {
     await connectTool('codex', { forceApiMode: true })
     return
   }
-  if (activeTool.value === 'claude' && connectedTools.value.claude) {
+  if (activeTool.value === 'claude' && claudeRelay.value.canDisable) {
     await closeClaudeRelayFromLoginPage()
     return
   }
@@ -13355,6 +13605,13 @@ function normalizeInvoiceApplication(value: unknown): InvoiceApplication | null 
   const pdfUrl = String(source.pdfUrl || source.pdf_url || '').trim()
   const pdfDataUrl = String(source.pdfDataUrl || source.pdf_data_url || '').trim()
   const hasPdf = Boolean(pdfUrl || pdfDataUrl)
+  const completed = source.status ? ['completed', 'done', 'ready'].includes(String(source.status).toLowerCase()) : hasPdf
+  const declaredOrderCount = Number(source.orderCount ?? source.order_count)
+  const orderCount = Math.max(
+    orders.length,
+    Array.isArray(source.orderIds) ? source.orderIds.length : 0,
+    Number.isSafeInteger(declaredOrderCount) ? declaredOrderCount : 0,
+  )
   return {
     id,
     orderId,
@@ -13363,14 +13620,14 @@ function normalizeInvoiceApplication(value: unknown): InvoiceApplication | null 
     orderTime: pickInvoiceTimestamp(source.orderTime, source.order_time, orders[0]?.orderTime, requestedAt),
     orderIds: orders.map((item) => item.orderId),
     orderNos: orders.map((item) => item.orderNo),
-    orderCount: orders.length,
+    orderCount,
     orders,
     titleId: String(source.titleId || source.title_id || ''),
     titleName,
     taxNumber,
     invoiceType: String(source.invoiceType || source.invoice_type || invoiceTypeLabel),
     invoiceKind: String(source.invoiceKind || source.invoice_kind || invoiceKindLabel),
-    status: hasPdf ? 'completed' : source.status === 'completed' ? 'completed' : 'waiting',
+    status: completed ? 'completed' : 'waiting',
     requestedAt,
     pdfUrl,
     pdfDataUrl,
@@ -13739,6 +13996,7 @@ function resetInvoiceUiState() {
   invoiceIssuedPage.value = 1
   pendingInvoiceOrders.value = []
   showInvoiceApplyDialog.value = false
+  serviceListApplication.value = null
 }
 
 function isInvoiceApplicationCompleted(application?: InvoiceApplication | null) {
@@ -13945,6 +14203,56 @@ function getInvoiceDownloadFileName(application: InvoiceApplication) {
   const baseName = String(application.pdfName || fallback).split(/[\\/]/).pop() || fallback
   const safeName = baseName.replace(/[<>:"/\\|?*\u0000-\u001f]/g, '_').trim()
   return safeName || fallback
+}
+
+function hasServiceListInvoice(application: InvoiceApplication) {
+  return application.status === 'completed' && Boolean(application.pdfUrl || application.pdfDataUrl)
+}
+
+function openInvoiceServiceList(application: InvoiceApplication) {
+  if (generatingServiceListId.value || !hasServiceListInvoice(application)) return
+  invoiceError.value = ''
+  const sourceUrl = application.pdfDataUrl || application.pdfUrl || ''
+  if (/^data:image\/(?:jpe?g|png|webp)[;,]/i.test(sourceUrl) ||
+      /\.(?:jpe?g|png|webp)$/i.test(application.pdfName || '') ||
+      (!sourceUrl.startsWith('data:') && /\.(?:jpe?g|png|webp)(?:[?#]|$)/i.test(sourceUrl))) {
+    invoiceError.value = '这张发票是图片。生成服务清单需要 PDF 原票，请联系管理员上传原始 PDF 发票后重试。'
+    return
+  }
+  if (application.orderCount > 1) {
+    serviceListApplication.value = application
+    return
+  }
+  return saveInvoiceServiceList(application, 'merged')
+}
+
+function closeInvoiceServiceList() {
+  if (!generatingServiceListId.value) serviceListApplication.value = null
+}
+
+async function saveInvoiceServiceList(application: InvoiceApplication, mode: 'merged' | 'separate') {
+  if (generatingServiceListId.value || !hasServiceListInvoice(application)) return
+  const token = authToken.value
+  if (!token) {
+    invoiceError.value = '请先登录，再生成服务清单。'
+    return
+  }
+  const owner = authUser.value?.id
+  generatingServiceListId.value = application.id
+  invoiceError.value = ''
+  invoiceNotice.value = ''
+  try {
+    const result = await downloadDesktopInvoiceServiceList(application.id, mode, token)
+    if (!authToken.value || owner !== authUser.value?.id || !result.saved) return
+    serviceListApplication.value = null
+    invoiceNotice.value = result.filePath ? `服务清单已保存到 ${result.filePath}` : '服务清单下载已开始。'
+  } catch (error) {
+    if (authToken.value && owner === authUser.value?.id) {
+      invoiceError.value = getErrorMessage(error, { notFoundMessage: '暂未找到该发票的服务清单，请刷新开票记录后重试。' })
+    }
+  } finally {
+    generatingServiceListId.value = ''
+  }
 }
 
 function clearInvoiceDownloadAutoCloseTimer() {
@@ -16552,6 +16860,7 @@ function resetRefreshStateAfterWindowRestore() {
 
 function refreshCurrentPageAfterWindowRestore() {
   if (!isNewThemeAuthenticated.value) return
+  if (activePage.value === '使用 Claude') void refreshClaudeRelayStatus()
   if (activePage.value === '系统配置') void loadCodexLanguageSettings({ silent: true })
   resetRefreshStateAfterWindowRestore()
   void resumePendingRechargeBonusQueue({ force: true })
@@ -16564,7 +16873,9 @@ function refreshCurrentPageAfterWindowRestore() {
     checkUnreadDesktopAnnouncements(),
   ])
 
-  if (activePage.value === '短信接码台') {
+  if (activePage.value === '使用明细') {
+    void syncUsage({ force: true })
+  } else if (activePage.value === '短信接码台') {
     void loadSmsReceiverOrders()
   } else if (isOfficialSubscriptionPage()) {
     void refreshOfficialSubscriptionPricesInBackground()
@@ -16631,6 +16942,10 @@ function handleDocumentKeydown(event: KeyboardEvent) {
   }
   if (showInvoiceApplyDialog.value) {
     closeInvoiceApplyDialog()
+    return
+  }
+  if (serviceListApplication.value) {
+    closeInvoiceServiceList()
     return
   }
   showAccountSettingsDialog.value = false
@@ -17828,13 +18143,13 @@ void [
             <div class="new-theme-aggregate-toolbar">
               <button
                 type="button"
-                :disabled="isAggregateConnectionsTesting || isAnyAggregateConnectionTesting || isAggregateModelsLoading || isAggregateLoginLoading || aggregateCanvasProviders.length === 0"
+                :disabled="isAggregateConnectionsTesting || isAnyAggregateConnectionTesting || isAggregateModelsLoading || isAggregateLoginLoading || aggregateLoginProviders.length === 0"
                 @click="testAllAggregateConnections"
               >
                 <Activity :class="{ 'official-spin': isAggregateConnectionsTesting }" :size="15" />
                 {{ isAggregateConnectionsTesting ? '正在测试' : '测试全部连接' }}
               </button>
-              <button type="button" :disabled="isAggregateModelsLoading || isAggregateLoginLoading || isAggregateConnectionsTesting" @click="refreshAggregateModels({ force: true })">
+              <button type="button" :disabled="isAggregateModelsLoading || isAggregateLoginLoading || isAggregateConnectionsTesting" @click="refreshAggregateModels()">
                 <RefreshCcw :class="{ 'official-spin': isAggregateModelsLoading }" :size="15" />
                 {{ isAggregateModelsLoading ? '聚合中' : '刷新模型' }}
               </button>
@@ -17842,7 +18157,11 @@ void [
           </div>
 
           <article :class="['new-theme-aggregate-explorer', { 'detail-open': selectedAggregateProvider }]">
-            <div class="new-theme-aggregate-canvas" aria-label="已接入模型供应商画布">
+            <div
+              class="new-theme-aggregate-canvas"
+              :class="{ 'provider-grid': aggregateCanvasProviders.length >= 4 || selectedAggregateProvider }"
+              aria-label="已接入模型供应商画布"
+            >
               <span class="new-theme-aggregate-orbit orbit-one" aria-hidden="true" />
               <span class="new-theme-aggregate-orbit orbit-two" aria-hidden="true" />
               <button
@@ -17909,7 +18228,7 @@ void [
                   <span>模型只来自当前已添加的上游分组</span>
                   <button
                     type="button"
-                    :disabled="isAnyAggregateConnectionTesting || isAggregateConnectionsTesting"
+                    :disabled="isAnyAggregateConnectionTesting || isAggregateConnectionsTesting || selectedAggregateProvider.groups.every(group => group.catalogEmpty)"
                     @click="testAggregateProviderConnections(selectedAggregateProvider)"
                   >
                     <Activity :class="{ 'official-spin': aggregateProviderIsTesting(selectedAggregateProvider) }" :size="14" />
@@ -17958,7 +18277,7 @@ void [
                       </div>
                       <div v-else class="new-theme-aggregate-model-empty compact">
                         <Clock :size="15" />
-                        {{ group.loading ? '正在读取模型' : group.modelError ? '模型目录读取失败' : '该分组暂未返回模型' }}
+                        {{ group.loading ? '正在读取模型' : group.modelError ? '模型目录读取失败' : group.catalogEmpty ? '暂无可用对话模型，添加上游账号后可刷新模型。' : '该分组暂未返回模型' }}
                       </div>
 
                       <p v-if="group.keyError" class="new-theme-aggregate-group-message error">
@@ -17995,7 +18314,7 @@ void [
                       <button
                         class="new-theme-aggregate-group-test"
                         type="button"
-                        :disabled="isAnyAggregateConnectionTesting || isAggregateConnectionsTesting"
+                        :disabled="isAnyAggregateConnectionTesting || isAggregateConnectionsTesting || group.catalogEmpty"
                         @click="testAggregateGroupConnection(selectedAggregateProvider, group)"
                       >
                         <Activity :size="14" />
@@ -18082,7 +18401,7 @@ void [
                   :key="group.name"
                   :class="{ active: selectedLoginGroup === group.name }"
                   type="button"
-                  :disabled="activeTool ? isToolGroupSyncing[activeTool] : false"
+                  :disabled="activeTool ? isToolGroupSyncing[activeTool] || isToolConnecting[activeTool] : false"
                   @click="selectLoginGroup(group)"
                 >
                   <span class="new-theme-login-group-body">
@@ -18155,8 +18474,8 @@ void [
                 </p>
                 <p v-else>{{ selectedLoginGroup }} · {{ selectedLoginModel }}</p>
               </div>
-              <button type="button" :disabled="isLoginStartDisabled" @click="connectToolForActivePage">
-                <X v-if="isCodexLoginActionClose" :size="17" />
+              <button type="button" :class="{ 'force-official-login': activeTool === 'claude' && claudeRelay.canDisable }" :disabled="isLoginStartDisabled" @click="connectToolForActivePage">
+                <X v-if="isCodexLoginActionClose || (activeTool === 'claude' && claudeRelay.canDisable)" :size="17" />
                 <Play v-else :size="17" />
                 {{ loginActionButtonText }}
               </button>
@@ -19095,6 +19414,7 @@ void [
                 <div class="new-theme-usage-date-range">
                   <input
                     v-model="usageCustomStartDate"
+                    @input="usageDateRangeIsCustom = true"
                     type="date"
                     :max="usageCustomEndDate || usageTodayDate"
                     :disabled="isUsageLoading"
@@ -19103,6 +19423,7 @@ void [
                   <span>至</span>
                   <input
                     v-model="usageCustomEndDate"
+                    @input="usageDateRangeIsCustom = true"
                     type="date"
                     :min="usageCustomStartDate"
                     :max="usageTodayDate"
@@ -19810,6 +20131,15 @@ void [
                         {{ invoiceDownloadingIds.includes(application.id) ? '下载中' : '下载发票' }}
                       </button>
                       <span v-else>等待后台上传</span>
+                      <button
+                        v-if="hasServiceListInvoice(application)"
+                        type="button"
+                        :disabled="Boolean(generatingServiceListId)"
+                        @click="openInvoiceServiceList(application)"
+                      >
+                        <ReceiptText :size="15" />
+                        {{ generatingServiceListId === application.id ? '生成中…' : '生成服务清单' }}
+                      </button>
                     </div>
                   </article>
                   <p v-if="!invoiceIssuedTotal" class="new-theme-empty-copy">还没有提交过开票申请。</p>
@@ -20874,6 +21204,26 @@ void [
           <button class="primary" type="button" :disabled="isInvoiceSubmitting" @click="submitInvoiceApplication">
             {{ isInvoiceSubmitting ? '提交中' : '确认合并开票' }}
           </button>
+        </footer>
+      </section>
+    </div>
+
+    <div v-if="serviceListApplication" class="new-theme-dialog-backdrop" role="presentation" @click.self="closeInvoiceServiceList">
+      <section class="new-theme-account-dialog invoice-apply-dialog" role="dialog" aria-modal="true" aria-labelledby="service-list-title">
+        <header class="new-theme-dialog-head">
+          <div>
+            <h2 id="service-list-title">生成服务清单</h2>
+            <p>{{ serviceListApplication.titleName }} · {{ serviceListApplication.orderCount }} 笔订单 · {{ formatCny(serviceListApplication.orderAmount) }}</p>
+          </div>
+          <button type="button" aria-label="关闭" :disabled="Boolean(generatingServiceListId)" @click="closeInvoiceServiceList">
+            <X :size="18" />
+          </button>
+        </header>
+        <p v-if="generatingServiceListId" role="status">正在生成服务清单…</p>
+        <p v-if="invoiceError" class="official-dialog-error" role="alert">{{ invoiceError }}</p>
+        <footer class="new-theme-dialog-actions">
+          <button type="button" :disabled="Boolean(generatingServiceListId)" @click="saveInvoiceServiceList(serviceListApplication, 'separate')">逐单生成</button>
+          <button class="primary" type="button" :disabled="Boolean(generatingServiceListId)" @click="saveInvoiceServiceList(serviceListApplication, 'merged')">合并生成</button>
         </footer>
       </section>
     </div>
@@ -26051,6 +26401,19 @@ button {
   transform: translateY(0) rotate(0deg) scale(1.025);
 }
 
+.new-theme-aggregate-canvas.provider-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 18.5rem), 1fr));
+  justify-items: center;
+  padding-inline: max(1rem, calc((100% - 42rem) / 2));
+}
+
+.new-theme-aggregate-canvas.provider-grid .new-theme-aggregate-node {
+  width: 100%;
+  max-width: 20rem;
+  transform: none;
+}
+
 .new-theme-aggregate-node-glow {
   position: absolute;
   inset: 0;
@@ -28404,8 +28767,8 @@ button {
 
 .new-theme-invoice-table-head.invoice-applications-grid,
 .new-theme-invoice-row.invoice-applications-grid {
-  grid-template-columns: minmax(9.2rem, 0.9fr) minmax(10rem, 1fr) minmax(5.6rem, 0.45fr) minmax(6.2rem, 0.52fr) minmax(8rem, 0.75fr) minmax(5.2rem, 0.45fr) minmax(7.5rem, 0.62fr);
-  min-width: 65rem;
+  grid-template-columns: minmax(9.2rem, 0.9fr) minmax(10rem, 1fr) minmax(5.6rem, 0.45fr) minmax(6.2rem, 0.52fr) minmax(8rem, 0.75fr) minmax(5.2rem, 0.45fr) minmax(14rem, 1fr);
+  min-width: 70rem;
 }
 
 .new-theme-invoice-table-head {

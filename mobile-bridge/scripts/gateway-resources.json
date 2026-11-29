@@ -1,6 +1,7 @@
 [
   "bridge/features/sessions/store.py",
   "bridge/clients/codex/catalog.py",
+  "bridge/clients/codex/desktop_runtime.js",
   "bridge/clients/codex/remote_models.py",
   "bridge/platforms/codex_daemon_env.py",
   "bridge/platforms/linux/codex_daemon_env.py",

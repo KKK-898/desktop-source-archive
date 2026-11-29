@@ -2,6 +2,7 @@ import { defineConfig, type Plugin } from 'vite'
 import vue from '@vitejs/plugin-vue'
 import { createReadStream } from 'node:fs'
 import path from 'node:path'
+import { invoiceDevPlugin } from './scripts/invoice-dev-middleware'
 
 function codexThemePreviewPlugin(): Plugin {
   const previewRoot = path.resolve(__dirname, 'release/themes/previews')
@@ -33,7 +34,7 @@ function codexThemePreviewPlugin(): Plugin {
 // https://vite.dev/config/
 export default defineConfig({
   base: './',
-  plugins: [vue(), codexThemePreviewPlugin()],
+  plugins: [vue(), codexThemePreviewPlugin(), invoiceDevPlugin()],
   optimizeDeps: {
     noDiscovery: true,
     include: [

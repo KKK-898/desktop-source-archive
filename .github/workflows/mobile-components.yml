@@ -36,6 +36,9 @@ jobs:
       MACOSX_DEPLOYMENT_TARGET: '11.0'
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
       - uses: actions/setup-python@v5
         with:
           python-version: '3.14'
@@ -49,6 +52,8 @@ jobs:
           system = {'win32': 'windows', 'darwin': 'macos'}[sys.platform]
           arch = {'amd64': 'x86_64', 'x86_64': 'x86_64', 'arm64': 'aarch64'}[platform.machine().lower()]
           assert system + '-' + arch == os.environ['MOBILE_RUNTIME']
+      - name: Test mobile session connection
+        run: node --test scripts/mobile-session-connection.test.mjs scripts/mobile-desktop-runtime.test.mjs
       - name: Build compatible static crypto for Intel Mac
         if: matrix.runtime == 'macos-x86_64'
         run: python scripts/prepare-macos-crypto.py

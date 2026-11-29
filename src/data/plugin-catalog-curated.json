@@ -1,0 +1,3122 @@
+{
+  "superdesign": {
+    "title": "超级设计",
+    "description": "为 ChatGPT 提供网页界面、演示文稿和平面图形设计能力。",
+    "category": "design",
+    "fingerprint": "9fadb9b8-309a3b7c"
+  },
+  "12ui-design": {
+    "title": "界面设计助手",
+    "description": "利用 12ui 设计技能和托管设计接口，创建独具风格的用户界面。",
+    "category": "design",
+    "fingerprint": "b9f45b04-df5abc22"
+  },
+  "1password": {
+    "title": "密码与凭据管理",
+    "description": "通过本地 1Password 服务管理开发环境，以及本地环境变量文件的挂载。",
+    "category": "security",
+    "fingerprint": "d13ac138-86faa9ba"
+  },
+  "6x6": {
+    "title": "简洁问答",
+    "description": "优先给出核心答案，再按需要补充有针对性的详细说明。",
+    "category": "writing",
+    "fingerprint": "1e78bea7-c5649ba5"
+  },
+  "yaps-translation": {
+    "title": "精准翻译",
+    "description": "在本地翻译文本和文件，无需按用量支付翻译接口费用。",
+    "category": "writing",
+    "fingerprint": "6d9d098b-f69a356d"
+  },
+  "actively": {
+    "title": "销售客户洞察",
+    "description": "汇总客户管理数据、通话记录、邮件和外部信号，为会议准备、交易策略和客户优先级提供建议。",
+    "category": "business",
+    "fingerprint": "7d224b1d-bdef5e1"
+  },
+  "adaptive-task-routing": {
+    "title": "任务自适应调度",
+    "description": "在任务交接点评估下一步，建议继续执行、移交任务或调整模型设置。",
+    "category": "automation",
+    "fingerprint": "16228377-fbe0c3d3"
+  },
+  "agent-parley": {
+    "title": "多智能体协同开发",
+    "description": "让多个编程智能体在同一仓库的独立工作树中并行工作，通过任务认领、文件占用提示和交接记录协调改动。",
+    "category": "development",
+    "fingerprint": "a9473078-7b5a1670"
+  },
+  "agent-reach": {
+    "title": "互联网研究检索",
+    "description": "跨网页、社交平台、开发者社区、招聘和媒体来源开展互联网研究与只读检索。",
+    "category": "research",
+    "fingerprint": "bb55df3d-4f4962a9"
+  },
+  "agent-skills": {
+    "title": "软件工程技能集",
+    "description": "为编程智能体提供从需求规格到发布交付的完整软件开发流程技能。",
+    "category": "development",
+    "fingerprint": "47866748-c38d3384"
+  },
+  "agentmarkup": {
+    "title": "网站智能体可读化",
+    "description": "为网页项目生成模型索引、结构化数据、正文镜像和爬虫规则，并验证构建结果。",
+    "category": "development",
+    "fingerprint": "c3de1065-5a0108bd"
+  },
+  "agentproof": {
+    "title": "会话证据校验",
+    "description": "为接入记录功能的 Codex 会话保存仅含哈希的本地凭据，便于后续核验。",
+    "category": "security",
+    "fingerprint": "a808f7e0-d9fc1ac0"
+  },
+  "ai-devkit": {
+    "title": "智能编程开发套件",
+    "description": "通过记忆、验证、技能和多智能体配置，建立可重复的软件工程工作流程。",
+    "category": "development",
+    "fingerprint": "8c6660a2-fc5517d2"
+  },
+  "ai-graphic-design": {
+    "title": "智能平面设计",
+    "description": "使用 Superdesign 创作图形、幻灯片和演示文稿，并在持久化无限画布项目中保存生成图像。",
+    "category": "design",
+    "fingerprint": "634a67ff-c0cbbff3"
+  },
+  "ai-hooter": {
+    "title": "本地语音提醒",
+    "description": "在获得明确授权后，通过仅运行于本机的私密通知，让 Mac 上的 Codex 发出语音提醒。",
+    "category": "automation",
+    "fingerprint": "740f48c3-8d9ce6cf"
+  },
+  "ai-review-skills": {
+    "title": "论文研究与评审",
+    "description": "提供保留证据的研究、论文讲解、引用和网页评审工作流程。",
+    "category": "research",
+    "fingerprint": "a0577750-9c84a572"
+  },
+  "ai-router": {
+    "title": "智能任务分配",
+    "description": "执行前分析任务，并推荐合适的操作入口、模型和推理强度。",
+    "category": "automation",
+    "fingerprint": "1b5cc6b3-129a0317"
+  },
+  "aiera": {
+    "title": "机构级金融资料",
+    "description": "访问实时企业活动、监管文件、公司出版物和券商研究等机构级金融数据。",
+    "category": "research",
+    "fingerprint": "2704144d-467a21c3"
+  },
+  "the-autonomous-cio": {
+    "title": "信息主管决策助手",
+    "description": "基于证据辅助信息主管决策，质询备选方案并复查决策生命周期。",
+    "category": "business",
+    "fingerprint": "39560409-2837d93"
+  },
+  "aivana-database-engineer": {
+    "title": "数据库工程助手",
+    "description": "以数据治理为优先，编排 SQL Server 和 PostgreSQL 数据库工作。",
+    "category": "data",
+    "fingerprint": "63bef1ca-e16af6"
+  },
+  "akinator": {
+    "title": "开发知识沉淀",
+    "description": "在代码变更过程中同步提问、记录、整理技能和规则，持续完善项目知识层。",
+    "category": "development",
+    "fingerprint": "a519c42-4eb91a02"
+  },
+  "alation": {
+    "title": "企业数据目录",
+    "description": "连接 Alation 企业数据目录，检索元数据、治理策略、业务定义、血缘、质量信息和文档。",
+    "category": "data",
+    "fingerprint": "d3b931e6-e1b7c32a"
+  },
+  "amd-skills": {
+    "title": "硬件优化开发技能",
+    "description": "提供面向 AMD 平台优化工作流程的智能体技能。",
+    "category": "development",
+    "fingerprint": "aed1e23-cbadb533"
+  },
+  "analise-acoes-listadas": {
+    "title": "上市公司基本面分析",
+    "description": "结合监管文件、业绩、同业比较和可追溯来源，研究上市公司的基本面、财务疑点与估值情景。",
+    "category": "research",
+    "fingerprint": "680ee740-b315ae58"
+  },
+  "anarlog": {
+    "title": "会议资料检索",
+    "description": "搜索本地 Anarlog 会议资料，或通过账号授权连接云端。",
+    "category": "office",
+    "fingerprint": "9a5ac97d-db597383"
+  },
+  "andrej-karpathy-skills": {
+    "title": "简洁编程准则",
+    "description": "通过明确假设、保持简单、精确修改和验证结果，规范编程行为。",
+    "category": "development",
+    "fingerprint": "331aecea-25beaf46"
+  },
+  "anti-churn": {
+    "title": "重复工作抑制",
+    "description": "在重复测试、审查或重试前复用已有有效证据，减少无效操作，同时允许必要的变更继续推进。",
+    "category": "automation",
+    "fingerprint": "f5049b15-27e58905"
+  },
+  "antom-integration": {
+    "title": "支付接口集成",
+    "description": "为 ChatGPT 和 Codex 提供 Antom 支付系统集成指导。",
+    "category": "development",
+    "fingerprint": "3c90072f-43f755b9"
+  },
+  "antom-reconciliation-expert": {
+    "title": "支付结算对账",
+    "description": "在本地分析和校验 Antom 结算明细报表。",
+    "category": "business",
+    "fingerprint": "4363ff91-1968cb55"
+  },
+  "app-6a906843cab08191875b1054ea7b609a": {
+    "title": "支付服务开发助手",
+    "description": "连接 Mollie 账号，辅助支付、平台接入、周期扣款、退款、故障排查和开发工具升级。",
+    "category": "development",
+    "fingerprint": "9aa0937-202e34cf"
+  },
+  "apprentice": {
+    "title": "模型调用优化",
+    "description": "采集重复且高成本的模型调用样本，优化提示词或微调小型开放模型，并在切换流量前进行独立评测。",
+    "category": "development",
+    "fingerprint": "831184d5-c8f54451"
+  },
+  "arabic-word-production": {
+    "title": "阿拉伯语文档制作",
+    "description": "创建和检查阿拉伯语及双语 Word 文档，明确设置从右向左的文字布局语义。",
+    "category": "office",
+    "fingerprint": "b7c098ae-c1c85e0a"
+  },
+  "arkah": {
+    "title": "对话可视化看板",
+    "description": "将聊天内容整理成可视化看板，用于比较选项和检验想法。",
+    "category": "design",
+    "fingerprint": "2a2c4fe8-e5edcea6"
+  },
+  "arrowgram": {
+    "title": "图表与论文工作流",
+    "description": "通过本地文件管理 Arrowgram 图表与论文制作流程。",
+    "category": "office",
+    "fingerprint": "83914435-96381b0f"
+  },
+  "asana": {
+    "title": "任务与项目协作",
+    "description": "管理 Asana 任务、子任务、评论、截止日期和项目资料，汇总进展并梳理优先级。",
+    "category": "office",
+    "fingerprint": "f8b2d101-f2cb2549"
+  },
+  "engineering-suite-ask-matt": {
+    "title": "工程流程导航",
+    "description": "根据任务选择 Matt Pocock 工程流程，内含完整配套技能以完成后续工作。",
+    "category": "development",
+    "fingerprint": "7b2eee36-68c809a0"
+  },
+  "asoscan": {
+    "title": "应用商店优化",
+    "description": "从 ASOScan 账号开展应用关键词研究、排名跟踪、优化评分、竞品关键词分析和评论回复。",
+    "category": "business",
+    "fingerprint": "65c4156c-be6d93ee"
+  },
+  "astral-orchestrator": {
+    "title": "项目模型编排",
+    "description": "根据项目任务自动选择并协调模型，匹配所需推理强度和保护措施。",
+    "category": "automation",
+    "fingerprint": "5116f4e7-6b2fa51f"
+  },
+  "astria": {
+    "title": "图像与视频生成管理",
+    "description": "创建和管理 Astria 图像、视频生成任务，以及参考素材、提示词和可重复使用的拍摄方案。",
+    "category": "media",
+    "fingerprint": "5fa260f5-494f2b73"
+  },
+  "atlas-scout": {
+    "title": "本地代码结构导航",
+    "description": "为 Codex 提供本地只读的代码结构检索与导航。",
+    "category": "development",
+    "fingerprint": "7f6c2ebb-3167c7d"
+  },
+  "atlassian-rovo": {
+    "title": "研发协作平台管理",
+    "description": "快速管理 Jira 任务与 Confluence 文档。",
+    "category": "office",
+    "fingerprint": "76af259b-7c38be83"
+  },
+  "twg": {
+    "title": "团队工作图谱",
+    "description": "通过命令行整合 Jira 任务、Confluence 页面、Bitbucket 合并请求和已连接的数据来源。",
+    "category": "office",
+    "fingerprint": "e7c6c710-bbc8590a"
+  },
+  "atready": {
+    "title": "资源匹配建议",
+    "description": "先预览再添加声明的资源，并为 Codex 的工作计划提供资源适配建议。",
+    "category": "automation",
+    "fingerprint": "6806dfe4-77516546"
+  },
+  "attio": {
+    "title": "客户关系管理",
+    "description": "用自然语言搜索和更新 Attio 联系人、企业与交易，管理备注、任务、列表和销售进程。",
+    "category": "business",
+    "fingerprint": "9bd3f60f-38a8e0d1"
+  },
+  "attri": {
+    "title": "网站归因与分析",
+    "description": "连接 Attri，结合链接归因、站点分析和搜索表现评估站内行为，并按优先级给出改进发现。",
+    "category": "business",
+    "fingerprint": "9ee13a36-fdb93d8c"
+  },
+  "auth0": {
+    "title": "应用身份认证",
+    "description": "为应用集成登录、多因素认证、单点登录、组织和权限管理，并排查认证问题及迁移身份系统。",
+    "category": "security",
+    "fingerprint": "34df1121-838e63af"
+  },
+  "auto-optimize-codex-agents-md": {
+    "title": "长期偏好学习",
+    "description": "从会话反馈中提炼稳定偏好，并以范围明确、可审查的项目规则改进形式保存。",
+    "category": "automation",
+    "fingerprint": "b1c059b0-3e7f5596"
+  },
+  "avoid-ai-writing": {
+    "title": "自然文风润色",
+    "description": "识别机器化写作模式，在保留原有语气、事实和受保护内容的前提下改写文本。",
+    "category": "writing",
+    "fingerprint": "72fda017-dd2136a1"
+  },
+  "awesome-design-md": {
+    "title": "界面设计参考库",
+    "description": "整理开发者网站的视觉体系，帮助编程智能体将已有设计规律应用到界面制作中。",
+    "category": "design",
+    "fingerprint": "4b2955e0-48625740"
+  },
+  "awesome-maintainer-defense": {
+    "title": "仓库治理风险审查",
+    "description": "只读检查仓库治理和持续集成工作流风险，并提出可审查的补丁。",
+    "category": "security",
+    "fingerprint": "aec4303c-70b01496"
+  },
+  "azure-cosmosdb": {
+    "title": "云端文档数据库",
+    "description": "提供 Azure Cosmos DB 的数据建模、查询、索引、向量检索与安全最佳实践。",
+    "category": "data",
+    "fingerprint": "9c24d199-f641e553"
+  },
+  "baton-pass-netheremp": {
+    "title": "多智能体任务交接",
+    "description": "以较低上下文开销完成多智能体任务衔接、移交、接收、所有权检查和交接审计。",
+    "category": "automation",
+    "fingerprint": "de35d7-14ffd831"
+  },
+  "sequence-viewer": {
+    "title": "生物序列比对查看器",
+    "description": "查看、分析、谨慎编辑和比较生物序列及其比对结果。",
+    "category": "research",
+    "fingerprint": "36286462-c72523ce"
+  },
+  "blog-generator": {
+    "title": "博客网站生成",
+    "description": "根据博客受众和主题，使用 B12 创建可发布的博客网站。",
+    "category": "development",
+    "fingerprint": "ed8b5e8a-145336e6"
+  },
+  "bloom": {
+    "title": "设计画布连接",
+    "description": "通过账号授权将智能助手连接到 Bloom 设计画布。",
+    "category": "design",
+    "fingerprint": "b78f3a1-3cd25d85"
+  },
+  "bodhikit": {
+    "title": "互动编程导师",
+    "description": "通过苏格拉底式问答、刻意练习、主动回忆和反思开展互动编程教学。",
+    "category": "development",
+    "fingerprint": "39b80084-adf2c506"
+  },
+  "boltz-api-cli": {
+    "title": "分子结构预测",
+    "description": "预测结构、筛选分子与蛋白质，并设计结合分子。",
+    "category": "research",
+    "fingerprint": "6544f8ab-a1dcdaf"
+  },
+  "brancha": {
+    "title": "创意分支画布",
+    "description": "在本地分支画布中与智能体一起探索、比较和完善不同创意方向。",
+    "category": "design",
+    "fingerprint": "4b6a01cc-cb59c696"
+  },
+  "brand24": {
+    "title": "品牌舆情洞察",
+    "description": "查询 Brand24 社交聆听数据，分析品牌情绪、提及趋势、竞品表现和传播变化。",
+    "category": "business",
+    "fingerprint": "ede9a291-67929787"
+  },
+  "engineering-suite-brand-kit": {
+    "title": "品牌视觉套件",
+    "description": "生成品牌规范展示板、标志体系、品牌形象方案和视觉世界演示文稿。",
+    "category": "design",
+    "fingerprint": "7270b3f4-f8dca862"
+  },
+  "briefcase": {
+    "title": "企业会计与账务",
+    "description": "为英国企业与会计师提供审批、损益、资产负债、应收账龄、发票、凭证和月末账务管理。",
+    "category": "business",
+    "fingerprint": "2472232d-a056f61b"
+  },
+  "brighthire": {
+    "title": "招聘面试资料",
+    "description": "检索有权访问的面试记录、转写、笔记、面试指南、评分卡、岗位说明和候选人摘要。",
+    "category": "business",
+    "fingerprint": "60767e7a-56a33e3e"
+  },
+  "browser-use": {
+    "title": "浏览器自动化与测试",
+    "description": "提供浏览器自动化、质量检查、代码审查和托管浏览器架构指导。",
+    "category": "automation",
+    "fingerprint": "e7c7e84c-58a9a088"
+  },
+  "browser-act": {
+    "title": "可复用网页操作",
+    "description": "通过 BrowserAct 命令行执行浏览器自动化，并生成可重复使用的网站操作技能。",
+    "category": "automation",
+    "fingerprint": "c2b37393-1204a2bd"
+  },
+  "engineering-suite-build": {
+    "title": "工程任务实现",
+    "description": "通过实现、测试驱动开发和审查流程，完成已经定义好的工程任务。",
+    "category": "development",
+    "fingerprint": "a2469efe-1716126a"
+  },
+  "build-3d-game-rooms": {
+    "title": "三维游戏场景制作",
+    "description": "从道具构思、参考图和网格生成，到 Blender 房间搭建与交付，完成三维场景制作。",
+    "category": "design",
+    "fingerprint": "3b2a289-c930aa7b"
+  },
+  "build-ios-apps": {
+    "title": "苹果手机应用开发",
+    "description": "支持 iOS 应用开发、界面制作、模拟器预览、性能分析、内存泄漏排查与调试。",
+    "category": "development",
+    "fingerprint": "ae6ca02a-3348ee62"
+  },
+  "build-macos-apps": {
+    "title": "苹果桌面应用开发",
+    "description": "使用 Xcode、SwiftUI 和 AppKit 构建、运行、测试、调试与分析本地 Mac 应用。",
+    "category": "development",
+    "fingerprint": "96e79d0c-cb309c0e"
+  },
+  "build-web-apps": {
+    "title": "网页应用开发",
+    "description": "提供前端素材设计、浏览器测试、界面组件、支付和数据库集成指导。",
+    "category": "development",
+    "fingerprint": "3e6012e3-4311ce17"
+  },
+  "build-web-data-visualization": {
+    "title": "网页数据可视化",
+    "description": "设计、实现、测试和导出网页图表、地图、仪表板、甘特图、报告及交互式可视化。",
+    "category": "data",
+    "fingerprint": "502a9bd4-22f273fc"
+  },
+  "build-steward": {
+    "title": "构建残留清理规划",
+    "description": "审查智能体和构建残留，制定精确回收计划，并为获准执行的清理操作保留凭据。",
+    "category": "development",
+    "fingerprint": "64106580-ef7b40aa"
+  },
+  "building-react-native-apps": {
+    "title": "跨平台移动应用开发",
+    "description": "提供 React Native 架构、导航、电视端、组件库、性能与升级技能。",
+    "category": "development",
+    "fingerprint": "e92c02f4-fc7d6068"
+  },
+  "c4-investigator": {
+    "title": "数字资产调查",
+    "description": "以证据为基础，指导加密货币与网络相关事件的调查工作。",
+    "category": "security",
+    "fingerprint": "59a222fe-5ccc1a44"
+  },
+  "california-property-tax-appeal-guide": {
+    "title": "房产估值申诉指南",
+    "description": "以多语言流程指导加州房产估值申诉，逐步梳理估值、证据准备与材料提交。",
+    "category": "business",
+    "fingerprint": "ad6ee6a3-10fdfb3d"
+  },
+  "canonical-memory-verifier": {
+    "title": "外部记忆一致性校验",
+    "description": "对明确选定的外部记忆资料包执行确定性规范检查。",
+    "category": "automation",
+    "fingerprint": "8c19639d-dfef0b0f"
+  },
+  "career-command-centre": {
+    "title": "求职规划伙伴",
+    "description": "支持定向求职、简历审查、Word 申请材料制作和申请进度跟进。",
+    "category": "office",
+    "fingerprint": "80aff93c-2fa23c8e"
+  },
+  "career-command-center": {
+    "title": "求职管理中心",
+    "description": "通过 Mac 应用与 Codex 工作流开展职业研究、个人资料收集、申请跟踪和定制简历生成。",
+    "category": "office",
+    "fingerprint": "378a18e7-a981266f"
+  },
+  "career-evidence-toolkit": {
+    "title": "简历事实资料库",
+    "description": "维护经过核验的职业经历资料，并生成真实、针对具体岗位的简历。",
+    "category": "office",
+    "fingerprint": "41302582-79110378"
+  },
+  "cargo-skills": {
+    "title": "销售拓展工程工具",
+    "description": "研究企业、补全和校验商业联系人、评估线索、同步客户系统、监测采购信号，并管理工作空间。",
+    "category": "business",
+    "fingerprint": "7d662659-463ba815"
+  },
+  "cashback-card-finder": {
+    "title": "信用卡返现比较",
+    "description": "比较钱包中的信用卡，找出在指定商店消费时回报最高的一张。",
+    "category": "other",
+    "fingerprint": "6afbcc9-3ea2524b"
+  },
+  "castreader": {
+    "title": "同步高亮朗读",
+    "description": "同步高亮并朗读排版后的 Codex 回答，同时支持语音应用开发和可播放音频生成。",
+    "category": "media",
+    "fingerprint": "7640abc6-aa7c0416"
+  },
+  "app-6a16bcb9a37081919b0db1d81010fb2f": {
+    "title": "全栈云应用平台",
+    "description": "通过 Zoho Catalyst 创建后端、管理数据库与存储、部署应用、自动化任务并连接外部服务。",
+    "category": "development",
+    "fingerprint": "618dbd41-ff25e815"
+  },
+  "cecilialabs-ffmpeg": {
+    "title": "专业音视频处理",
+    "description": "使用 FFmpeg 与 FFprobe 完成音视频处理，支持可重复命令行流程、脚本、硬件加速和媒体流水线。",
+    "category": "media",
+    "fingerprint": "284625e1-8a621059"
+  },
+  "cerebrium": {
+    "title": "实时模型服务部署",
+    "description": "在无服务器图形与通用计算资源上部署实时模型工作负载，提供配置、硬件和自动扩缩容指导。",
+    "category": "development",
+    "fingerprint": "dcd2ee97-6339ac33"
+  },
+  "channel99": {
+    "title": "营销投放归因",
+    "description": "查询企业营销数据，分析活动表现、支出效率、受众参与和跨渠道归因，辅助优化预算。",
+    "category": "business",
+    "fingerprint": "9aeeddd8-160ca1da"
+  },
+  "chatcut": {
+    "title": "视频剪辑桌面连接",
+    "description": "从 Codex 安装、打开并连接经过签名的 ChatCut 桌面应用。",
+    "category": "media",
+    "fingerprint": "2f025cc7-5b2bf9cb"
+  },
+  "chatcut-desktop": {
+    "title": "视频剪辑创作",
+    "description": "在 Codex 中开展可继续编辑的视频剪辑与创作工作流程。",
+    "category": "media",
+    "fingerprint": "83eb1056-b8bc7db0"
+  },
+  "app-6a1a374657a88191bc1e22f3e9862dc6": {
+    "title": "私募投资组合管理",
+    "description": "面向普通合伙人，查询 Chronograph 投资组合数据，监测表现、分析投资、估值和公司指标。",
+    "category": "business",
+    "fingerprint": "49a8ceca-2d530012"
+  },
+  "chronograph": {
+    "title": "私募出资组合分析",
+    "description": "面向有限合伙人，查询 Chronograph 私募组合中的企业、资产、基金、投资载体和出资承诺。",
+    "category": "business",
+    "fingerprint": "5aaa237d-8e0cbf95"
+  },
+  "chronos": {
+    "title": "本地任务监督",
+    "description": "配置本地 Codex 监督器，提供被动任务监督、可执行的定期检查、Windows 诊断和有限只读协调。",
+    "category": "automation",
+    "fingerprint": "f14e3403-7e855775"
+  },
+  "circleci": {
+    "title": "持续集成与部署",
+    "description": "使用 CircleCI 构建、测试和部署应用程序。",
+    "category": "development",
+    "fingerprint": "327a0401-4bea8ff5"
+  },
+  "clickup": {
+    "title": "项目工作指挥台",
+    "description": "将 Codex 连接到 ClickUp，集中处理项目工作。",
+    "category": "office",
+    "fingerprint": "3a4b6959-2f088365"
+  },
+  "cloudflare": {
+    "title": "云边缘开发平台",
+    "description": "提供 Cloudflare Workers、Wrangler 和智能体开发技能，以及官方平台接口连接。",
+    "category": "development",
+    "fingerprint": "b0ae9860-cb9bdbc8"
+  },
+  "cloudinary": {
+    "title": "云端图片视频管理",
+    "description": "管理、处理和托管图片与视频。",
+    "category": "media",
+    "fingerprint": "e019b078-9370db52"
+  },
+  "code": {
+    "title": "代码编写与修复",
+    "description": "编写、审查和修复多种语言的完整可运行代码，也可通过 B12 构建网站或网页应用。",
+    "category": "development",
+    "fingerprint": "f7c6d690-aae2248e"
+  },
+  "code-ontology-companion": {
+    "title": "代码关系三维探索",
+    "description": "在离线三维工作台中探索 Java、Spring 和 Python 代码、依赖路径及快照变化，并关联静态源码证据。",
+    "category": "development",
+    "fingerprint": "d357beec-b93d9e82"
+  },
+  "engineering-suite-codebase-design": {
+    "title": "代码架构设计",
+    "description": "设计与改善模块接口、边界、深度、局部性和可测试性，并查找架构改进机会。",
+    "category": "development",
+    "fingerprint": "b325fd81-60646e89"
+  },
+  "coderabbit": {
+    "title": "智能代码审查",
+    "description": "在 Codex 中使用 CodeRabbit 提供的智能代码审查能力。",
+    "category": "development",
+    "fingerprint": "a66ff009-ef5bfb"
+  },
+  "advisor": {
+    "title": "技术决策顾问",
+    "description": "针对重要技术决策提供一次独立、只读的新视角咨询。",
+    "category": "development",
+    "fingerprint": "9810bc11-43240e19"
+  },
+  "codex-browser-recorder": {
+    "title": "内置浏览器录屏",
+    "description": "将获准录制的内置浏览器操作保存为私密本地视频，显示鼠标指针与点击反馈。",
+    "category": "media",
+    "fingerprint": "c89e1e02-3dd4ffae"
+  },
+  "codex-coordinator": {
+    "title": "并行任务协调",
+    "description": "在共享代码目录中通过简洁的活动任务边界看板协调并行任务。",
+    "category": "automation",
+    "fingerprint": "839af6c5-37f5d43"
+  },
+  "codex-cost": {
+    "title": "用量与成本看板",
+    "description": "以本地动态看板展示 Codex 用量及按接口价格折算的成本。",
+    "category": "data",
+    "fingerprint": "7156a3b7-ec562335"
+  },
+  "codex-dev-workflows": {
+    "title": "可复用开发流程",
+    "description": "为 Codex 提供可复用的软件开发流程与平台指导。",
+    "category": "development",
+    "fingerprint": "14d944b4-5a20e16c"
+  },
+  "codex-engineering-guardrails": {
+    "title": "软件实现与独立验证",
+    "description": "提供范围明确的软件实现和独立代码验证技能。",
+    "category": "development",
+    "fingerprint": "77aa293e-dcfe1710"
+  },
+  "codex-process-jobs": {
+    "title": "后台进程任务管理",
+    "description": "从 Codex 启动和管理可持久运行、独立于会话的本地进程任务。",
+    "category": "automation",
+    "fingerprint": "4932bac3-cadf3517"
+  },
+  "codex-testflight-release": {
+    "title": "苹果应用测试版发布",
+    "description": "使用构建工具和应用商店接口，自动化发布 iOS TestFlight 测试版本。",
+    "category": "development",
+    "fingerprint": "edbd2725-8114863"
+  },
+  "codex-sdlc": {
+    "title": "软件交付全流程",
+    "description": "以证据为基础，协调单个或多个仓库的软件交付流程。",
+    "category": "development",
+    "fingerprint": "231b2a92-800638aa"
+  },
+  "comic-sol": {
+    "title": "原创漫画创作",
+    "description": "根据提示创作原创漫画，支持可编辑规划、视觉检查、确定性排字、页面排版和文档导出。",
+    "category": "design",
+    "fingerprint": "1fbbaca0-5c0de61a"
+  },
+  "completion-receipt": {
+    "title": "命令执行凭据",
+    "description": "记录获准命令的退出状态、文件哈希与代码状态，并支持后续文件变化核验。",
+    "category": "security",
+    "fingerprint": "805fbdaa-acfae788"
+  },
+  "compound-engineering": {
+    "title": "工程协作与经验积累",
+    "description": "与智能体一起构思、规划、调试和审查，并持续积累经验。",
+    "category": "development",
+    "fingerprint": "5ebc79b8-43a38934"
+  },
+  "compound-writing": {
+    "title": "个人风格写作工具箱",
+    "description": "结合个人语气、风格和目标读者，构思、起草与修改文章。",
+    "category": "writing",
+    "fingerprint": "acaf5bfa-bbd8e340"
+  },
+  "consultor": {
+    "title": "战略咨询工作台",
+    "description": "审视业务、营销、定位、市场进入、销售和验证计划，并将决策转成持续更新的工作文档。",
+    "category": "business",
+    "fingerprint": "c04f6c9a-740ebca6"
+  },
+  "context-handoff": {
+    "title": "长任务上下文交接",
+    "description": "检测上下文压缩，将长期任务移交到经过核验的新会话，保留验收标准和证据。",
+    "category": "automation",
+    "fingerprint": "4e613534-528b35c8"
+  },
+  "conversational-narrative": {
+    "title": "对话式叙事写作",
+    "description": "从真实困扰出发，逐步组织问题、技术概念和决策，保留作者个性并完善对话式叙事。",
+    "category": "writing",
+    "fingerprint": "3a641bb3-6a204b59"
+  },
+  "coupler-io": {
+    "title": "多平台数据分析",
+    "description": "连接并分析来自四百多个应用的数据。",
+    "category": "data",
+    "fingerprint": "2360b9e9-ef870685"
+  },
+  "coupon-hive": {
+    "title": "优惠与赠品研究",
+    "description": "了解购物需求，研究当前优惠和真实赠品，并制定低干扰的定期关注方案。",
+    "category": "other",
+    "fingerprint": "c8148c9-63d6e95d"
+  },
+  "coursekin": {
+    "title": "教材作业答疑",
+    "description": "结合课程名称、教材和教学大纲，为作业问题提供有资料依据的解答。",
+    "category": "research",
+    "fingerprint": "be5a9ae5-9d078267"
+  },
+  "coveo": {
+    "title": "企业内容搜索",
+    "description": "搜索企业内部内容。",
+    "category": "research",
+    "fingerprint": "1e641b34-9b6dbb6a"
+  },
+  "creatify-ad-agent": {
+    "title": "视频广告创作",
+    "description": "使用 Creatify 广告智能体创建和修改视频广告。",
+    "category": "media",
+    "fingerprint": "149d5eb3-b04090af"
+  },
+  "creator-workbench": {
+    "title": "创作者工作台",
+    "description": "提供创作者记忆、知识管理、个人风格写作、内容制作、视觉交接和会话学习流程。",
+    "category": "writing",
+    "fingerprint": "7021532d-5b776049"
+  },
+  "reef-agent-improvement": {
+    "title": "智能体持续改进",
+    "description": "提供基于 Reef 构建智能体持续自我改进流程的指导与参考资料。",
+    "category": "development",
+    "fingerprint": "30075e31-daf049fb"
+  },
+  "crowdstrike-falcon-foundry": {
+    "title": "安全平台应用开发",
+    "description": "指导 Falcon Foundry 应用的界面、函数、集合、安全编排流程和接口集成开发。",
+    "category": "security",
+    "fingerprint": "1827d112-6b9d723a"
+  },
+  "crowdstrike-falcon-fusion": {
+    "title": "安全事件自动化编排",
+    "description": "创建、校验、导入、发布和执行 Falcon Fusion 安全工作流，并监测运行状态。",
+    "category": "security",
+    "fingerprint": "12d8194e-44bf67c8"
+  },
+  "crypto-research-skills": {
+    "title": "密码学研究技能",
+    "description": "提供密码学研究、证明审查、论文写作、协议实现、基准测试和可复现成果工作流程。",
+    "category": "research",
+    "fingerprint": "5b0ac09a-42c82be"
+  },
+  "codex-usage-and-resets": {
+    "title": "使用额度与重置观察",
+    "description": "观察本地 Codex 用量、消耗速度和额度重置，并提供相关使用建议。",
+    "category": "data",
+    "fingerprint": "afe62804-40753ada"
+  },
+  "cube": {
+    "title": "企业财务数据分析",
+    "description": "查询实际业绩、预算、预测和差异，生成财务摘要，并深入交易明细和维度数据。",
+    "category": "data",
+    "fingerprint": "e4db5b4e-27c2af7e"
+  },
+  "dataverse": {
+    "title": "企业数据平台管理",
+    "description": "通过技能统一接口、命令行和开发工具，处理 Dataverse 数据增删改查、批量操作、架构及环境管理。",
+    "category": "data",
+    "fingerprint": "9dbd4035-156a9e87"
+  },
+  "engineering-suite-debug": {
+    "title": "故障定位与修复",
+    "description": "复现异常、定位根因、修复并补充回归验证，按需要使用浏览器和性能诊断。",
+    "category": "development",
+    "fingerprint": "e56ae6bf-1ff47e55"
+  },
+  "deepnote": {
+    "title": "数据分析笔记本",
+    "description": "搜索 Deepnote 项目与笔记本，运行分析流程、读取结果和查看计划任务，并连接多种数据来源。",
+    "category": "data",
+    "fingerprint": "a4a96de7-9d7046c9"
+  },
+  "defuddle": {
+    "title": "网页正文提取",
+    "description": "使用 Defuddle 提取文章主要内容与元数据，附带工作流程指导和源码参考。",
+    "category": "research",
+    "fingerprint": "90b6bb1-14338faf"
+  },
+  "demand-from-the-file": {
+    "title": "人身损害索赔函起草",
+    "description": "根据已有案件记录起草人身损害索赔函，并列出仍缺少的资料。",
+    "category": "writing",
+    "fingerprint": "8ab9809b-686a54ed"
+  },
+  "design-arc": {
+    "title": "用户旅程设计",
+    "description": "以预期结果为导向，在 Codex 中设计界面使用旅程。",
+    "category": "design",
+    "fingerprint": "5632d480-186b8878"
+  },
+  "design-partner": {
+    "title": "界面设计伙伴",
+    "description": "依据证据审查、构建和完善界面，并提供无障碍设计指导。",
+    "category": "design",
+    "fingerprint": "4f465188-4c58af54"
+  },
+  "designer": {
+    "title": "网页原型设计",
+    "description": "根据页面描述生成可在浏览器中查看的原型，解释配色、字体和层级，并可扩展为网站。",
+    "category": "design",
+    "fingerprint": "39c78412-36ee0ba"
+  },
+  "engineering-suite-design-system": {
+    "title": "产品设计系统",
+    "description": "通过初始化、记录和提取流程，建立持久可用的产品设计体系。",
+    "category": "design",
+    "fingerprint": "6951b16d-1f9f2c27"
+  },
+  "devrecap": {
+    "title": "开发工作总结",
+    "description": "从获准访问的本地编程历史中重建有证据支持的开发记录，生成清晰的工作回顾。",
+    "category": "office",
+    "fingerprint": "35a07b51-9748a9a9"
+  },
+  "diagram-builder": {
+    "title": "业务流程图绘制",
+    "description": "按品牌配色绘制业务流程、入职步骤、泳道、决策树、组织图和时间线，并标明待确认信息。",
+    "category": "design",
+    "fingerprint": "feb96417-dc90341f"
+  },
+  "distilla": {
+    "title": "金融投资研究",
+    "description": "查询上市公司财报、分析师预期、业绩日程、电话会、股价和估值，并筛选股票与研究资料。",
+    "category": "research",
+    "fingerprint": "8672f5d4-e42ca98c"
+  },
+  "docket": {
+    "title": "销售知识问答",
+    "description": "根据企业统一销售知识库回答产品、竞争、技术和客户问题，辅助处理异议与定制回复。",
+    "category": "business",
+    "fingerprint": "2b6d657e-1c2ebd46"
+  },
+  "domotz-preview": {
+    "title": "网络基础设施管理",
+    "description": "通过自然语言查询设备、警报和指标，管理配置与跨站点电源；需要开通预览权限的账号。",
+    "category": "security",
+    "fingerprint": "bb7ffd94-3e709b3e"
+  },
+  "dotenc": {
+    "title": "加密环境管理",
+    "description": "通过 dotenc 命令行管理与版本控制集成的加密环境。",
+    "category": "security",
+    "fingerprint": "495f0c0b-db9ae7cd"
+  },
+  "dovetail": {
+    "title": "客户反馈研究",
+    "description": "搜索 Dovetail 项目、笔记、文档和主题，从客户反馈中提取证据并辅助决策。",
+    "category": "research",
+    "fingerprint": "f9bbfe6e-e059a81a"
+  },
+  "dow-jones-factiva": {
+    "title": "全球商业新闻检索",
+    "description": "供订阅用户检索 Factiva 全球新闻档案，研究公司、行业和市场，并提供引用与原文链接。",
+    "category": "research",
+    "fingerprint": "f9a30c3a-5ed19b16"
+  },
+  "dreamer": {
+    "title": "任务恢复与偏好积累",
+    "description": "根据已核实证据恢复工作，并从重复反馈中提炼长期偏好建议。",
+    "category": "automation",
+    "fingerprint": "14b28800-f39377a"
+  },
+  "drum-notation-importer": {
+    "title": "鼓谱识别导入",
+    "description": "将清晰的印刷鼓谱转写成经过校验的 Obsidian 鼓谱格式。",
+    "category": "media",
+    "fingerprint": "8600081a-31035116"
+  },
+  "dsir-gho": {
+    "title": "全球健康数据检索",
+    "description": "发现和获取世界卫生组织公开健康数据，核验指标并按兼容规则清洗数据。",
+    "category": "data",
+    "fingerprint": "995bbc56-6f101cd2"
+  },
+  "dsir-sdg": {
+    "title": "可持续发展指标数据",
+    "description": "检索联合国可持续发展指标及序列，获取完整观测值并保留数据维度与来源。",
+    "category": "data",
+    "fingerprint": "581f82d4-693c7d0a"
+  },
+  "duende-skills": {
+    "title": "身份认证工程技能",
+    "description": "提供认证协议、身份服务、令牌管理、应用鉴权和安全身份架构开发技能。",
+    "category": "security",
+    "fingerprint": "714c2f59-c35cc8f3"
+  },
+  "dyslex-ai": {
+    "title": "阅读友好辅助",
+    "description": "改善智能体回答的可读性、指令理解、错字容忍和技术上下文处理。",
+    "category": "writing",
+    "fingerprint": "232a5375-bc85d65f"
+  },
+  "eczid-agent-trust": {
+    "title": "智能体权限检查",
+    "description": "只读检查工作空间中的智能体声明、指令、工具、服务配置、权限策略和公开证明引用。",
+    "category": "security",
+    "fingerprint": "e7f100b8-d0ef27a0"
+  },
+  "eczid-api-trust": {
+    "title": "接口安全声明检查",
+    "description": "只读查看工作空间暴露的接口契约、目录、认证配置、披露联系方式和契约测试。",
+    "category": "security",
+    "fingerprint": "73e36db9-68d21f1b"
+  },
+  "eczid-dora-readiness": {
+    "title": "数字运营韧性资料检查",
+    "description": "仅根据文件名与路径，检查是否具备信息技术第三方登记、韧性、事件、测试和合同证据。",
+    "category": "security",
+    "fingerprint": "24e68b9f-38a09331"
+  },
+  "eczid-mcp-trust": {
+    "title": "工具服务暴露面检查",
+    "description": "只读查看已配置服务、启动方式、疑似凭据的环境变量名称和公开证明引用。",
+    "category": "security",
+    "fingerprint": "a6d1d862-c238556e"
+  },
+  "eczid-mcp-verifier": {
+    "title": "公开信任声明核验",
+    "description": "以本地优先、只读和确定性方式核查服务、智能体、接口或企业的公开信任声明。",
+    "category": "security",
+    "fingerprint": "2d2238be-74a8a3c4"
+  },
+  "eczid-sbom-cra-readiness": {
+    "title": "软件供应链资料检查",
+    "description": "仅根据文件名与路径，检查软件物料清单、漏洞说明、披露、来源和发布证据是否齐备。",
+    "category": "security",
+    "fingerprint": "d21d5396-8cb01464"
+  },
+  "eggshell": {
+    "title": "跨会话本地记忆",
+    "description": "通过可自行控制的本地记忆，在 Codex 会话之间延续有用的工作信息。",
+    "category": "automation",
+    "fingerprint": "4cac7c72-d1d8103e"
+  },
+  "egnyte": {
+    "title": "企业文件检索与总结",
+    "description": "搜索 Egnyte 文件夹与文件，提取合同、报告和内部文档的信息，生成摘要与内容草稿。",
+    "category": "office",
+    "fingerprint": "a7652545-16fda2c5"
+  },
+  "ego": {
+    "title": "浏览器操作自动化",
+    "description": "通过 ego 浏览器技能自动执行网页操作。",
+    "category": "automation",
+    "fingerprint": "f2b3606b-27c46201"
+  },
+  "codex-eli5": {
+    "title": "复杂知识可视化讲解",
+    "description": "将复杂主题制作成适合初学者的单文件交互网页讲解。",
+    "category": "research",
+    "fingerprint": "387d7e2a-6d6b1edc"
+  },
+  "email-love": {
+    "title": "邮件设计与个性化",
+    "description": "在 Figma 中构建、修复、迁移和审查邮件设计，并编写或排查邮件模板的个性化逻辑。",
+    "category": "design",
+    "fingerprint": "6277cd6f-b409b479"
+  },
+  "endor-labs-agent-kit": {
+    "title": "软件安全工作流",
+    "description": "为 Codex 配置并执行 Endor Labs 安全检查流程。",
+    "category": "security",
+    "fingerprint": "6b68df2a-2f1cfed4"
+  },
+  "engineering-project-os": {
+    "title": "长期工程项目管理",
+    "description": "保持长期任务可恢复，并在自有项目间谨慎复用已验证的故障知识。",
+    "category": "development",
+    "fingerprint": "e8a8817-256f8345"
+  },
+  "engineering-suite": {
+    "title": "完整工程技能套件",
+    "description": "汇集多套工程技能与设计品味参考，通过明确的命令路由选择所需工作流程。",
+    "category": "development",
+    "fingerprint": "697b6b14-17ab78d2"
+  },
+  "essentio": {
+    "title": "发票与增值税处理",
+    "description": "通过对话起草、检查、开具和发送发票，并根据 Essentio 报表完成月度增值税处理。",
+    "category": "business",
+    "fingerprint": "1662eeb7-ff715901"
+  },
+  "evaldossier": {
+    "title": "签名评估资料核验",
+    "description": "离线核验可移植的签名评估资料包，并执行固定合成样例的一致性检查。",
+    "category": "security",
+    "fingerprint": "7ea8dd06-231013e6"
+  },
+  "expo": {
+    "title": "移动应用构建与发布",
+    "description": "提供 Expo 和 React Native 应用的构建、部署、升级和调试官方技能。",
+    "category": "development",
+    "fingerprint": "3f690c07-11a9a183"
+  },
+  "fallow": {
+    "title": "脚本项目代码分析",
+    "description": "使用 fallow 在本地分析 TypeScript 和 JavaScript 代码库。",
+    "category": "development",
+    "fingerprint": "4a414e82-b70ff6ea"
+  },
+  "fashion-wardrobe": {
+    "title": "智能衣橱与穿搭",
+    "description": "建立时尚档案、整理衣橱、预览搭配，并在保留个人外观特征的前提下试戴眼镜。",
+    "category": "design",
+    "fingerprint": "1746efcd-c5752b0b"
+  },
+  "fast-io": {
+    "title": "团队文件协作",
+    "description": "通过 Fastio 管理工作空间的文件、共享、评论和元数据，并执行智能搜索。",
+    "category": "office",
+    "fingerprint": "7dee96c6-e4e26c7e"
+  },
+  "fastapicloud": {
+    "title": "接口应用云部署",
+    "description": "在 FastAPI Cloud 创建、部署和调试应用，配置域名、连接服务并检查日志。",
+    "category": "development",
+    "fingerprint": "bb34763-13a8b65d"
+  },
+  "finn": {
+    "title": "汽车订阅服务",
+    "description": "查询按月付费的汽车订阅服务，月费涵盖保险、保养、登记等项目，并支持线上预订。",
+    "category": "other",
+    "fingerprint": "e8ed0a95-6b38db4b"
+  },
+  "firebase": {
+    "title": "云后端开发",
+    "description": "管理 Firebase 项目、添加后端服务、开发智能功能并部署托管应用。",
+    "category": "development",
+    "fingerprint": "ea55b5ad-15e9591b"
+  },
+  "fireflies": {
+    "title": "会议知识与行动项",
+    "description": "分析会议对话、情绪和行动项，追踪需求与痛点，并检索组织会议中的背景资料。",
+    "category": "office",
+    "fingerprint": "9b0e56ce-2fc4d0fc"
+  },
+  "fit-file-forge": {
+    "title": "运动训练与腕表计划",
+    "description": "分析训练、体能与状态，预测比赛表现，并将自然语言训练计划制作到佳明腕表。",
+    "category": "other",
+    "fingerprint": "149c72a2-6e6f636c"
+  },
+  "fitness-ledger": {
+    "title": "营养与健身记录",
+    "description": "记录营养和健身信息，并保留资料来源。",
+    "category": "other",
+    "fingerprint": "32606391-fa180fed"
+  },
+  "flower": {
+    "title": "企业工作流开发",
+    "description": "构建、检查和验证 Java 的 Flower 工作流及受治理的业务操作。",
+    "category": "development",
+    "fingerprint": "500b1d8a-cceb68de"
+  },
+  "flowstack-ui": {
+    "title": "界面组件工作流",
+    "description": "按明确版本构建、组合、审查和维护 FLOWSTACK 界面组件。",
+    "category": "development",
+    "fingerprint": "efbd9632-bcbe49d0"
+  },
+  "football-charts": {
+    "title": "足球联赛数据",
+    "description": "查询多国足球联赛积分、赛果、赛程、进球时间、球队资料和赛季预测，包含低级别及女子联赛。",
+    "category": "data",
+    "fingerprint": "69eb0acb-9dab41a9"
+  },
+  "forgemind": {
+    "title": "产品发现与交付",
+    "description": "以证据为先验证最小可用产品，规划执行，并准备发布所需的验证资料。",
+    "category": "development",
+    "fingerprint": "11e12dea-da7fb242"
+  },
+  "founder-pulse": {
+    "title": "项目交付脉搏",
+    "description": "审查代码托管项目中的问题流转、积压时长、标签和交付链接。",
+    "category": "office",
+    "fingerprint": "56b142cd-41e880f7"
+  },
+  "freckle": {
+    "title": "客户线索名单构建",
+    "description": "通过 Freckle 构建名单、补充资料、评分客户线索并执行已保存的工作流。",
+    "category": "business",
+    "fingerprint": "fae2a403-badd07d1"
+  },
+  "freetts": {
+    "title": "多语言语音合成",
+    "description": "将文本转成多语言、多音色语音，支持多角色对话、精确停顿、定时音轨和语音转文字。",
+    "category": "media",
+    "fingerprint": "aa572a65-265e5eb"
+  },
+  "frontend-design-premium": {
+    "title": "专业前端体验设计",
+    "description": "为前端实现提供产品体验约定与可长期复用的设计上下文。",
+    "category": "design",
+    "fingerprint": "fe85de94-6ad93e34"
+  },
+  "frontier-infra": {
+    "title": "智能体系统基础设施",
+    "description": "根据 Frontier Infra 标准与开发组件，构建具备治理能力的独立智能体系统。",
+    "category": "development",
+    "fingerprint": "72824e9d-8f963ae1"
+  },
+  "fstack": {
+    "title": "创业者工作套件",
+    "description": "辅助回复潜在客户、闭环处理支持事项并交付产品。",
+    "category": "business",
+    "fingerprint": "8d528c7a-a8bb133c"
+  },
+  "fullstack-dev-kit": {
+    "title": "从需求到代码合并",
+    "description": "获取任务与设计，规划实现、执行质量和端到端测试，并创建与审查代码合并请求。",
+    "category": "development",
+    "fingerprint": "939295f4-4a064a38"
+  },
+  "fyxer": {
+    "title": "个人风格邮件起草",
+    "description": "从过往邮件学习写作风格，结合日历和会议笔记生成可供审阅发送的个性化邮件草稿。",
+    "category": "writing",
+    "fingerprint": "2d360cc1-7d4f3455"
+  },
+  "gabriel-operator": {
+    "title": "智能伙伴角色构建",
+    "description": "通过访谈帮助更快构建符合个人期待的智能伙伴角色。",
+    "category": "other",
+    "fingerprint": "a789ccca-9ddd12d4"
+  },
+  "game-development-studio": {
+    "title": "游戏素材与性能工作室",
+    "description": "提供本地优先的游戏素材制作、依赖引入、渲染诊断和限定范围性能工作流程。",
+    "category": "development",
+    "fingerprint": "3a7ed44b-526c2257"
+  },
+  "game-studio": {
+    "title": "浏览器游戏工作室",
+    "description": "通过二维和三维流程、素材流水线及试玩支持，设计、制作原型和发布浏览器游戏。",
+    "category": "development",
+    "fingerprint": "8e8a7742-a594105a"
+  },
+  "generate-runbook": {
+    "title": "运维手册生成",
+    "description": "创建和校验带有安全检查关卡的操作手册。",
+    "category": "office",
+    "fingerprint": "aca5dea4-2ea3323c"
+  },
+  "geoai-skills": {
+    "title": "地理空间分析",
+    "description": "提供可评估的地理空间分析、工程、建模和交付技能。",
+    "category": "data",
+    "fingerprint": "6dfd17ee-4b9cdf26"
+  },
+  "gh-review-loop": {
+    "title": "代码评审反馈闭环",
+    "description": "读取实际评审意见，检查相关遗漏，通过项目测试后提交修复并请求再次评审。",
+    "category": "development",
+    "fingerprint": "4b6ea6bd-941f17d9"
+  },
+  "github": {
+    "title": "代码仓库与协作管理",
+    "description": "查看仓库，处理合并请求与问题，排查持续集成故障并发布代码改动。",
+    "category": "development",
+    "fingerprint": "5d6aa925-1977f397"
+  },
+  "gmail": {
+    "title": "谷歌邮件管理",
+    "description": "通过已配置的 Gmail 连接管理邮件。",
+    "category": "office",
+    "fingerprint": "2420ff10-d2b45fee"
+  },
+  "distributed-systems-skills-for-go": {
+    "title": "分布式系统工程技能",
+    "description": "以不变量为基础，审查 Go 并发、一致性、消息传递、韧性、协调和分布式改动。",
+    "category": "development",
+    "fingerprint": "92e8318a-69dd6fb4"
+  },
+  "fintech-skills-for-go": {
+    "title": "金融系统工程技能",
+    "description": "提供金额、账本、支付生命周期、幂等、结算、对账、安全与合规的金融完整性技能。",
+    "category": "development",
+    "fingerprint": "37e34be7-2ad640f7"
+  },
+  "engineering-skills-for-go": {
+    "title": "高质量服务工程技能",
+    "description": "基于证据开展 Go 语言、接口、服务、测试、性能、安全、运维和工程审查。",
+    "category": "development",
+    "fingerprint": "e65da244-c471dcdc"
+  },
+  "god-prompt": {
+    "title": "生产工程实现流程",
+    "description": "在明确范围与验证证据的约束下，实现、调试、审查、重构软件并准备发布。",
+    "category": "development",
+    "fingerprint": "f051f4cc-86035f4a"
+  },
+  "google-calendar": {
+    "title": "谷歌日历与日程",
+    "description": "连接 Google 日历，安排日程、查询空闲时间、生成每日摘要并管理活动。",
+    "category": "office",
+    "fingerprint": "19107da0-e325ae3e"
+  },
+  "google-drive": {
+    "title": "谷歌云端办公",
+    "description": "统一处理 Google 云端硬盘、文档、表格和演示文稿。",
+    "category": "office",
+    "fingerprint": "17fe05e9-ebf6eb5b"
+  },
+  "gophers": {
+    "title": "专业 Go 编程技能",
+    "description": "为编程智能体提供面向生产环境的 Go 语言开发技能。",
+    "category": "development",
+    "fingerprint": "9cb5c2ee-78cfd4c"
+  },
+  "gpt-workflows": {
+    "title": "商务拜访记录",
+    "description": "记录会议和商务拜访，补齐必填信息并生成结构化报告。",
+    "category": "office",
+    "fingerprint": "7d3ef10d-12aae5c5"
+  },
+  "granola": {
+    "title": "历史会议上下文",
+    "description": "搜索历史会议中的客户反馈、参与者意见和决策，为需求、方案、报告与开发提供背景资料。",
+    "category": "office",
+    "fingerprint": "ba7166a-220ad4dc"
+  },
+  "engineering-suite-grill-me": {
+    "title": "方案深度问答",
+    "description": "通过深入访谈质询想法、计划和设计，明确意图并完善方案。",
+    "category": "research",
+    "fingerprint": "d74c4159-d397942d"
+  },
+  "groundwork": {
+    "title": "需求澄清到实现",
+    "description": "先阅读代码，再逐轮澄清决策，将初步想法转成可实施、可验证的完整方案。",
+    "category": "development",
+    "fingerprint": "ec787d2c-228e2580"
+  },
+  "gstack-workflows": {
+    "title": "软件研发综合流程",
+    "description": "提供规划、审查、测试、调试、设计、安全、文档和发布工作流程。",
+    "category": "development",
+    "fingerprint": "669ff24f-525c7357"
+  },
+  "engineering-suite-handoff": {
+    "title": "工程工作交接",
+    "description": "保留继续工作所需的上下文，将任务交接到其他会话、智能体、运行环境、目录或协作者。",
+    "category": "automation",
+    "fingerprint": "4ff6e448-a7c832da"
+  },
+  "happenstance": {
+    "title": "职业人脉搜索",
+    "description": "用自然语言搜索职业网络，查看共同联系人、关系强度、引荐路径及个人经历与专长。",
+    "category": "business",
+    "fingerprint": "de7f4152-3d82ab56"
+  },
+  "engineering-suite-harden-ui": {
+    "title": "界面健壮性优化",
+    "description": "完善错误状态、内容溢出、国际化、特殊内容及界面边界情况。",
+    "category": "design",
+    "fingerprint": "8e507df0-4ebfb9b4"
+  },
+  "hebbia": {
+    "title": "机构知识与投资研究",
+    "description": "结合机构内部知识与高质量公开资料，支持交易和投资研究、报告、演示及财务建模。",
+    "category": "research",
+    "fingerprint": "9cdc32d-1f59a0ab"
+  },
+  "hen-screenshots": {
+    "title": "应用商店展示图",
+    "description": "从本地图片制作应用商店截图、作品集效果图和宣传横幅，导出图片与可编辑项目。",
+    "category": "design",
+    "fingerprint": "76d3bf4c-93bcb82a"
+  },
+  "heytraders-codex": {
+    "title": "量化研究与模拟交易",
+    "description": "通过浏览器访问 HeyTraders 量化研究、回测和模拟交易功能。",
+    "category": "data",
+    "fingerprint": "ade4fce7-fee95c0f"
+  },
+  "heygrc": {
+    "title": "代码合规审查",
+    "description": "按信息安全、隐私、人工智能法规和企业资料检查合并请求，生成行内发现与审查摘要。",
+    "category": "security",
+    "fingerprint": "1b1680ec-bb9f4484"
+  },
+  "hg-insights": {
+    "title": "企业销售情报",
+    "description": "查询企业技术栈、公司资料、决策者联系方式、技术支出和合同情报。",
+    "category": "business",
+    "fingerprint": "869a82d6-1e95f900"
+  },
+  "hgraph-development": {
+    "title": "高性能计算图开发",
+    "description": "实现与审查 hgraph 运算符、计算图和高性能 C++ 计算及输出节点。",
+    "category": "development",
+    "fingerprint": "13e523ad-fccb9acd"
+  },
+  "highlevel": {
+    "title": "客户业务数据管理",
+    "description": "连接客户关系管理系统，处理业务数据。",
+    "category": "business",
+    "fingerprint": "4ec94c8c-62c70222"
+  },
+  "hinge-profile-optimizer": {
+    "title": "交友资料优化",
+    "description": "基于研究审查 Hinge 资料，提供照片策略、介绍文案、设置检查和实施支持。",
+    "category": "other",
+    "fingerprint": "2ef8923c-295cebaa"
+  },
+  "hold-your-voice": {
+    "title": "保留个人文风",
+    "description": "审查写作，保护作者语气并去除泛化的机器写作模式。",
+    "category": "writing",
+    "fingerprint": "4e4c83d6-b7dc82c4"
+  },
+  "hostinger-connector": {
+    "title": "网站主机与域名管理",
+    "description": "管理 Hostinger 网站部署、内容系统、域名解析、虚拟服务器和商店设置。",
+    "category": "development",
+    "fingerprint": "e9c27526-539efbfe"
+  },
+  "app-design-research": {
+    "title": "原生手机应用研发",
+    "description": "依据证据指导原生 iPhone 应用设计、开发、测试与发布准备。",
+    "category": "development",
+    "fingerprint": "6f1c0410-653b268a"
+  },
+  "hugging-face": {
+    "title": "开放模型与数据集",
+    "description": "查看模型、数据集、在线演示空间和研究资料。",
+    "category": "research",
+    "fingerprint": "a070f0f7-e68ad281"
+  },
+  "humanizer": {
+    "title": "自然表达改写",
+    "description": "在保留含义和有依据事实的前提下，将机器化文字改写得更加自然。",
+    "category": "writing",
+    "fingerprint": "190ab2f4-3f44eade"
+  },
+  "hyperframes": {
+    "title": "网页动画转视频",
+    "description": "用网页代码制作视频，支持动画、字幕、配音、音频响应视觉和网页录制。",
+    "category": "media",
+    "fingerprint": "d8f26a01-a8ac2bc1"
+  },
+  "i-have-headache": {
+    "title": "始终简洁回答",
+    "description": "启用持续简洁模式，减少冗长回答。",
+    "category": "writing",
+    "fingerprint": "e1d75d70-2caa3b66"
+  },
+  "idea-generator": {
+    "title": "创意生成器",
+    "description": "在保留限制条件和已确定内容的前提下，通过拆解、组合与变化生成创意。",
+    "category": "design",
+    "fingerprint": "8c1cd6b8-3251d7e6"
+  },
+  "image-generator": {
+    "title": "网站成套图片生成",
+    "description": "按版位尺寸生成风格一致的网站首图、产品图和缩略图，并提供文件命名与替代文本。",
+    "category": "media",
+    "fingerprint": "1b7cb7af-467def97"
+  },
+  "engineering-suite-image-to-code": {
+    "title": "参考图转前端代码",
+    "description": "分析提供或生成的视觉参考，并尽可能准确地还原为前端代码。",
+    "category": "development",
+    "fingerprint": "fbdd9aa5-fc056241"
+  },
+  "impeccable": {
+    "title": "精致前端设计",
+    "description": "与编程智能体一起设计和打磨前端界面。",
+    "category": "design",
+    "fingerprint": "dbb92694-c6fcabe"
+  },
+  "incident-io": {
+    "title": "故障响应与值班管理",
+    "description": "调查和响应故障，处理值班与升级安排，并编写运维手册、技能和调查所需内容。",
+    "category": "development",
+    "fingerprint": "98f57396-9ae56676"
+  },
+  "insforge": {
+    "title": "智能应用后端平台",
+    "description": "构建含数据库、认证、存储、计算、托管、模型网关、实时功能和支付的应用。",
+    "category": "development",
+    "fingerprint": "2f16273d-d1597433"
+  },
+  "intuitive-software-design": {
+    "title": "直觉式软件设计",
+    "description": "围绕用户真实任务、清晰决策和可靠连贯的体验，设计与评估软件。",
+    "category": "design",
+    "fingerprint": "db6446e1-ed5640d3"
+  },
+  "italian-investor": {
+    "title": "意大利投资税务分析",
+    "description": "结合原始资料分析意大利投资者的税务事件、证券持仓、成本批次、再平衡与继承问题。",
+    "category": "business",
+    "fingerprint": "6ddd93e8-4689f8c6"
+  },
+  "japanese-speaking-coach": {
+    "title": "日语口语教练",
+    "description": "以语音练习为主，并使用学习者选择的母语提供日语口语指导。",
+    "category": "writing",
+    "fingerprint": "1837b7b1-3ffcf03"
+  },
+  "jinko": {
+    "title": "定量系统药理建模",
+    "description": "收集证据与数据，建立和校准模型，分析不确定性与敏感度，并模拟虚拟人群和临床试验。",
+    "category": "research",
+    "fingerprint": "bdac6acd-d1add463"
+  },
+  "json-change-lens": {
+    "title": "结构化数据差异比较",
+    "description": "精确比较 JSON 快照，按标识匹配数组元素并生成易读的变更报告。",
+    "category": "data",
+    "fingerprint": "588d2d53-f220ea69"
+  },
+  "kaeban": {
+    "title": "协作故事游戏",
+    "description": "通过可替换的场景板参与 Kaeban 协作叙事游戏。",
+    "category": "other",
+    "fingerprint": "dfa11cd3-35c8d28b"
+  },
+  "kapa": {
+    "title": "知识库搜索与来源管理",
+    "description": "搜索 Kapa 知识库并管理项目资料来源。",
+    "category": "research",
+    "fingerprint": "fbb638e4-710658b8"
+  },
+  "kata": {
+    "title": "编程思维训练",
+    "description": "先鼓励独立尝试，再逐步提示，并通过无辅助迁移练习训练编程推理。",
+    "category": "development",
+    "fingerprint": "a74c4449-14f61bfd"
+  },
+  "keelson": {
+    "title": "网页应用部署运维",
+    "description": "使用 Keelson 命令行部署和运行网页应用。",
+    "category": "development",
+    "fingerprint": "910a50b-57594e41"
+  },
+  "keystone": {
+    "title": "主动工程工作流",
+    "description": "通过多技能协作完成规划、实现、审查、交付和维护。",
+    "category": "development",
+    "fingerprint": "18f17aeb-ade70807"
+  },
+  "kling-ai-cli": {
+    "title": "可灵图像视频生成",
+    "description": "通过官方命令行生成可灵图像与视频，管理可复用元素并控制动作。",
+    "category": "media",
+    "fingerprint": "8c5e0c27-25f88fa9"
+  },
+  "legacy-jrxml-toolkit": {
+    "title": "传统报表开发工具",
+    "description": "构建、编译和验证复杂的旧版 iReport 与 JasperReports 报表。",
+    "category": "office",
+    "fingerprint": "fc0e8a26-23ecb4f6"
+  },
+  "legalquants-transactional": {
+    "title": "交易法律工作流",
+    "description": "为交易律师提供合同、交易与日常执业工具。",
+    "category": "business",
+    "fingerprint": "9dfe7752-796d43d8"
+  },
+  "ngs-analysis": {
+    "title": "高通量测序分析",
+    "description": "指导测序资料接收、本地执行与公共流程选择，支持变异、转录组、单细胞、表观及宏基因组分析。",
+    "category": "research",
+    "fingerprint": "23c32f66-9229a618"
+  },
+  "linchpin": {
+    "title": "产品需求协作编排",
+    "description": "在保持输入约定的前提下，编排 Codex 的产品需求文档协作任务。",
+    "category": "development",
+    "fingerprint": "a6d228ec-e7e477c6"
+  },
+  "linear": {
+    "title": "产品任务与计划管理",
+    "description": "搜索、创建和更新 Linear 问题、项目与计划，起草需求文档、进度更新并分析客户请求。",
+    "category": "office",
+    "fingerprint": "84c135d8-d77ed88e"
+  },
+  "linkedin-animated-infographics": {
+    "title": "职业社交动画信息图",
+    "description": "为 LinkedIn 制作视觉故事与动画信息图，结合叙事、素材核验、动效和质量检查。",
+    "category": "design",
+    "fingerprint": "32e9b587-81891aa7"
+  },
+  "linkedin-text-styler": {
+    "title": "职业社交文章排版",
+    "description": "为已经写好的 LinkedIn 帖子调整格式，不改写内容。",
+    "category": "writing",
+    "fingerprint": "d53919cf-ba6bfaeb"
+  },
+  "local-model-route-planner": {
+    "title": "本地模型选择规划",
+    "description": "根据本地路由登记表选择成本最低的合适模型或智能体方案，并说明未采用选项的原因。",
+    "category": "automation",
+    "fingerprint": "ecaba124-655a20b8"
+  },
+  "logo-generator": {
+    "title": "品牌标志生成",
+    "description": "根据业务描述设计标志，提供可下载的矢量与位图文件，并可扩展为同配色网站。",
+    "category": "design",
+    "fingerprint": "d6a18aeb-bf412829"
+  },
+  "louisschprs": {
+    "title": "个人可复用技能集",
+    "description": "提供适用于 ChatGPT 和兼容智能体的个人可复用技能。",
+    "category": "other",
+    "fingerprint": "80d81ae5-42b9368f"
+  },
+  "la-review": {
+    "title": "多评审者代码审查",
+    "description": "组织独立的多评审者代码检查，核验并汇总发现。",
+    "category": "development",
+    "fingerprint": "36d045a0-345dd5cc"
+  },
+  "ls-doctor": {
+    "title": "直播软件故障诊断",
+    "description": "诊断 TikTok 直播工作室问题，并可结合桌面检查。",
+    "category": "media",
+    "fingerprint": "ce102753-42b77b2d"
+  },
+  "luvus": {
+    "title": "智能体与自动化控制",
+    "description": "在 Codex 中管理 Luvus 智能体、工作空间及自动化流程。",
+    "category": "automation",
+    "fingerprint": "51a5b116-b85ee946"
+  },
+  "maeve-lite": {
+    "title": "律所业务跟进",
+    "description": "结合现有收件箱和公开网页，为律所合伙人整理跟进事项、案件更新、会议摘要与潜客信号。",
+    "category": "business",
+    "fingerprint": "5db9792b-3d1b8127"
+  },
+  "management-consulting": {
+    "title": "管理咨询工具",
+    "description": "分析招标需求、制定建议书、应用战略框架，并编写战略、运营与转型实施计划。",
+    "category": "business",
+    "fingerprint": "f4062440-d40bc1b2"
+  },
+  "marketing-swarm": {
+    "title": "营销分析协作",
+    "description": "协调广告诊断、预算情景、创意分析、素材疲劳规划、因果归因和营销决策。",
+    "category": "business",
+    "fingerprint": "ccaeb0d5-e5ff5513"
+  },
+  "mathbox": {
+    "title": "可审计数学研究",
+    "description": "开展持续数学研究，保留可审计论断、依赖关系与可复现实验。",
+    "category": "research",
+    "fingerprint": "f0eb9246-f1f7bb4a"
+  },
+  "mattpocock-skills": {
+    "title": "工程与效率技能库",
+    "description": "提供可组合的规划、实现、测试驱动开发、审查、研究、架构、交接和教学技能。",
+    "category": "development",
+    "fingerprint": "b8d4c766-6c8298fc"
+  },
+  "matt-skills-curated": {
+    "title": "精选工程与模型技能",
+    "description": "汇集适用于 ChatGPT 和 Codex 的工程、机器学习与智能体效率技能。",
+    "category": "development",
+    "fingerprint": "d6ea01f-7cf180bb"
+  },
+  "maxaeo-geo-toolkit": {
+    "title": "智能搜索可见性审查",
+    "description": "检查网站能否被智能问答引擎发现和引用，并按优先级列出修复建议。",
+    "category": "business",
+    "fingerprint": "489f205b-e96d98b9"
+  },
+  "meme-marketing": {
+    "title": "表情梗图营销",
+    "description": "结合涂鸦线稿、文化语境和质量检查，生成贴近日常表达的营销梗图。",
+    "category": "design",
+    "fingerprint": "1be46867-f96c516b"
+  },
+  "memory-keeper": {
+    "title": "项目持久记忆管理",
+    "description": "维护权威项目记忆与文件，通过指纹核验、有限恢复和完成检查保持一致性。",
+    "category": "automation",
+    "fingerprint": "8fcbb392-182f0a54"
+  },
+  "mergify": {
+    "title": "合并队列与持续集成",
+    "description": "管理合并队列、堆叠式合并请求、持续集成洞察、合并保护和配置。",
+    "category": "development",
+    "fingerprint": "2543d9e-6ff26e26"
+  },
+  "mermaid-diagrams": {
+    "title": "文本图表编辑",
+    "description": "编写、编辑、预览、修复和校验 Mermaid 图表，并按需渲染输出。",
+    "category": "design",
+    "fingerprint": "e692b2b4-c455110a"
+  },
+  "meshy-openai-plugin": {
+    "title": "三维模型与纹理生成",
+    "description": "将文本和图片转成三维素材，生成物理纹理、调整几何结构、制作人物动画并准备打印文件。",
+    "category": "design",
+    "fingerprint": "6c29f04f-f4365ad3"
+  },
+  "metabase": {
+    "title": "商业数据探索",
+    "description": "查询和探索 Metabase 数据。",
+    "category": "data",
+    "fingerprint": "3a4ef989-5bab613d"
+  },
+  "microcms": {
+    "title": "内容接口系统开发",
+    "description": "辅助设计与实现 microCMS，查阅官方文档，并指导前端集成、接口规范和运营流程。",
+    "category": "development",
+    "fingerprint": "965f1874-e06fa256"
+  },
+  "mightshape": {
+    "title": "以人为本的设计思维",
+    "description": "通过多角色讨论、基于证据的调研、可见工作坊步骤和视觉成果开展设计思维实践。",
+    "category": "design",
+    "fingerprint": "54b59037-e6dafac1"
+  },
+  "migrating-to-react-native": {
+    "title": "原生应用渐进迁移",
+    "description": "评估原生产品，并通过渐进方式引入 React Native。",
+    "category": "development",
+    "fingerprint": "9672d80b-70e7fbc3"
+  },
+  "minimus": {
+    "title": "容器镜像安全加固",
+    "description": "提供容器构建和集群部署中的 Minimus 加固镜像技能。",
+    "category": "security",
+    "fingerprint": "92f5dbaf-f97170cb"
+  },
+  "mixmatter": {
+    "title": "创意图像与短动画",
+    "description": "结合素材来源进行图像重建、贴纸、梗图和短动画创作。",
+    "category": "design",
+    "fingerprint": "166c0677-f5602e51"
+  },
+  "mixpanel": {
+    "title": "产品行为数据分析",
+    "description": "查询用户分群、漏斗与留存，探索事件体系、管理元数据并排查数据质量问题。",
+    "category": "data",
+    "fingerprint": "ed17723e-4fa308b8"
+  },
+  "mixpanel-headless": {
+    "title": "产品分析脚本工具",
+    "description": "通过 Python 工具和 Codex 技能分析 Mixpanel 数据。",
+    "category": "data",
+    "fingerprint": "de7e9821-fe59e835"
+  },
+  "engineering-suite-mobile-mockup": {
+    "title": "手机界面概念稿",
+    "description": "生成具有原生应用风格的手机界面与流程概念图。",
+    "category": "design",
+    "fingerprint": "de4ed197-c2859d85"
+  },
+  "mockflow": {
+    "title": "本地视觉协作白板",
+    "description": "在本机 MockFlow 白板上进行视觉构思，结合本地文件与代码，需要配套连接助手。",
+    "category": "design",
+    "fingerprint": "dbe95995-28e91bff"
+  },
+  "modal": {
+    "title": "云端模型与批处理计算",
+    "description": "通过 Modal 运行模型训练、推理、高性能批量任务和沙箱代码，并提供官方命令行与技能。",
+    "category": "development",
+    "fingerprint": "78ccdeb3-9eb236e1"
+  },
+  "modelica-projects": {
+    "title": "物理系统建模项目",
+    "description": "创建、编辑、预览、导入、修复并静态校验可移植的 Modelica 项目。",
+    "category": "research",
+    "fingerprint": "eb5a84ee-3b01c548"
+  },
+  "modern-web-guidance": {
+    "title": "现代网页开发指南",
+    "description": "帮助编程智能体跟进最新的网页开发最佳实践。",
+    "category": "development",
+    "fingerprint": "a88b8a22-36f20a38"
+  },
+  "structure-viewer": {
+    "title": "分子结构分析与渲染",
+    "description": "查询、分析、比较和渲染分子结构，支持样式、动画及场景版本记录。",
+    "category": "research",
+    "fingerprint": "6013e6bc-428d194e"
+  },
+  "molviewer": {
+    "title": "交互式分子三维查看",
+    "description": "交互查看蛋白质、核酸、结构预测和小分子，并查询公共结构数据库事实。",
+    "category": "research",
+    "fingerprint": "e90df664-278b09a2"
+  },
+  "moody-s": {
+    "title": "信用评级与风险情报",
+    "description": "查询穆迪实体资料、股权结构、财务、评级和研究，支持信用评估、合规、销售与风险监测。",
+    "category": "business",
+    "fingerprint": "d60b514a-e553f6f6"
+  },
+  "moos-ivp-skills": {
+    "title": "自主系统任务开发",
+    "description": "提供 MOOS-IvP 应用、行为、任务、测试工具、文档和运行日志分析技能。",
+    "category": "development",
+    "fingerprint": "df1f573d-dbfda46d"
+  },
+  "engineering-suite-motion-design": {
+    "title": "网页高级动效设计",
+    "description": "结合动画工作流与前端质量检查，制作具有丰富动态效果的网页体验。",
+    "category": "design",
+    "fingerprint": "a5ad8b71-9eac8ebb"
+  },
+  "mt-newswires": {
+    "title": "实时全球财经新闻",
+    "description": "获取跨资产类别的实时金融新闻，跟踪公司、能源、宏观经济、央行、财报和并购事件。",
+    "category": "research",
+    "fingerprint": "3c66016d-3fac24b5"
+  },
+  "muchita-shopping": {
+    "title": "同款商品价格比较",
+    "description": "在自己的 Chrome 浏览器中比较经过核验的同款商品价格。",
+    "category": "other",
+    "fingerprint": "30cac381-da7ee503"
+  },
+  "musical": {
+    "title": "互动乐理教练",
+    "description": "学习和练习和弦、音程、音阶、调式、调号、节奏与记谱。",
+    "category": "media",
+    "fingerprint": "cbd7ac99-a09dcd75"
+  },
+  "nacl": {
+    "title": "图谱化软件研发框架",
+    "description": "以图结构维护项目知识，支持完整软件开发生命周期中的智能体协作。",
+    "category": "development",
+    "fingerprint": "d98885c5-bdfe9f35"
+  },
+  "neon-postgres": {
+    "title": "云数据库与后端管理",
+    "description": "管理 Neon 数据库、分支、对象存储、函数和模型网关。",
+    "category": "data",
+    "fingerprint": "251a9568-441664be"
+  },
+  "netlify": {
+    "title": "网站云部署平台",
+    "description": "处理网站函数、边缘计算、存储、数据库、身份、图片分发、表单、缓存和部署。",
+    "category": "development",
+    "fingerprint": "d9b30def-ad8739cd"
+  },
+  "ngs-analysis-workbench": {
+    "title": "测序数据研究工作台",
+    "description": "围绕研究过程理解测序数据、设计科学分析、执行已批准流程并解读文件化结果。",
+    "category": "research",
+    "fingerprint": "6ab0e271-bbd8a3ef"
+  },
+  "nightshift": {
+    "title": "长任务持续推进",
+    "description": "维护任务清单、暂存问题、保存进度、恢复崩溃并持续执行产品或质量工作。",
+    "category": "automation",
+    "fingerprint": "58ab2b05-95840e93"
+  },
+  "nightvision": {
+    "title": "应用安全开发流程",
+    "description": "将 NightVision 应用安全检查用于本地开发和持续集成部署。",
+    "category": "security",
+    "fingerprint": "64f13ef1-8a9db96b"
+  },
+  "no-ai-slop": {
+    "title": "去除机械写作痕迹",
+    "description": "识别并去除文章中二十多类常见的机器化写作模式。",
+    "category": "writing",
+    "fingerprint": "1c2fecd6-e0f9afc"
+  },
+  "noodle-seed": {
+    "title": "工具服务开发与托管",
+    "description": "使用 TypeScript 编写工具服务，在本地验证测试后部署到受治理的托管端点。",
+    "category": "development",
+    "fingerprint": "6a1cd1af-a43a5521"
+  },
+  "rognalia-note-workspace": {
+    "title": "个人创作笔记空间",
+    "description": "从日常笔记延伸到选题、文章、图片与复盘，建立专属写作环境。",
+    "category": "writing",
+    "fingerprint": "b1d08e47-fc4bfff3"
+  },
+  "notion": {
+    "title": "知识文档与计划协作",
+    "description": "在 Notion 中开展实施规划、研究汇总、会议准备与知识记录。",
+    "category": "office",
+    "fingerprint": "6e381b06-7412a02"
+  },
+  "nvidia": {
+    "title": "英伟达计算生态技能",
+    "description": "指导图形加速、模型推理、机器人、物理智能和仿真，帮助选择方案、验证环境并构建工作流。",
+    "category": "development",
+    "fingerprint": "856bfd61-dd2fcf93"
+  },
+  "bionemo-agent-toolkit": {
+    "title": "生命科学模型工具",
+    "description": "提供蛋白质折叠、分子对接、生成化学、基因组学、蛋白质设计和生物标志物发现工具。",
+    "category": "research",
+    "fingerprint": "d0358511-3767cc1d"
+  },
+  "ogenic-god-toolkit": {
+    "title": "综合工程运维工具箱",
+    "description": "自动选择软件、系统、交付、网站和网络运维流程。",
+    "category": "development",
+    "fingerprint": "d7d853a6-2ce0f770"
+  },
+  "okrdev": {
+    "title": "目标与关键结果管理",
+    "description": "在仓库文档中维护目标与关键结果，检查新任务是否相关，准备每周回顾并暂存干扰事项。",
+    "category": "office",
+    "fingerprint": "81d9927d-309f1455"
+  },
+  "onegate": {
+    "title": "去中心化应用调试",
+    "description": "控制 OneGate 调试会话、使用浏览器模拟功能，并准备公共目录请求。",
+    "category": "development",
+    "fingerprint": "d2027d0b-8d0d3fdb"
+  },
+  "onenote": {
+    "title": "微软笔记管理",
+    "description": "通过已配置的 OneNote 连接处理笔记。",
+    "category": "office",
+    "fingerprint": "4b9450f8-3880e716"
+  },
+  "open-design": {
+    "title": "开放式设计创作",
+    "description": "在 Codex 中使用 Open Design 创建与优化网站、幻灯片、原型和设计体系。",
+    "category": "design",
+    "fingerprint": "6ccc7fa5-43fe00dd"
+  },
+  "orbit-secretary": {
+    "title": "任务秘书",
+    "description": "提供简洁的任务进度简报，讨论方向与投入回报，并进行限定范围的任务分派。",
+    "category": "automation",
+    "fingerprint": "cc022006-400d601c"
+  },
+  "orchestrator-lite-cloud": {
+    "title": "多来源研究编排",
+    "description": "在云端工作环境中，以证据为基础开展范围明确的多来源研究。",
+    "category": "research",
+    "fingerprint": "cc5abf68-dca9c22a"
+  },
+  "outlook-calendar": {
+    "title": "微软日历与会议",
+    "description": "连接 Outlook 日历，安排日程、生成每日摘要、准备活动并处理会议变更。",
+    "category": "office",
+    "fingerprint": "357ce970-7e6beacc"
+  },
+  "outlook-email": {
+    "title": "微软邮件管理",
+    "description": "通过已配置的 Outlook 连接处理邮件。",
+    "category": "office",
+    "fingerprint": "3d25023b-fb20044d"
+  },
+  "outreach": {
+    "title": "销售收入工作平台",
+    "description": "连接 Outreach 知识和业务操作，汇总跨系统洞察并完成销售流程任务。",
+    "category": "business",
+    "fingerprint": "482db1f2-7c65b2f6"
+  },
+  "oximy-reality-checks": {
+    "title": "智能体工作事实检查",
+    "description": "通过十项基于证据的检查，核实工作触及、修改、记忆和实际完成的内容。",
+    "category": "automation",
+    "fingerprint": "646a23c3-8138ed9"
+  },
+  "paper-close-reading": {
+    "title": "学术论文精读",
+    "description": "基于原文深入阅读论文，提供可追溯的页码、章节、图和表引用。",
+    "category": "research",
+    "fingerprint": "ea0d0f11-f8aabbb"
+  },
+  "particl-market-research": {
+    "title": "电商市场研究",
+    "description": "分析企业、商品目录、规格变体、市场领先者、趋势、营销素材、零售事件与销售时间序列。",
+    "category": "business",
+    "fingerprint": "bac9fbf4-68a12e06"
+  },
+  "paytech": {
+    "title": "商户支付系统集成",
+    "description": "集成入金、出金、退款、扣款与撤销、订阅和移动钱包，处理回调与订单状态映射，并在沙箱验证流程。",
+    "category": "development",
+    "fingerprint": "d417004f-a0202c1f"
+  },
+  "pdf-parser": {
+    "title": "文档结构化解析",
+    "description": "使用自有 LlamaCloud 密钥，将文字型、扫描型以及包含大量表格或图片的 PDF 文档解析为结构化文本与数据。",
+    "category": "office",
+    "fingerprint": "9b5a4ba4-88b1ede"
+  },
+  "pdf-make": {
+    "title": "文档制作与阅读",
+    "description": "制作 PDF 格式的提案、发票、报告和白皮书，并按页回答文档问题、提取表格、总结和比较版本。",
+    "category": "office",
+    "fingerprint": "7a362ae6-48d7a05c"
+  },
+  "pethost": {
+    "title": "自有主机项目部署",
+    "description": "将项目部署到自己的 Pethost 主机并运行，提供操作指导与服务连接。",
+    "category": "development",
+    "fingerprint": "eeff73f9-bffc3287"
+  },
+  "pitchbook": {
+    "title": "私募资本市场数据",
+    "description": "查询企业、交易、基金和关键参与者资料，支持交易发现、企业对标和投资研究。",
+    "category": "business",
+    "fingerprint": "80876ccd-476759cb"
+  },
+  "pixeltable": {
+    "title": "多模态应用开发",
+    "description": "使用 Pixeltable 构建多模态智能应用。",
+    "category": "development",
+    "fingerprint": "c55ec8d7-400ce185"
+  },
+  "pixverse": {
+    "title": "图像视频音频创作",
+    "description": "使用 PixVerse 从脚本和参考资料制作与编辑视频、图像、声音、字幕和画布项目。",
+    "category": "media",
+    "fingerprint": "350c856e-4c01a862"
+  },
+  "plain-english": {
+    "title": "清晰英文写作",
+    "description": "精简英文行文，或编写表达明确、无歧义的技术文档。",
+    "category": "writing",
+    "fingerprint": "1c799a07-584f5333"
+  },
+  "engineering-suite-plan": {
+    "title": "技术方案与实施规划",
+    "description": "将已充分理解的需求整理成技术计划、规格、架构决策和实现步骤。",
+    "category": "development",
+    "fingerprint": "8cc5b2d7-9fb65fa9"
+  },
+  "playdrop": {
+    "title": "网页游戏发布分享",
+    "description": "托管和分享网页游戏，生成可在手机及电脑游玩的公开链接，并支持原链接更新。",
+    "category": "development",
+    "fingerprint": "99132b4f-db525c07"
+  },
+  "chatgpt-codex-plugin-autopilot": {
+    "title": "智能体插件打包",
+    "description": "将智能体仓库转换为聚焦用途的插件，添加工作空间操作、验证和打包，并准备提交。",
+    "category": "development",
+    "fingerprint": "e21b0045-be2f4c43"
+  },
+  "plugin-eval": {
+    "title": "插件技能评测",
+    "description": "以易上手的命令评测技能和插件，生成本地优先报告并提供用量说明与基准测试指导。",
+    "category": "development",
+    "fingerprint": "160f9e35-1e38bfc7"
+  },
+  "project-memory-core": {
+    "title": "持久项目知识库",
+    "description": "在自行控制的 Obsidian 知识库中保存持久的项目上下文。",
+    "category": "automation",
+    "fingerprint": "4fceff4d-d4d0c743"
+  },
+  "podpitch": {
+    "title": "播客合作推广",
+    "description": "查找相关播客，并连接 PodPitch 管理推广活动、草稿、收件回复和合作联络。",
+    "category": "business",
+    "fingerprint": "1e3e56b6-896cab6c"
+  },
+  "poka-yoke": {
+    "title": "工程防错设计",
+    "description": "审查潜在错误，设计不易误用的接口和检查机制，并将事故经验转成预防措施。",
+    "category": "development",
+    "fingerprint": "3a1dad97-93f80e9f"
+  },
+  "policynote": {
+    "title": "全球政策法规情报",
+    "description": "搜索各司法辖区的立法、监管行动、政策更新和政府活动，获取结构化研究资料。",
+    "category": "research",
+    "fingerprint": "ed879b74-fdc44e82"
+  },
+  "engineering-suite-polish": {
+    "title": "发布前界面打磨",
+    "description": "在发布前集中修正视觉、响应式布局、交互和无障碍体验中的细节问题。",
+    "category": "design",
+    "fingerprint": "b4c89f36-b811baa4"
+  },
+  "engineering-suite-ponytail": {
+    "title": "代码与架构精简",
+    "description": "在保留必要行为的前提下，减少过度工程、不必要依赖、抽象和复杂度。",
+    "category": "development",
+    "fingerprint": "49b224f4-fe4927c2"
+  },
+  "portable-mindmaps": {
+    "title": "思维导图编辑转换",
+    "description": "创建、转换、合并、预览、修复和验证可移植的思维导图。",
+    "category": "office",
+    "fingerprint": "ad2d9b08-730afa00"
+  },
+  "portable-resume": {
+    "title": "离线上下文迁移",
+    "description": "在支持的编程智能体之间离线迁移静态上下文资料。",
+    "category": "automation",
+    "fingerprint": "518d0ff9-a18787cf"
+  },
+  "posthog": {
+    "title": "产品分析与实验平台",
+    "description": "查询产品数据、功能开关、实验、错误、问卷、日志与模型用量，并创建分析结果。",
+    "category": "data",
+    "fingerprint": "ba8b30d8-82c6d496"
+  },
+  "powerbi-desktop": {
+    "title": "商业智能报表工作流",
+    "description": "从数据来源到可信分析，指导 Power BI 项目修改、报表发布和 Fabric 操作。",
+    "category": "data",
+    "fingerprint": "9f85c63f-d43fa6b1"
+  },
+  "pr-completion": {
+    "title": "代码合并请求交付",
+    "description": "验证并提交本地改动，创建和跟踪合并请求，并为指定待合并版本请求明确批准。",
+    "category": "development",
+    "fingerprint": "71bac3d8-8b20dc6c"
+  },
+  "premiss": {
+    "title": "交易策略回测",
+    "description": "将交易想法转成自定义策略，对数字资产、股票和基金进行回测并比较优化结果。",
+    "category": "data",
+    "fingerprint": "bc17d108-a4f6220e"
+  },
+  "prepilot-for-marketing": {
+    "title": "全流程营销技能",
+    "description": "覆盖营销研究、战略、投放、内容、搜索优化、转化、增长、衡量、发布和本地化。",
+    "category": "business",
+    "fingerprint": "957ec8a8-d7f4d812"
+  },
+  "presentation-generator": {
+    "title": "演示文稿生成",
+    "description": "制作路演、销售、季度回顾、培训和会议演示，包含演讲备注并标记缺失数据。",
+    "category": "office",
+    "fingerprint": "f4ed469f-77d8ffd3"
+  },
+  "presenton": {
+    "title": "专业可编辑演示",
+    "description": "使用 Presenton 创建专业、可继续编辑的智能演示文稿。",
+    "category": "office",
+    "fingerprint": "eb3cefa8-4a5fdd66"
+  },
+  "product-idea-pack": {
+    "title": "产品创意原型包",
+    "description": "将早期数字产品想法转成价值主张草图、机制图、产品故事板和交互原型。",
+    "category": "design",
+    "fingerprint": "82b076d4-af49c290"
+  },
+  "product-support-investigator": {
+    "title": "产品支持问题调查",
+    "description": "以证据为基础调查客户技术问题与产品故障。",
+    "category": "development",
+    "fingerprint": "405cf209-d866a957"
+  },
+  "progress-percent-plans": {
+    "title": "任务进度百分比",
+    "description": "为多步骤计划持续更新各步骤的真实完成比例。",
+    "category": "automation",
+    "fingerprint": "87a6f166-d25fe7aa"
+  },
+  "prompt-optimizer": {
+    "title": "提示词需求优化",
+    "description": "将复杂请求整理成清晰任务简报，保留原有要求与批准边界。",
+    "category": "writing",
+    "fingerprint": "14c06605-afafbcc3"
+  },
+  "promptfoo": {
+    "title": "模型评测与红队测试",
+    "description": "指导连接模型和测试目标、编写评测套件，并配置或运行红队扫描。",
+    "category": "security",
+    "fingerprint": "e7fffb26-ca9005c2"
+  },
+  "proofline": {
+    "title": "可核验决策记忆",
+    "description": "以证据为基础保存决策记忆，提供确定性影响记录与签名证明。",
+    "category": "automation",
+    "fingerprint": "1a742dae-b14bf5d2"
+  },
+  "proofread": {
+    "title": "文本校对与翻译审校",
+    "description": "谨慎校对与审查翻译，保留含义、文风和受保护内容。",
+    "category": "writing",
+    "fingerprint": "860124ff-6cd17775"
+  },
+  "engineering-suite-prototype": {
+    "title": "快速验证原型",
+    "description": "制作一次性原型，在正式实现前验证设计、状态、逻辑或界面问题。",
+    "category": "development",
+    "fingerprint": "6d71d005-6608f369"
+  },
+  "pstack-plugin": {
+    "title": "工程工作流移植套件",
+    "description": "为 ChatGPT 提供非官方移植的 pstack 工作流程。",
+    "category": "development",
+    "fingerprint": "5faade2-5b61a072"
+  },
+  "pylon": {
+    "title": "客户支持工单管理",
+    "description": "搜索、管理和解决 Pylon 客户问题，跟踪待回复事项、调查客户历史并更新工单。",
+    "category": "business",
+    "fingerprint": "579d4b97-81736509"
+  },
+  "qamap": {
+    "title": "变更测试决策图",
+    "description": "将合并请求改动转成可追溯的本地测试决策，并可交接自动化任务，无需模型调用。",
+    "category": "development",
+    "fingerprint": "f327aea3-79cdd029"
+  },
+  "qlynk-agent-builder": {
+    "title": "客户智能体构建",
+    "description": "通过客户访谈构建并验证 Qlynk 智能体。",
+    "category": "automation",
+    "fingerprint": "26daabb3-906adf0f"
+  },
+  "qodo": {
+    "title": "代码理解与审查配置",
+    "description": "提供 Qodo 配置、代码理解和审查工作流程。",
+    "category": "development",
+    "fingerprint": "a7616445-a4afc221"
+  },
+  "quarryfi-time-tracker": {
+    "title": "研发活动证据记录",
+    "description": "在 QuarryFi 中创建尽量减少隐私信息的活动记录，用于研发证据审查。",
+    "category": "office",
+    "fingerprint": "34c9c561-f7fd0549"
+  },
+  "questforge": {
+    "title": "奇幻角色扮演游戏",
+    "description": "在 Codex 中游玩开放式奇幻角色扮演，支持可见骰子、可移植战役、可选云存档和场景生成。",
+    "category": "other",
+    "fingerprint": "f02b1903-54234ef3"
+  },
+  "quicknode": {
+    "title": "区块链节点基础设施",
+    "description": "创建和管理节点端点，监测日志与用量，配置安全和限流，并查看账单。",
+    "category": "development",
+    "fingerprint": "4758d5b1-3efe76cb"
+  },
+  "ragops": {
+    "title": "检索增强系统发布验证",
+    "description": "为检索增强系统与智能体提供离线、可解释的发布检查和证据包。",
+    "category": "development",
+    "fingerprint": "e4130714-82dd62fc"
+  },
+  "ranked-ai": {
+    "title": "搜索优化与推广管理",
+    "description": "管理传统和智能搜索关键词、网站审查、反向链接、广告与报告。",
+    "category": "business",
+    "fingerprint": "8040be1b-b0be1b83"
+  },
+  "razorpay": {
+    "title": "支付交易查询",
+    "description": "查询 Razorpay 支付、订单、退款、结算、收款码和链接活动，追踪打款与对账信息。",
+    "category": "business",
+    "fingerprint": "ce5db097-996a6a4f"
+  },
+  "recurse": {
+    "title": "可复用智能体任务",
+    "description": "使用无服务器执行构建可复用智能体工作负载，探索方案、验证结果并提供工具接口。",
+    "category": "automation",
+    "fingerprint": "90928756-104889f4"
+  },
+  "engineering-suite-redesign": {
+    "title": "网站应用重新设计",
+    "description": "在保留产品实际能力和功能的前提下，审查并显著改善现有网站或应用。",
+    "category": "design",
+    "fingerprint": "7a9fced2-44c40174"
+  },
+  "remotion": {
+    "title": "代码化视频制作",
+    "description": "使用 React 制作程序化视频，提供动画、音频、字幕、三维内容等技能与最佳实践。",
+    "category": "media",
+    "fingerprint": "4e021334-c5fafe00"
+  },
+  "engineering-suite-research": {
+    "title": "技术与产品调研",
+    "description": "执行以证据为先的技术或产品研究，并返回有依据的发现。",
+    "category": "research",
+    "fingerprint": "b4bb1d01-73a50883"
+  },
+  "revenue-kun": {
+    "title": "租金收益估值表",
+    "description": "在本地将租金明细表或文字型文档转换成直接资本化法估值工作簿。",
+    "category": "data",
+    "fingerprint": "8a3825e4-c3483d98"
+  },
+  "engineering-suite-review": {
+    "title": "工程成果全面审查",
+    "description": "检查现有工作是否符合规格，并审查正确性、安全、性能、浏览器行为与质量。",
+    "category": "development",
+    "fingerprint": "3ed998d2-1b13d54e"
+  },
+  "revyl": {
+    "title": "云端移动设备验证",
+    "description": "在 Revyl 云设备运行移动端改动，并通过截图和语义检查验证结果。",
+    "category": "development",
+    "fingerprint": "29b50a5e-79731e3a"
+  },
+  "advisory": {
+    "title": "日常法律顾问",
+    "description": "提供客户接洽、沟通、法律意见、风险评估、委托函及通知起草与回复技能。",
+    "category": "business",
+    "fingerprint": "3578dddf-d97a042d"
+  },
+  "arbitration": {
+    "title": "法律仲裁实务",
+    "description": "辅助仲裁文书起草、程序处理、仲裁庭组成、临时救济和裁决分析。",
+    "category": "business",
+    "fingerprint": "1a53a663-699164b1"
+  },
+  "conciliation": {
+    "title": "和解与调解准备",
+    "description": "支持法律和解、调解准备、诉前程序和协议文书制作。",
+    "category": "business",
+    "fingerprint": "ec8d5a0c-d0504ed8"
+  },
+  "consumer": {
+    "title": "消费者争议处理",
+    "description": "起草消费者投诉，分析服务缺陷和产品责任，量化赔偿并准备答辩。",
+    "category": "business",
+    "fingerprint": "292fbf9f-6e8a87fd"
+  },
+  "contracts": {
+    "title": "合同起草与审查",
+    "description": "起草、审查、比较和谈判合同，提取条款并分析风险。",
+    "category": "business",
+    "fingerprint": "c37a552d-dff15d47"
+  },
+  "corporate": {
+    "title": "公司治理与交易",
+    "description": "提供公司治理、交易、重组、尽职调查和印度合规技能。",
+    "category": "business",
+    "fingerprint": "48742ce3-f54f0a75"
+  },
+  "criminal": {
+    "title": "刑事案件实务",
+    "description": "支持刑事辩护、保释、控方记录审查、撤销程序、策略与量刑分析。",
+    "category": "business",
+    "fingerprint": "60bde7e1-27046025"
+  },
+  "employment": {
+    "title": "劳动用工法律",
+    "description": "处理劳动合同、政策、纪律、调查、离职和印度劳动合规事项。",
+    "category": "business",
+    "fingerprint": "29175427-69b22223"
+  },
+  "family": {
+    "title": "家事与继承法律",
+    "description": "处理抚养、婚姻、和解、继承和遗嘱起草事项。",
+    "category": "business",
+    "fingerprint": "2541d6d4-f3f6c730"
+  },
+  "finance": {
+    "title": "融资担保法律",
+    "description": "提供贷款、担保、抵押、追偿和印度证券合规技能。",
+    "category": "business",
+    "fingerprint": "e8007e36-c668a98a"
+  },
+  "insolvency": {
+    "title": "印度破产重整实务",
+    "description": "支持印度公司破产重整、债权、撤销权、清算、债权人申请和重整计划。",
+    "category": "business",
+    "fingerprint": "ac755ed8-69a71b56"
+  },
+  "investigations": {
+    "title": "证据与舞弊调查",
+    "description": "支持证据处理、数字资料审查、舞弊分析、公开情报、追踪、报告和举报事项。",
+    "category": "security",
+    "fingerprint": "9b205f30-c3a61a6a"
+  },
+  "ip": {
+    "title": "知识产权法律",
+    "description": "处理知识产权维权、侵权、转让、资产组合、许可和印度商标程序。",
+    "category": "business",
+    "fingerprint": "94950e89-1f5514eb"
+  },
+  "litigation": {
+    "title": "诉讼分析与文书",
+    "description": "支持诉讼分析、起草、证据保全、披露、审查、保密遮盖和庭审准备。",
+    "category": "business",
+    "fingerprint": "4baa17af-1825d3e5"
+  },
+  "mediation": {
+    "title": "调解策略与协议",
+    "description": "分析当事人利益，准备调解摘要与开场陈述，并评估和记录和解结果。",
+    "category": "business",
+    "fingerprint": "49067e4-8a6430da"
+  },
+  "navigator": {
+    "title": "法律任务分流",
+    "description": "将法律任务分配到合适的专业插件，并生成包含上下文的可直接使用提示词。",
+    "category": "business",
+    "fingerprint": "1e8377fa-d1c8feb8"
+  },
+  "practice": {
+    "title": "律师执业事务",
+    "description": "辅助律师简报、结案、利益冲突检查、法律预算和工时记录。",
+    "category": "business",
+    "fingerprint": "4f05eea7-33a18207"
+  },
+  "privacy": {
+    "title": "隐私与数据保护",
+    "description": "处理数据泄露、跨境传输、数据处理合同、隐私影响评估和印度数据保护合规。",
+    "category": "security",
+    "fingerprint": "6bb02d8b-dde7efd"
+  },
+  "property": {
+    "title": "房地产法律审查",
+    "description": "审查开发协议、权利负担、租约与产权，处理销售契约、印花税和房地产合规。",
+    "category": "business",
+    "fingerprint": "d2ad0707-124cfb27"
+  },
+  "public": {
+    "title": "公共事务法律",
+    "description": "提供政府合同、印度公益诉讼和信息公开、政策说明及招标合规技能。",
+    "category": "business",
+    "fingerprint": "fbd8c8d5-96eaa7d9"
+  },
+  "regulatory": {
+    "title": "监管合规事务",
+    "description": "分析监管适用性，处理检查、许可、变更、申报和制裁筛查。",
+    "category": "business",
+    "fingerprint": "bb32dd90-94fe0c86"
+  },
+  "research": {
+    "title": "法律检索与解释",
+    "description": "比较法律制度、分析管辖、识别争点、追溯立法历史、梳理判例并解释法条。",
+    "category": "research",
+    "fingerprint": "ab1e20f-94470e1d"
+  },
+  "startup": {
+    "title": "创业公司法律",
+    "description": "审查股权表、员工期权、创始人及投资协议、服务条款和投资意向书，处理印度创业合规。",
+    "category": "business",
+    "fingerprint": "1a46035f-9ec7adef"
+  },
+  "tax": {
+    "title": "税务与外汇法律",
+    "description": "处理印度外汇管理、商品服务税、税务申诉与答复、转让定价和税收协定分析。",
+    "category": "business",
+    "fingerprint": "386eb809-6dbaadf"
+  },
+  "verify": {
+    "title": "法律文稿质量核验",
+    "description": "对完成的文稿进行对抗审查、假设标记、引用完整性与跨文档一致性检查。",
+    "category": "business",
+    "fingerprint": "f87b6d53-8ecd059b"
+  },
+  "rox": {
+    "title": "客户销售资料分析",
+    "description": "只读查询已授权的客户、交易、联系人、邮件、会议和文档，回答销售与客户情报问题。",
+    "category": "business",
+    "fingerprint": "f051f3ed-e5b2e20d"
+  },
+  "ru-text": {
+    "title": "俄语文本润色",
+    "description": "改善俄语文风、排版、编辑规范、界面文案和商务通信，清理机器化表达。",
+    "category": "writing",
+    "fingerprint": "723021eb-547d8267"
+  },
+  "runpod": {
+    "title": "云端算力任务管理",
+    "description": "通过官方工具管理计算实例、无服务器任务、模板和存储卷，并提供实施指导。",
+    "category": "development",
+    "fingerprint": "8c8bdbdd-30978e11"
+  },
+  "saymd": {
+    "title": "语音转结构化提示",
+    "description": "使用本地语音工具，将口述内容整理成结构化 Markdown 提示词。",
+    "category": "media",
+    "fingerprint": "d67a603d-12f60a19"
+  },
+  "sentry": {
+    "title": "应用错误追踪",
+    "description": "在 Codex 中查看 Sentry 近期问题与事件。",
+    "category": "development",
+    "fingerprint": "24e2068b-8b190af1"
+  },
+  "seomatic-seo-audit": {
+    "title": "网站搜索优化审查",
+    "description": "结合真实搜索表现、关键词、反向链接和智能搜索可见性，生成按优先级排列的改进计划。",
+    "category": "business",
+    "fingerprint": "9604be30-861a3b24"
+  },
+  "seq2music": {
+    "title": "生物序列与音乐转换",
+    "description": "离线转换生物序列与音乐，支持可逆乐谱和音频格式，并提供普通音频的有损转写。",
+    "category": "media",
+    "fingerprint": "493e71df-fed52bf"
+  },
+  "session-exporter": {
+    "title": "会话与工作空间导出",
+    "description": "将当前可访问的完整会话和工作空间状态导出为结构化交接文档。",
+    "category": "office",
+    "fingerprint": "d3b9fd63-b6df3793"
+  },
+  "engineering-suite-setup-matt": {
+    "title": "工程仓库流程配置",
+    "description": "配置问题跟踪规范、领域文档和分流标签，为工程工作流准备仓库。",
+    "category": "development",
+    "fingerprint": "7e192688-a0c70980"
+  },
+  "engineering-suite-shape-ui": {
+    "title": "界面需求与体验规划",
+    "description": "在编写界面代码前梳理体验、设计决策和任务结构。",
+    "category": "design",
+    "fingerprint": "6619c3af-d71a88d9"
+  },
+  "sharepoint": {
+    "title": "企业协作文档平台",
+    "description": "通过已配置的 SharePoint 连接处理企业协作内容。",
+    "category": "office",
+    "fingerprint": "f0027821-ac8b7eb1"
+  },
+  "engineering-suite-ship": {
+    "title": "软件生产发布准备",
+    "description": "完善部署、可观测性、迁移、安全、性能和回滚，并明确需要人工完成的操作。",
+    "category": "development",
+    "fingerprint": "21c89bf2-52956646"
+  },
+  "ship24": {
+    "title": "物流追踪接口开发",
+    "description": "集成物流追踪接口，构建回调接收器、查询承运商代码、映射状态并排查错误。",
+    "category": "development",
+    "fingerprint": "55e03fb7-19ae3a87"
+  },
+  "shipframe": {
+    "title": "团队软件交付流程",
+    "description": "为团队提供从规划、验证到交付的智能编程工作流程。",
+    "category": "development",
+    "fingerprint": "8cb4aad8-713bd724"
+  },
+  "shiro": {
+    "title": "网站产品设计评审",
+    "description": "对落地页、网站和产品界面提供明确的设计评审意见。",
+    "category": "design",
+    "fingerprint": "f6a3decf-4e72e2b9"
+  },
+  "shopify-app-builder": {
+    "title": "电商平台应用开发",
+    "description": "为多种编程智能体提供开源 Shopify 应用开发技能。",
+    "category": "development",
+    "fingerprint": "a105e480-1486eaf2"
+  },
+  "short-circuit-codex": {
+    "title": "工程操作模式",
+    "description": "在 Codex 中使用 Short Circuit 工程工作模式技能。",
+    "category": "development",
+    "fingerprint": "5d7e33c9-7123805"
+  },
+  "shutterstock": {
+    "title": "图片影音素材搜索",
+    "description": "搜索和下载项目所需的高质量图片、视频、音乐与音效。",
+    "category": "media",
+    "fingerprint": "a246ab1d-4056ab75"
+  },
+  "similarweb": {
+    "title": "网站应用竞品情报",
+    "description": "分析竞品流量、热门关键词、受众特征和行业表现，研究网站及应用的市场竞争。",
+    "category": "business",
+    "fingerprint": "554b4bc9-4cac6c97"
+  },
+  "simugen": {
+    "title": "临床教学情景模拟",
+    "description": "为医疗健康教育创建贴近现实的临床模拟场景。",
+    "category": "research",
+    "fingerprint": "df3dd3b7-b201de0b"
+  },
+  "simulator-login": {
+    "title": "移动模拟器登录测试",
+    "description": "使用用户提供的测试凭据，自动完成苹果和安卓模拟器中的应用登录。",
+    "category": "development",
+    "fingerprint": "6c9e3e31-47f8167b"
+  },
+  "skarn": {
+    "title": "编程会话安全审计",
+    "description": "在本地检查会话与助手配置中的凭据泄露、危险钩子或工具服务，并遮盖报告中的秘密值。",
+    "category": "security",
+    "fingerprint": "ad662b05-337b9b27"
+  },
+  "skill-craft": {
+    "title": "技能插件技术审查",
+    "description": "按固定维度审查技能、命令和插件，提供风险评级、结构化讲解及人工审阅重点。",
+    "category": "security",
+    "fingerprint": "410e712a-c15e1efe"
+  },
+  "skill-risk-check": {
+    "title": "插件安装前风险检查",
+    "description": "不运行目标内容，扫描本地技能和插件中的危险指令、权限、下载行为与潜在秘密泄露。",
+    "category": "security",
+    "fingerprint": "6dfcf3b7-f1d1f75f"
+  },
+  "skillquiver": {
+    "title": "通用工程技能箭袋",
+    "description": "提供规划、实现、审查、验证、界面和系统工作的二十三项可复用技能。",
+    "category": "development",
+    "fingerprint": "a64b003b-4f149b79"
+  },
+  "skywatch": {
+    "title": "卫星影像搜索",
+    "description": "按位置、日期、分辨率和云量搜索多家卫星影像，比较价格并查看产品与订购链接。",
+    "category": "research",
+    "fingerprint": "d8eba8ce-e045d5a2"
+  },
+  "slack": {
+    "title": "团队聊天协作",
+    "description": "通过已配置的 Slack 连接处理团队沟通内容。",
+    "category": "office",
+    "fingerprint": "76734cfe-380f6930"
+  },
+  "slide-viewer": {
+    "title": "病理切片科学查看",
+    "description": "交互浏览全切片显微图像、数字病理、组织学和空间转录组资料。",
+    "category": "research",
+    "fingerprint": "800eb6eb-d22b949f"
+  },
+  "codex-smart-router": {
+    "title": "本地模型智能选择",
+    "description": "根据本地规则在独立的 Windows 任务窗口中选择 Codex 模型。",
+    "category": "automation",
+    "fingerprint": "c0996df0-9486b34e"
+  },
+  "socialclaw": {
+    "title": "社交内容发布跟踪",
+    "description": "为多个社交与内容平台安排、发布和跟踪帖子。",
+    "category": "business",
+    "fingerprint": "ee014349-d0c07563"
+  },
+  "soku": {
+    "title": "营销广告与创意分析",
+    "description": "分析跨平台广告表现、审查支出、研究竞品、发布搜索优化页面，并准备活动调整方案。",
+    "category": "business",
+    "fingerprint": "10aae730-25623014"
+  },
+  "speaker-delivery-profiler": {
+    "title": "说话方式与表演分析",
+    "description": "分析可观察的说话特征，在原样保留台词的同时，将脚本转换成量化的视频表演提示。",
+    "category": "media",
+    "fingerprint": "193fe23b-9f3969f7"
+  },
+  "ssot-check": {
+    "title": "文档事实一致性检查",
+    "description": "查找重复事实并报告文档内容偏移。",
+    "category": "office",
+    "fingerprint": "69f5b8a1-15e2c42b"
+  },
+  "stacktree": {
+    "title": "网页私密分享",
+    "description": "将网页发布为可直接访问的私密链接，支持口令、企业邮箱限制、到期时间和原链接更新。",
+    "category": "development",
+    "fingerprint": "a5010dcc-3475dd94"
+  },
+  "statsig": {
+    "title": "产品实验与功能开关",
+    "description": "查看和管理实验、功能开关、动态配置、指标定义、分配比例和目标用户规则。",
+    "category": "data",
+    "fingerprint": "7d84b094-52bd890e"
+  },
+  "engineering-suite-stitch-design": {
+    "title": "语义化设计规范",
+    "description": "为 Google Stitch 创建包含字体、颜色、布局、动效和界面风格指导的设计文档。",
+    "category": "design",
+    "fingerprint": "97b30b45-1d38f9cf"
+  },
+  "streampay": {
+    "title": "收款页面管理",
+    "description": "检查 StreamPay 收款，并管理组件与收款页面设置。",
+    "category": "business",
+    "fingerprint": "981e8b7-8860bbef"
+  },
+  "supabase": {
+    "title": "应用数据库与认证",
+    "description": "查询数据库、设计表结构、部署边缘函数、配置用户认证，查看日志并管理迁移与开发分支。",
+    "category": "data",
+    "fingerprint": "b72b378a-f7b7db16"
+  },
+  "superpowers": {
+    "title": "软件开发超能力",
+    "description": "提供规划、测试驱动开发、调试和协作的软件工程技能框架。",
+    "category": "development",
+    "fingerprint": "fb71f90b-85cd1b11"
+  },
+  "surfer": {
+    "title": "搜索可见性与内容优化",
+    "description": "跟踪智能搜索可见性，撰写完整文章、优化现有内容，并执行基于数据的建议。",
+    "category": "business",
+    "fingerprint": "fdafc23-6e34a65d"
+  },
+  "swift-concurrency": {
+    "title": "Swift 并发开发指导",
+    "description": "指导异步任务、参与者模型、可发送性、数据竞争预防和新版并发迁移。",
+    "category": "development",
+    "fingerprint": "a9853b21-2e2c43cd"
+  },
+  "swiftui-expert": {
+    "title": "SwiftUI 界面专家",
+    "description": "指导状态管理、视图组合、性能、现代接口和液态玻璃界面效果。",
+    "category": "development",
+    "fingerprint": "73c821c-e526e7fc"
+  },
+  "tahr-codex-plugin": {
+    "title": "应用漏洞验证与修复",
+    "description": "根据证据发现、验证和修复应用安全漏洞。",
+    "category": "security",
+    "fingerprint": "62192928-29f6f1a6"
+  },
+  "tailscale": {
+    "title": "私有网络配置指导",
+    "description": "为 ChatGPT 和 Codex 提供 Tailscale 网络使用指导。",
+    "category": "security",
+    "fingerprint": "120fb3f3-5df22e0b"
+  },
+  "talamus-memory": {
+    "title": "可溯源项目记忆",
+    "description": "在尊重同意边界的前提下本地优先保存项目记忆，并提供带引用的检索与来源记录。",
+    "category": "automation",
+    "fingerprint": "855a4e88-f9ac6e88"
+  },
+  "task-eta-tracker": {
+    "title": "任务完成时间估计",
+    "description": "为长时间运行的任务估计并追踪诚实的完成时间范围。",
+    "category": "automation",
+    "fingerprint": "e57e6559-9d958dad"
+  },
+  "taskplanner": {
+    "title": "仓库任务计划管理",
+    "description": "在代码仓库中通过文档和版本控制管理任务，并生成智能体工作规则。",
+    "category": "automation",
+    "fingerprint": "d65afb4f-4fea663"
+  },
+  "taskplane": {
+    "title": "软件目标实施规划",
+    "description": "将软件目标转成清晰计划、可运行代码和基于证据的审查。",
+    "category": "development",
+    "fingerprint": "ef46dc5-23a10ef"
+  },
+  "engineering-suite-taste": {
+    "title": "高品质前端视觉设计",
+    "description": "结合恰当的视觉规则和前端工程，创建具有鲜明风格的产品界面。",
+    "category": "design",
+    "fingerprint": "49950f89-5dc5c835"
+  },
+  "engineering-suite-teach": {
+    "title": "持续技术学习教练",
+    "description": "在当前工作空间中跨多个会话学习技能或技术概念，并保留学习状态。",
+    "category": "research",
+    "fingerprint": "bb27c7a8-a4945ec0"
+  },
+  "teams": {
+    "title": "微软团队协作",
+    "description": "通过已配置的 Microsoft Teams 连接处理团队协作内容。",
+    "category": "office",
+    "fingerprint": "5e4560a1-6c5c01af"
+  },
+  "telecall": {
+    "title": "电信服务咨询演示",
+    "description": "基于西班牙 O2 参考数据，演示电信服务的对话式咨询与建议。",
+    "category": "business",
+    "fingerprint": "3d20a309-5d23f8e5"
+  },
+  "temporal": {
+    "title": "持久工作流开发运维",
+    "description": "覆盖 Temporal 应用开发、命令行使用、服务器运行管理和云平台操作。",
+    "category": "development",
+    "fingerprint": "9cf6ef7c-a3f5c000"
+  },
+  "test-android-apps": {
+    "title": "安卓应用模拟器测试",
+    "description": "通过模拟器复现问题、截图、检查界面、采集日志并分析性能。",
+    "category": "development",
+    "fingerprint": "24f668f2-1dfda9e0"
+  },
+  "testing-react-native-apps": {
+    "title": "跨平台移动应用测试",
+    "description": "支持 React Native 测试编写、设备自动化和质量检查流程。",
+    "category": "development",
+    "fingerprint": "44f8d630-eec994b6"
+  },
+  "text-to-cad": {
+    "title": "文字生成工程模型",
+    "description": "在本地生成三维工程模型，检查可制造性、制作工程图并连接打印、钣金与数控加工服务。",
+    "category": "design",
+    "fingerprint": "46e75dd3-da6ba7af"
+  },
+  "the-fifth-ledger": {
+    "title": "重要项目治理流程",
+    "description": "为具有重要影响的智能体项目提供结构化治理工作流程。",
+    "category": "automation",
+    "fingerprint": "bdcea856-17afd086"
+  },
+  "legalquants-companion": {
+    "title": "律师智能工具学习",
+    "description": "帮助律师通过提问、评估、反思、应用和交流探索智能工具。",
+    "category": "business",
+    "fingerprint": "50441eba-a7557c98"
+  },
+  "the-living-bread": {
+    "title": "圣经阅读与教会查找",
+    "description": "阅读公共领域圣经文本、查找相关经文与附近教会，并在登录后查看祈祷和个人信仰记录。",
+    "category": "other",
+    "fingerprint": "115246ed-a8a34c35"
+  },
+  "thoughtfulbits-skills": {
+    "title": "企业软件经营技能",
+    "description": "为企业软件负责人提供董事会材料审查、产品计划反馈、界面测试和社交文章编辑技能。",
+    "category": "business",
+    "fingerprint": "43367b95-3a309c6f"
+  },
+  "thoughtspot": {
+    "title": "业务数据问答",
+    "description": "帮助业务与数据团队回答日常数据问题，开展可核验的战略分析。",
+    "category": "data",
+    "fingerprint": "90d8da57-261c63c9"
+  },
+  "tidyguardian": {
+    "title": "本地文件整理",
+    "description": "先审阅整理方案，再通过明确检查步骤在本地组织文件。",
+    "category": "office",
+    "fingerprint": "30a03e17-f208ae31"
+  },
+  "tight-studio": {
+    "title": "视频工作室项目编辑",
+    "description": "查看并编辑 Mac 上已经打开的 Tight Studio 视频项目。",
+    "category": "media",
+    "fingerprint": "ee57cc75-c15a3955"
+  },
+  "tinman-ai": {
+    "title": "住房贷款审核助手",
+    "description": "帮助信贷人员与贷款审核人员评估住房融资情景。",
+    "category": "business",
+    "fingerprint": "6f206191-87ccb613"
+  },
+  "app-69ca90f7924881918d4b8d06316e8f9c": {
+    "title": "住房贷款资格分析",
+    "description": "根据可信信贷数据与贷款审核规则，计算收入、评估债务收入比及不同贷款机构的资格条件。",
+    "category": "business",
+    "fingerprint": "940b5582-33912a6c"
+  },
+  "tochi-satei-kun": {
+    "title": "日本土地初步估价",
+    "description": "根据用户提供的日本土地交易与公示地价数据，在本地生成初步估价表格和结构化数据。",
+    "category": "business",
+    "fingerprint": "d50830e3-fe3f759f"
+  },
+  "engineering-suite-to-tickets": {
+    "title": "实施任务拆分",
+    "description": "将计划、规格或对话拆成具有明确阻塞关系的任务，并发布到已配置的问题跟踪系统。",
+    "category": "office",
+    "fingerprint": "e59ab4f9-a62fd6b3"
+  },
+  "tree-ring-memory": {
+    "title": "项目记忆生命周期",
+    "description": "管理本地优先的项目记忆、初始化流程和带凭据的智能体运行指导。",
+    "category": "automation",
+    "fingerprint": "ea7bf4b5-982f676b"
+  },
+  "treg": {
+    "title": "外部数据接口目录",
+    "description": "汇集搜索优化、社交、广告、网页和资料补全等服务接口，以及团队自有工具。",
+    "category": "research",
+    "fingerprint": "b206df3d-dc177a67"
+  },
+  "trellis": {
+    "title": "工程指导就近管理",
+    "description": "让智能体需要的指导资料贴近具体工作内容。",
+    "category": "development",
+    "fingerprint": "a2dc78c5-40b7a93"
+  },
+  "engineering-suite-triage": {
+    "title": "问题与贡献分流",
+    "description": "核实新问题和外部合并请求中的主张，补充上下文并生成可供智能体执行的简报。",
+    "category": "development",
+    "fingerprint": "b391796d-5d39752b"
+  },
+  "trigger-tree": {
+    "title": "本地文档发现记录",
+    "description": "以本地方式记录编程智能体发现文档的过程，无需模型令牌调用。",
+    "category": "development",
+    "fingerprint": "5c298738-959f49a6"
+  },
+  "trinity-capture": {
+    "title": "编程会话记录归档",
+    "description": "为许可名单内的仓库，将 Codex 桌面与命令行会话记录到 Trinity。",
+    "category": "office",
+    "fingerprint": "f9765463-2906802b"
+  },
+  "tripo-3d": {
+    "title": "三维资产一体化生成",
+    "description": "从文字或参考图生成可用于引擎的三维资产，并完成纹理、绑定、重拓扑和格式转换。",
+    "category": "design",
+    "fingerprint": "972907ae-82e4d7be"
+  },
+  "trylle": {
+    "title": "研发平台协作管理",
+    "description": "管理仓库、合并请求、评审、问题、持续集成、自动化、组织设置及开发工具。",
+    "category": "development",
+    "fingerprint": "c421b5b-79de8af1"
+  },
+  "twilio-developer-kit": {
+    "title": "通信接口开发套件",
+    "description": "提供消息、语音、验证、邮件等通信产品的接口选择、调用顺序和开发指导。",
+    "category": "development",
+    "fingerprint": "63d8706e-bce2c6"
+  },
+  "engineering-suite-ui-audit": {
+    "title": "界面技术质量审查",
+    "description": "审查无障碍支持、响应式行为、性能和前端质量缺陷。",
+    "category": "design",
+    "fingerprint": "f312f27e-6cedb154"
+  },
+  "uniformdev": {
+    "title": "内容体验平台开发",
+    "description": "指导 Uniform 前端集成、内容与体验建模、导航、表单、自动化、素材和服务连接。",
+    "category": "development",
+    "fingerprint": "78d00108-2789b370"
+  },
+  "unity-workbench": {
+    "title": "游戏引擎开发工作台",
+    "description": "提供 Unity 工具连接、上手、功能开发、故障调查、健康检查和构建验证流程。",
+    "category": "development",
+    "fingerprint": "8d5b7adc-80a0bc28"
+  },
+  "unreal-engine-skills-for-codex": {
+    "title": "虚幻引擎编辑器控制",
+    "description": "通过本地工具服务查看和编辑正在运行的虚幻引擎编辑器。",
+    "category": "development",
+    "fingerprint": "fff3f340-792f40ca"
+  },
+  "usage-checker": {
+    "title": "远程用量查看",
+    "description": "通过已连接的远程桌面主机查看 ChatGPT 和 Codex 用量。",
+    "category": "data",
+    "fingerprint": "e5528fe8-812ece56"
+  },
+  "engineering-suite-ux-critique": {
+    "title": "用户体验评估",
+    "description": "评估界面层级、清晰度和信息架构，并按优先级整理设计问题。",
+    "category": "design",
+    "fingerprint": "ea61bff0-ceae23e"
+  },
+  "vapi-voice-ai": {
+    "title": "语音智能体开发测试",
+    "description": "构建和测试语音助手，管理工具、通话、活动、号码、回调、结构化输出和模拟。",
+    "category": "development",
+    "fingerprint": "c0e7e0bb-2db11455"
+  },
+  "vercel": {
+    "title": "网页与智能体云部署",
+    "description": "构建和部署网页应用与智能体。",
+    "category": "development",
+    "fingerprint": "be2677ba-1d0aa57e"
+  },
+  "vibe-coding": {
+    "title": "证据驱动编程流程",
+    "description": "通过工程技能和领域方案，在明确范围内实现功能并验证结果。",
+    "category": "development",
+    "fingerprint": "e6defe7f-7d9b55d"
+  },
+  "vibooks": {
+    "title": "智能记账与对账",
+    "description": "将原始凭证整理成账务记录，并完成账簿核对。",
+    "category": "business",
+    "fingerprint": "1730256c-17b340c4"
+  },
+  "video-lab": {
+    "title": "视频创作实验室",
+    "description": "提供选题、长短视频脚本、广告、分镜、生成提示、剪辑指导、字幕、封面和频道增长支持。",
+    "category": "media",
+    "fingerprint": "e55a607b-60c461d"
+  },
+  "villagesql": {
+    "title": "数据库扩展开发",
+    "description": "为 VillageSQL 从零构建扩展，或移植 PostgreSQL 扩展。",
+    "category": "development",
+    "fingerprint": "b1fda521-c9de3521"
+  },
+  "visual-truth": {
+    "title": "本地网站可视化编辑",
+    "description": "为本地网站提供熟悉的可视化编辑体验，并精确交接到代码修改。",
+    "category": "design",
+    "fingerprint": "62308b7b-bd0f59a9"
+  },
+  "codex-voice-notify": {
+    "title": "离线语音完成提醒",
+    "description": "当任务需要关注或完成时，在 Mac 和 Windows 上播放私密的离线语音提醒。",
+    "category": "automation",
+    "fingerprint": "a463bd46-8cd22754"
+  },
+  "voiceover-lab": {
+    "title": "配音制作工作室",
+    "description": "提供定时脚本、表演指导、声音设计、发音、同步、本地化、音效音乐和成品质量检查。",
+    "category": "media",
+    "fingerprint": "239a61c4-d2c1f294"
+  },
+  "waggle-installer": {
+    "title": "官方插件安装助手",
+    "description": "从代码发布页为 Codex 在本地安装官方 Waggle 插件。",
+    "category": "automation",
+    "fingerprint": "fc699fb1-2036e455"
+  },
+  "engineering-suite-wayfinder": {
+    "title": "高不确定性项目导航",
+    "description": "将跨会话的探索任务拆成决策事项，逐步澄清问题后再推进实现。",
+    "category": "office",
+    "fingerprint": "7929d9fb-c70bdd89"
+  },
+  "weatherpromise": {
+    "title": "旅行降雨保障",
+    "description": "根据目的地、日期和旅行费用获取降雨保障报价，并查看旅行天气与符合条件的赔付。",
+    "category": "other",
+    "fingerprint": "a03d698d-bac20563"
+  },
+  "webcmd": {
+    "title": "可学习浏览器自动化",
+    "description": "结合实时浏览器控制和本地网站结构记忆，提高重复操作的速度与效率。",
+    "category": "automation",
+    "fingerprint": "e10a48d1-778992af"
+  },
+  "webmcp": {
+    "title": "网页智能体工具接入",
+    "description": "在网页中注册工具，使网站兼容浏览器内智能体调用。",
+    "category": "development",
+    "fingerprint": "38369e1-76b8a017"
+  },
+  "webmcp-kit": {
+    "title": "网页工具集成套件",
+    "description": "阅读项目、提出可审查工具方案，实现网页工具并在浏览器验证。",
+    "category": "development",
+    "fingerprint": "8e783d70-1d47d026"
+  },
+  "engineering-suite-web-mockup": {
+    "title": "网页分区设计稿",
+    "description": "为网页各区块生成面向实现的横向设计参考图。",
+    "category": "design",
+    "fingerprint": "ffcddc70-80f0856"
+  },
+  "websitebuilder": {
+    "title": "多页面网站生成",
+    "description": "生成和对话编辑多页面网站，支持页面文案、搜索优化、博客、品牌、表单及多种技术格式导出。",
+    "category": "development",
+    "fingerprint": "16fc03f8-49cab71e"
+  },
+  "willy-seo": {
+    "title": "搜索优化顾问",
+    "description": "提供智能搜索引擎优化咨询与审查。",
+    "category": "business",
+    "fingerprint": "1611e60a-656f0bf6"
+  },
+  "pet-platform-mode": {
+    "title": "桌面宠物互动游戏",
+    "description": "将内置或自定义宠物变成 Windows 桌面伙伴，支持沙盒、生存、球类等玩法和本地双人游玩。",
+    "category": "other",
+    "fingerprint": "381f995e-f56b1e8e"
+  },
+  "world-flag-map": {
+    "title": "世界国旗与地理问答",
+    "description": "探索国旗、比较国家资料并参加地理知识问答。",
+    "category": "other",
+    "fingerprint": "1475900a-3362877e"
+  },
+  "worldkeep": {
+    "title": "虚构世界设定管理",
+    "description": "记录并查看结构化的世界观设定资料。",
+    "category": "writing",
+    "fingerprint": "11a1db18-9b2b4a"
+  },
+  "write-like-me": {
+    "title": "模仿个人写作风格",
+    "description": "根据有依据的个人文风撰写、改写和回复，保留含义、作者决定及语言多样性。",
+    "category": "writing",
+    "fingerprint": "fd86004b-5b563b11"
+  },
+  "writer": {
+    "title": "实用文案写作",
+    "description": "按实际长度限制撰写邮件、社交帖子、简报、产品说明、简介、招聘信息、提案和网页文案。",
+    "category": "writing",
+    "fingerprint": "59ccc1a7-c46df2d1"
+  },
+  "xweather": {
+    "title": "天气接口与地图开发",
+    "description": "构建天气请求、静态地图和瓦片地址，集成跨平台地图工具并设置数据推送。",
+    "category": "development",
+    "fingerprint": "1c1be234-17ac068"
+  },
+  "yaps-audio-cleaner": {
+    "title": "人声音频降噪",
+    "description": "在本地去除语音录音的背景噪声、嘶声和静电杂音。",
+    "category": "media",
+    "fingerprint": "9608ae7-e1f9efa5"
+  },
+  "yaps-background-removal": {
+    "title": "图片背景去除",
+    "description": "去除图片背景并导出透明底图片。",
+    "category": "media",
+    "fingerprint": "e1968fcb-b68b5b4b"
+  },
+  "yaps-dictation": {
+    "title": "语音输入",
+    "description": "通过语音向 Codex 和桌面应用输入文字。",
+    "category": "media",
+    "fingerprint": "b14d6295-9f1e901f"
+  },
+  "yaps-meeting-transcription": {
+    "title": "会议分角色转写",
+    "description": "转写会议、访谈、播客和通话，并准确标注发言者。",
+    "category": "media",
+    "fingerprint": "244fef0d-84951c5d"
+  },
+  "yaps-memory": {
+    "title": "私密持久记忆",
+    "description": "以本地 Markdown 文件为 Codex 保存长期私密记忆。",
+    "category": "automation",
+    "fingerprint": "eeb9a31e-e25cb8f0"
+  },
+  "yaps-srt-generator": {
+    "title": "音视频字幕生成",
+    "description": "从视频或音频生成字幕和标准字幕文件。",
+    "category": "media",
+    "fingerprint": "62fb496e-16c25caa"
+  },
+  "yaps-text-to-speech": {
+    "title": "文字转语音",
+    "description": "将文字转换成朗读音频、旁白或配音。",
+    "category": "media",
+    "fingerprint": "28f92b23-8cf436ed"
+  },
+  "yaps-transcription": {
+    "title": "音视频转文字",
+    "description": "将音频和视频文件转写成整洁的文字。",
+    "category": "media",
+    "fingerprint": "95234c52-e35780c0"
+  },
+  "yaps-auto-captions": {
+    "title": "短视频动态字幕",
+    "description": "为视频添加适合短视频平台的可编辑字幕。",
+    "category": "media",
+    "fingerprint": "d83f4053-a693ba07"
+  },
+  "yaps-video-clipping": {
+    "title": "视频停顿自动剪辑",
+    "description": "自动去除视频中的无效空白和过长停顿。",
+    "category": "media",
+    "fingerprint": "3e117bb8-6c9d1340"
+  },
+  "yaps-video-to-audio": {
+    "title": "视频提取音频",
+    "description": "将视频转换成常用格式的独立音频文件。",
+    "category": "media",
+    "fingerprint": "5a88c722-81be0f0"
+  },
+  "ycloud-developer-kit": {
+    "title": "企业消息接口开发",
+    "description": "通过 YCloud 集成 WhatsApp 企业消息、模板、媒体、联系人、流程和回调，并提供代码与本地测试。",
+    "category": "development",
+    "fingerprint": "f945fc86-e2d7c64e"
+  },
+  "yepcode": {
+    "title": "自定义智能工具运行",
+    "description": "使用 JavaScript 或 Python 定义可复用工具，在隔离沙箱中按需或定时执行，并保留可审计记录。",
+    "category": "automation",
+    "fingerprint": "efc9a0d9-ce843967"
+  },
+  "you": {
+    "title": "联网搜索与研究",
+    "description": "提供 You.com 搜索、正文提取、研究、金融信息和服务集成发现技能。",
+    "category": "research",
+    "fingerprint": "14e03fdf-a571a473"
+  },
+  "zilliz": {
+    "title": "向量数据库管理",
+    "description": "通过命令行管理 Zilliz Cloud 和 Milvus 向量数据库。",
+    "category": "data",
+    "fingerprint": "e1c1003b-314f0249"
+  },
+  "zoho": {
+    "title": "智能客户关系管理",
+    "description": "在 Zoho 客户系统中管理销售，使用自动化、分析和定制功能辅助业务开展。",
+    "category": "business",
+    "fingerprint": "4ae9d188-3f1efd42"
+  },
+  "zoom": {
+    "title": "视频会议洞察",
+    "description": "从 Zoom 会议获取智能分析与洞察。",
+    "category": "office",
+    "fingerprint": "4b46c2c7-c8e29c4d"
+  },
+  "zotero": {
+    "title": "文献与引用管理",
+    "description": "搜索 Zotero 文献库、导出引用、插入引文，并通过桌面应用导入参考资料。",
+    "category": "research",
+    "fingerprint": "31bc78f0-75ebd55e"
+  },
+  "zuora-coding-agent": {
+    "title": "订阅计费平台开发",
+    "description": "辅助 Zuora 接口、工作流、用量计费、迁移、报价定制和最佳实践验证。",
+    "category": "development",
+    "fingerprint": "91740107-dcbdd6d9"
+  },
+  "zzzops": {
+    "title": "自主编程目标管理",
+    "description": "通过持久目标组织自主编程智能体的工程工作。",
+    "category": "automation",
+    "fingerprint": "71e32728-1f45dcd6"
+  },
+  "esquisse-kun": {
+    "title": "建筑方案初步评审",
+    "description": "对初步建筑设计开展审查，并比较不同备选方案。",
+    "category": "design",
+    "fingerprint": "8ae18363-6088202d"
+  },
+  "mandarin-talking-head-rough-cut": {
+    "title": "中文口播智能粗剪",
+    "description": "在保留关键信息的前提下，对中文口播视频进行初步剪辑。",
+    "category": "media",
+    "fingerprint": "6af8021-af4833d3"
+  },
+  "jucho-kun": {
+    "title": "日本房产披露调研",
+    "description": "为日本房地产重要事项披露文档提供初步研究支持。",
+    "category": "business",
+    "fingerprint": "fd41dd70-6d5229ee"
+  }
+}

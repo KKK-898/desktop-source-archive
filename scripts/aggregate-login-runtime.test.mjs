@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import { fetchAggregateGeminiModels, readGeminiConversationModels } from '../src/aggregate-gemini-models.ts'
 
 import {
   aggregateGroupFailureReason,
@@ -14,6 +15,42 @@ import {
 function errorMessage(error) {
   return error instanceof Error ? error.message : String(error)
 }
+
+test('Gemini discovery accepts the two empty pool responses and preserves real failures', () => {
+  const failure = (status, message) => ({ ok: false, status, payload: { error: { message } } })
+  assert.deepEqual(readGeminiConversationModels(failure(503, 'No available Gemini accounts: no schedulable accounts')), [])
+  assert.deepEqual(readGeminiConversationModels({ ok: true, status: 200, payload: { models: [] } }), [])
+  assert.throws(() => readGeminiConversationModels(failure(503, 'Unable to list Antigravity models')), /Unable to list/)
+  assert.throws(() => readGeminiConversationModels(failure(401, 'Invalid API key')), /Invalid API key/)
+  assert.throws(() => readGeminiConversationModels({ ok: true, status: 200, payload: {} }), /格式异常/)
+})
+
+test('Gemini discovery exposes each conversation model ID once and excludes non-chat models', () => {
+  const catalog = [
+    { name: 'models/gemini-flash', supportedGenerationMethods: ['generateContent'] },
+    { name: 'models/gemini-flash' },
+    { name: 'models/gemini-pro', supportedGenerationMethods: ['streamGenerateContent'] },
+    { name: 'models/gemini-pro-image', supportedGenerationMethods: ['generateContent'] },
+    { name: 'models/text-embedding', supportedGenerationMethods: ['embedContent'] },
+  ]
+  assert.deepEqual(readGeminiConversationModels({ ok: true, status: 200, payload: { models: catalog } }), ['gemini-flash', 'gemini-pro'])
+})
+
+test('Gemini discovery uses the same prefix-stripped IDs for model names and their declarations', async t => {
+  const previousWindow = globalThis.window
+  t.after(() => {
+    if (previousWindow === undefined) delete globalThis.window
+    else globalThis.window = previousWindow
+  })
+  globalThis.window = {gaogeDesktop: {apiRequest: async () => ({ok:true, status:200, payload:{models:[
+    {name:'models/gemini-pro', reasoning_efforts: ['medium']},
+    {name:'models/gemini-flash', supported_reasoning_levels: []},
+    {name:'models/gemini-image', reasoning_efforts: ['high']},
+  ]}})}}
+  const result = await fetchAggregateGeminiModels('fixture', 'https://relay.test')
+  assert.deepEqual(result.models, ['gemini-pro', 'gemini-flash'])
+  assert.deepEqual(result.modelReasoningLevels, {'gemini-pro':['medium'], 'gemini-flash':[]})
+})
 
 function createKeyState(initial) {
   let state = initial

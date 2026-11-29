@@ -46,7 +46,7 @@ fn protocol_aliases_defaults_endpoints_and_compact_rejection() {
         endpoint(
             Protocol::ChatCompletions,
             "https://provider.invalid/custom/v1/responses",
-            "/v1/responses"
+            "/v1/responses", "model", false
         )
         .unwrap(),
         "https://provider.invalid/custom/v1/chat/completions"
@@ -55,7 +55,7 @@ fn protocol_aliases_defaults_endpoints_and_compact_rejection() {
         endpoint(
             Protocol::AnthropicMessages,
             "https://provider.invalid/anthropic",
-            "/responses"
+            "/responses", "model", false
         )
         .unwrap(),
         "https://provider.invalid/anthropic/v1/messages"
@@ -63,9 +63,45 @@ fn protocol_aliases_defaults_endpoints_and_compact_rejection() {
     assert!(endpoint(
         Protocol::ChatCompletions,
         "https://provider.invalid",
-        "/responses/compact"
+        "/responses/compact", "model", false
     )
     .is_err());
+}
+#[test]
+fn aggregate_gemini_migrates_only_exact_legacy_catalog_instructions() {
+    let old = crate::CODEX_NATIVE_RESPONSES_BASE_INSTRUCTIONS;
+    let new = crate::GEMINI_AGGREGATE_BASE_INSTRUCTIONS;
+    let quoted = format!("Documentation quotes: {old}");
+    let payload = json!({
+        "model":"gemini-4-neon", "instructions":old,
+        "input":[
+            {"type":"message", "role":"developer", "content":[
+                {"type":"input_text", "text":old}, {"type":"input_text", "text":quoted}
+            ]},
+            {"role":"system", "content":"Custom instructions"},
+            {"role":"user", "content":old},
+            {"role":"assistant", "content":old},
+            {"role":"user", "content":"Continue"}
+        ]
+    });
+    let chat = prepare_request(Protocol::GeminiChatCompletions, &payload).unwrap();
+    assert_eq!(chat["messages"][0]["content"][0]["text"], new);
+    assert_eq!(chat["messages"][1]["content"][0]["text"], new);
+    assert_eq!(chat["messages"][1]["content"][1]["text"], quoted);
+    assert_eq!(chat["messages"][2]["content"][0]["text"], "Custom instructions");
+    assert_eq!(chat["messages"][3]["content"][0]["text"], old);
+    assert_eq!(chat["messages"][4]["content"][0]["text"], old);
+
+    let native = prepare_request(Protocol::GeminiGenerateContent, &payload).unwrap();
+    assert_eq!(native["systemInstruction"]["parts"], json!([
+        {"text":new}, {"text":new}, {"text":quoted}, {"text":"Custom instructions"}
+    ]));
+    assert_eq!(native["contents"][0]["parts"][0]["text"], old);
+    assert_eq!(native["contents"][1]["parts"][0]["text"], old);
+
+    let other = prepare_request(Protocol::ChatCompletions, &payload).unwrap();
+    assert_eq!(other["messages"][0]["content"][0]["text"], old);
+    assert_eq!(other["messages"][1]["content"][0]["text"], old);
 }
 #[test]
 fn responses_is_exact_passthrough() {
@@ -389,7 +425,7 @@ fn unsigned_thinking_and_unknown_endpoints_are_rejected() {
     assert!(endpoint(
         Protocol::Responses,
         "https://provider.invalid",
-        "/totally-unrelated"
+        "/totally-unrelated", "model", false
     )
     .is_err());
 }
@@ -399,6 +435,7 @@ fn aggregate_highest_reasoning_effort_survives_each_protocol() {
     for (protocol, model, effort) in [
         (Protocol::Responses, "gpt-6-astra", "ultra"),
         (Protocol::Responses, "gpt-6.1-sol", "ultra"),
+        (Protocol::GeminiChatCompletions, "gemini-4-neon", "high"),
         (Protocol::ChatCompletions, "deepseek-v4-pro", "max"),
         (Protocol::ChatCompletions, "kimi-k3", "max"),
         (Protocol::ChatCompletions, "glm-5.3", "max"),
@@ -409,8 +446,9 @@ fn aggregate_highest_reasoning_effort_survives_each_protocol() {
         r["reasoning"] = json!({"effort":effort});
         let prepared = prepare_request(protocol, &r).unwrap();
         match protocol {
+            Protocol::GeminiGenerateContent => unreachable!("tested with Gemini generationConfig"),
             Protocol::Responses => assert_eq!(prepared["reasoning"]["effort"], effort),
-            Protocol::ChatCompletions => assert_eq!(prepared["reasoning_effort"], effort),
+            Protocol::ChatCompletions | Protocol::GeminiChatCompletions => assert_eq!(prepared["reasoning_effort"], effort),
             Protocol::AnthropicMessages => {
                 assert_eq!(prepared["thinking"]["type"], "adaptive");
                 assert_eq!(prepared["output_config"]["effort"], effort);

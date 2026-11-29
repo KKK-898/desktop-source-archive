@@ -8,6 +8,10 @@ use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
+#[path = "aggregate_gemini_request.rs"]
+mod gemini_request;
+#[path = "aggregate_gemini_response.rs"]
+mod gemini_response;
 static RESPONSE_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
 const ENVELOPE: &str = "gaoge-protocol:v1:";
@@ -33,6 +37,10 @@ pub(crate) enum Protocol {
         alias = "anthropic"
     )]
     AnthropicMessages,
+    #[serde(rename = "geminiChatCompletions")]
+    GeminiChatCompletions,
+    #[serde(rename = "geminiGenerateContent")]
+    GeminiGenerateContent,
 }
 impl Default for Protocol {
     fn default() -> Self {
@@ -50,6 +58,8 @@ impl Protocol {
             "responses" | "response" => Ok(Self::Responses),
             "chatcompletions" | "chat" => Ok(Self::ChatCompletions),
             "anthropicmessages" | "messages" | "anthropic" => Ok(Self::AnthropicMessages),
+            "geminichatcompletions" => Ok(Self::GeminiChatCompletions),
+            "geminigeneratecontent" => Ok(Self::GeminiGenerateContent),
             _ => Err(format!("不支持的聚合上游协议：{value}")),
         }
     }
@@ -58,7 +68,18 @@ impl Protocol {
             Self::Responses => "responses",
             Self::ChatCompletions => "chatCompletions",
             Self::AnthropicMessages => "anthropicMessages",
+            Self::GeminiGenerateContent => "geminiGenerateContent",
+            Self::GeminiChatCompletions => "geminiChatCompletions",
         }
+    }
+    pub fn is_chat(self) -> bool {
+        matches!(self, Self::ChatCompletions | Self::GeminiChatCompletions)
+    }
+    pub fn is_gemini(self) -> bool {
+        matches!(self, Self::GeminiGenerateContent | Self::GeminiChatCompletions)
+    }
+    pub fn supports_priority(self) -> bool {
+        matches!(self, Self::Responses | Self::ChatCompletions)
     }
 }
 
@@ -66,6 +87,8 @@ pub(crate) fn endpoint(
     protocol: Protocol,
     base_url: &str,
     request_path: &str,
+    model: &str,
+    streaming: bool,
 ) -> Result<String, String> {
     let mut url = url::Url::parse(base_url).map_err(|_| "聚合上游地址无效。".to_string())?;
     if !matches!(url.scheme(), "http" | "https") {
@@ -89,8 +112,9 @@ pub(crate) fn endpoint(
     let suffix = match protocol {
         Protocol::Responses if compact => "responses/compact",
         Protocol::Responses => "responses",
-        Protocol::ChatCompletions => "chat/completions",
+        Protocol::ChatCompletions | Protocol::GeminiChatCompletions => "chat/completions",
         Protocol::AnthropicMessages => "messages",
+        Protocol::GeminiGenerateContent => return gemini_request::endpoint(base_url, model, streaming),
     };
     let mut base = url.path().trim_end_matches('/').to_string();
     for tail in [
@@ -109,7 +133,7 @@ pub(crate) fn endpoint(
     }
     // Chat SDK bases may end with /v2/coding or /v1beta/openai: these are
     // complete path prefixes. Anthropic keeps its /v1/messages convention.
-    if protocol != Protocol::ChatCompletions
+    if !protocol.is_chat()
         && !base
             .rsplit('/')
             .next()
@@ -159,8 +183,8 @@ struct Tool {
     custom: bool,
     definition: Value,
 }
-fn tools(request: &Value) -> Result<Vec<Tool>, String> {
-    fn add(out: &mut Vec<Tool>, value: &Value, ns: Option<&str>) -> Result<(), String> {
+fn tools(request: &Value, protocol: Protocol) -> Result<Vec<Tool>, String> {
+    fn add(out: &mut Vec<Tool>, value: &Value, ns: Option<&str>, protocol: Protocol) -> Result<(), String> {
         let kind = text(value, "type")?;
         if kind == "namespace" {
             if ns.is_some() {
@@ -172,7 +196,7 @@ fn tools(request: &Value) -> Result<Vec<Tool>, String> {
                 .and_then(Value::as_array)
                 .ok_or_else(|| unsupported("namespace.tools"))?
             {
-                add(out, nested, Some(ns))?;
+                add(out, nested, Some(ns), protocol)?;
             }
             return Ok(());
         }
@@ -183,11 +207,13 @@ fn tools(request: &Value) -> Result<Vec<Tool>, String> {
         let namespace = ns
             .or_else(|| value.get("namespace").and_then(Value::as_str))
             .map(str::to_owned);
-        let wire = namespace
+        let mut wire = namespace
             .as_ref()
             .map(|ns| format!("{ns}__{name}"))
             .unwrap_or_else(|| name.clone());
-        if wire.is_empty()
+        if protocol.is_gemini() {
+            wire = gemini_request::tool_name_for_protocol(&wire, &name, namespace.as_deref(), protocol)?;
+        } else if wire.is_empty()
             || wire.len() > 64
             || !wire
                 .bytes()
@@ -243,7 +269,7 @@ fn tools(request: &Value) -> Result<Vec<Tool>, String> {
     let mut out = Vec::new();
     if let Some(value) = request.get("tools").filter(|v| !v.is_null()) {
         for tool in value.as_array().ok_or_else(|| unsupported("tools"))? {
-            add(&mut out, tool, None)?;
+            add(&mut out, tool, None, protocol)?;
         }
     }
     Ok(out)
@@ -260,7 +286,7 @@ fn image(value: &Value, protocol: Protocol) -> Result<Value, String> {
         .get("image_url")
         .and_then(Value::as_str)
         .ok_or_else(|| unsupported("input_image without image_url (file_id)"))?;
-    if protocol == Protocol::ChatCompletions {
+    if protocol.is_chat() {
         let mut result = json!({"type":"image_url","image_url":{"url":url}});
         if let Some(detail) = value.get("detail") {
             result["image_url"]["detail"] = detail.clone();
@@ -340,7 +366,7 @@ fn choice(value: &Value, list: &[Tool], protocol: Protocol) -> Result<Value, Str
         if !matches!(mode, "auto" | "none" | "required") {
             return Err(unsupported("tool_choice"));
         }
-        return Ok(if protocol == Protocol::ChatCompletions {
+        return Ok(if protocol.is_chat() {
             json!(mode)
         } else {
             json!({"type": if mode == "required" {"any"} else {mode}})
@@ -357,7 +383,7 @@ fn choice(value: &Value, list: &[Tool], protocol: Protocol) -> Result<Value, Str
         text(value, "name")?,
         value.get("namespace").and_then(Value::as_str),
     )?;
-    Ok(if protocol == Protocol::ChatCompletions {
+    Ok(if protocol.is_chat() {
         json!({"type":"function","function":{"name":spec.wire}})
     } else {
         json!({"type":"tool","name":spec.wire})
@@ -365,9 +391,19 @@ fn choice(value: &Value, list: &[Tool], protocol: Protocol) -> Result<Value, Str
 }
 
 pub(crate) fn prepare_request(protocol: Protocol, request: &Value) -> Result<Value, String> {
+    if protocol == Protocol::GeminiGenerateContent {
+        return gemini_request::prepare(request);
+    }
     if protocol == Protocol::Responses {
         return Ok(request.clone());
     }
+    let normalized;
+    let request = if protocol == Protocol::GeminiChatCompletions {
+        normalized = gemini_request::prepare_chat_history(request)?;
+        &normalized
+    } else {
+        request
+    };
     let root = object(request, "Responses request")?;
     for key in root.keys() {
         if !matches!(
@@ -412,7 +448,7 @@ pub(crate) fn prepare_request(protocol: Protocol, request: &Value) -> Result<Val
     if request.get("background") == Some(&json!(true)) {
         return Err(unsupported("background execution"));
     }
-    let list = tools(request)?;
+    let list = tools(request, protocol)?;
     if list.is_empty()
         && request
             .get("tool_choice")
@@ -455,7 +491,7 @@ pub(crate) fn prepare_request(protocol: Protocol, request: &Value) -> Result<Val
         }
     }
     if let Some(verbosity) = request.pointer("/text/verbosity") {
-        if protocol == Protocol::ChatCompletions {
+        if protocol.is_chat() {
             result["verbosity"] = verbosity.clone();
         } else {
             return Err(unsupported("Anthropic text.verbosity"));
@@ -484,7 +520,7 @@ pub(crate) fn prepare_request(protocol: Protocol, request: &Value) -> Result<Val
         result["max_tokens"] = json!(8192);
     }
     if let Some(tier) = request.get("service_tier").filter(|v| !v.is_null()) {
-        if protocol == Protocol::ChatCompletions {
+        if protocol.is_chat() {
             result["service_tier"] = tier.clone();
         } else {
             match tier.as_str() {
@@ -556,6 +592,14 @@ pub(crate) fn prepare_request(protocol: Protocol, request: &Value) -> Result<Val
                     } else {
                         if let Some(reasoning) = envelope.get("reasoning_content") {
                             assistant(&mut messages)["reasoning_content"] = reasoning.clone();
+                        }
+                        if protocol == Protocol::GeminiChatCompletions {
+                            if let Some(extra) = envelope
+                                .get("message_extra_content")
+                                .filter(|value| value.is_object())
+                            {
+                                assistant(&mut messages)["extra_content"] = extra.clone();
+                            }
                         }
                         if let Some(values) = envelope.get("tool_extras").and_then(Value::as_object)
                         {
@@ -678,7 +722,7 @@ pub(crate) fn prepare_request(protocol: Protocol, request: &Value) -> Result<Val
     if !list.is_empty() {
         result["tools"] = json!(list
             .iter()
-            .map(|t| if protocol == Protocol::ChatCompletions {
+            .map(|t| if protocol.is_chat() {
                 json!({"type":"function","function":t.definition})
             } else {
                 let mut d = json!({"name":t.wire,"input_schema":t.definition["parameters"]});
@@ -692,7 +736,7 @@ pub(crate) fn prepare_request(protocol: Protocol, request: &Value) -> Result<Val
             result["tool_choice"] = choice(v, &list, protocol)?;
         }
         if let Some(v) = request.get("parallel_tool_calls") {
-            if protocol == Protocol::ChatCompletions {
+            if protocol.is_chat() {
                 result["parallel_tool_calls"] = v.clone();
             } else {
                 if result.get("tool_choice").is_none() {
@@ -722,7 +766,11 @@ pub(crate) fn prepare_request(protocol: Protocol, request: &Value) -> Result<Val
         }
     }
     if let Some(effort) = request.pointer("/reasoning/effort").and_then(Value::as_str) {
-        if protocol == Protocol::ChatCompletions {
+        if protocol.is_chat() {
+            let effort = match (protocol, effort) {
+                (Protocol::GeminiChatCompletions, "xhigh" | "max" | "ultra") => "high",
+                _ => effort,
+            };
             result["reasoning_effort"] = json!(effort);
         } else if !matches!(effort, "none" | "minimal") {
             if result.get("temperature").is_some() || result.get("top_p").is_some() {
@@ -773,7 +821,7 @@ pub(crate) fn prepare_request(protocol: Protocol, request: &Value) -> Result<Val
             }
         }
     }
-    if protocol == Protocol::ChatCompletions && result["stream"] == true {
+    if protocol.is_chat() && result["stream"] == true {
         result["stream_options"] = json!({"include_usage":true});
     }
     Ok(result)
@@ -831,8 +879,10 @@ impl StreamAdapter {
             created: now(),
             list: if protocol == Protocol::Responses {
                 Vec::new()
+            } else if protocol.is_gemini() {
+                tools(&gemini_request::normalize_request(request), protocol)?
             } else {
-                tools(request)?
+                tools(request, protocol)?
             },
             line: Vec::new(),
             data: Vec::new(),
@@ -950,24 +1000,55 @@ impl StreamAdapter {
         };
         // Chat name/id fragments can arrive before argument fragments. Wait
         // until arguments start before announcing the final function identity.
-        if self.protocol == Protocol::ChatCompletions
+        if matches!(
+            self.protocol,
+            Protocol::ChatCompletions | Protocol::GeminiChatCompletions
+        )
             && pending.output.is_none()
             && pending.arguments.is_empty()
         {
             self.pending.insert(key, pending);
             return Ok(());
         }
-        if let Some(extra) = pending.extra.clone() {
+        // Gemini-compatible relays may send thought signatures after the first
+        // argument fragment. Keep the call buffered until the choice finishes so
+        // output_item.added and output_item.done expose one stable signed call_id.
+        if self.protocol == Protocol::GeminiChatCompletions && self.finish_reason.is_none() {
+            self.pending.insert(key, pending);
+            return Ok(());
+        }
+        if let Some(extra) = pending.extra.clone().filter(|_| {
+            self.protocol != Protocol::GeminiChatCompletions
+        }) {
             self.reasoning(out);
             self.extras.insert(pending.id.clone(), extra);
         }
+        let public_call_id = if self.protocol == Protocol::GeminiChatCompletions {
+            let thought_signature = pending
+                .extra
+                .as_ref()
+                .and_then(gemini_chat_thought_signature)
+                .map(Value::from)
+                .unwrap_or(Value::Null);
+            encoded(json!({
+                "protocol":"geminiChatCompletions",
+                "model":self.model,
+                "name":pending.name,
+                "id":pending.id,
+                "extra_content":pending.extra,
+                "thoughtSignature":thought_signature,
+                "nonce":format!("{}_{}", self.id, key),
+            }))
+        } else {
+            pending.id.clone()
+        };
         let index = if let Some(index) = pending.output {
             index
         } else {
             let mut item = if spec.custom {
-                json!({"type":"custom_tool_call","call_id":pending.id,"name":spec.name,"input":""})
+                json!({"type":"custom_tool_call","call_id":public_call_id,"name":spec.name,"input":""})
             } else {
-                json!({"type":"function_call","call_id":pending.id,"name":spec.name,"arguments":""})
+                json!({"type":"function_call","call_id":public_call_id,"name":spec.name,"arguments":""})
             };
             item["id"] = json!(format!("fc_{}_{}", self.id, self.items.len()));
             item["status"] = json!("in_progress");
@@ -1071,6 +1152,12 @@ impl StreamAdapter {
                 .get("delta")
                 .or_else(|| c.get("message"))
                 .ok_or_else(|| unsupported("Chat choice delta"))?;
+            if self.protocol == Protocol::GeminiChatCompletions {
+                if let Some(extra) = gemini_chat_message_extra(delta)? {
+                    self.reasoning(out);
+                    self.extras.insert("$message".into(), extra);
+                }
+            }
             if delta.get("function_call").is_some() {
                 return Err(unsupported("legacy Chat function_call without call_id"));
             }
@@ -1156,12 +1243,18 @@ impl StreamAdapter {
                                 .ok_or_else(|| unsupported("non-text Chat tool arguments"))?,
                         );
                     }
-                    if let Some(extra) = call.get("extra_content") {
-                        pending.extra = Some(extra.clone());
-                    }
-                    for field in ["thought_signature", "thoughtSignature"] {
-                        if let Some(sig) = call.get(field) {
-                            pending.extra = Some(json!({"google":{"thought_signature":sig}}));
+                    if self.protocol == Protocol::GeminiChatCompletions {
+                        if let Some(extra) = gemini_chat_call_extra(call)? {
+                            pending.extra = Some(extra);
+                        }
+                    } else {
+                        if let Some(extra) = call.get("extra_content") {
+                            pending.extra = Some(extra.clone());
+                        }
+                        for field in ["thought_signature", "thoughtSignature"] {
+                            if let Some(sig) = call.get(field) {
+                                pending.extra = Some(json!({"google":{"thought_signature":sig}}));
+                            }
                         }
                     }
                     self.tool(key, out)?;
@@ -1409,7 +1502,16 @@ impl StreamAdapter {
             }
         }
         if let Some(i) = self.reasoning_index {
-            let envelope = if self.protocol == Protocol::AnthropicMessages {
+            let envelope = if self.protocol == Protocol::GeminiGenerateContent {
+                self.gemini_reasoning_envelope()
+            } else if self.protocol == Protocol::GeminiChatCompletions {
+                json!({
+                    "protocol":"geminiChatCompletions",
+                    "model":self.model,
+                    "reasoning_content":self.reasoning_text,
+                    "message_extra_content":self.extras.get("$message"),
+                })
+            } else if self.protocol == Protocol::AnthropicMessages {
                 json!({"protocol":self.protocol.as_str(),"model":self.model,"blocks":self.thinking.values().cloned().collect::<Vec<_>>()})
             } else {
                 json!({"protocol":self.protocol.as_str(),"model":self.model,"reasoning_content":self.reasoning_text,"tool_extras":self.extras})
@@ -1434,12 +1536,24 @@ impl StreamAdapter {
         }
         Ok(())
     }
+    pub fn terminal_status(&self) -> Option<&str> {
+        self.ended.then_some(self.final_status.as_str())
+    }
+
     fn complete(&mut self, out: &mut Vec<u8>) -> Result<(), String> {
         if self.ended {
             return Ok(());
         }
         self.start(out);
         let reason = self.finish_reason.clone().unwrap_or_default();
+        if self.protocol == Protocol::GeminiChatCompletions && reason == "stop" && self.pending.is_empty() {
+            let has_text = self.items.iter().any(|item| item["content"].as_array().into_iter().flatten()
+                .any(|part| part["text"].as_str().is_some_and(|text| !text.trim().is_empty())));
+            if !has_text {
+                self.fail("Gemini 回复已结束，但没有返回正文或工具调用。", out);
+                return Ok(());
+            }
+        }
         if matches!(reason.as_str(), "tool_calls" | "tool_use") && self.pending.is_empty() {
             return Err(unsupported("tool completion without tool calls"));
         }
@@ -1508,7 +1622,7 @@ impl StreamAdapter {
             return Err(unsupported("data after terminal stream event"));
         }
         if data.trim() == "[DONE]" {
-            if self.protocol != Protocol::ChatCompletions {
+            if self.protocol == Protocol::AnthropicMessages {
                 return Err(unsupported("Anthropic [DONE] without message_stop"));
             }
             return self.complete(out);
@@ -1516,7 +1630,10 @@ impl StreamAdapter {
         let value: Value =
             serde_json::from_str(&data).map_err(|_| "上游 SSE 数据不是有效 JSON。".to_string())?;
         match self.protocol {
-            Protocol::ChatCompletions => self.handle_chat(value, out),
+            Protocol::ChatCompletions | Protocol::GeminiChatCompletions => {
+                self.handle_chat(value, out)
+            }
+            Protocol::GeminiGenerateContent => self.handle_gemini(&value, out),
             Protocol::AnthropicMessages => {
                 let name = if event.is_empty() {
                     value
@@ -1569,6 +1686,9 @@ impl StreamAdapter {
             if *byte == b'\n' {
                 let line = std::mem::take(&mut self.line);
                 self.line(line, &mut out)?;
+                if self.ended && self.protocol.is_gemini() {
+                    break;
+                }
             } else {
                 self.line.push(*byte);
                 if self.line.len() > MAX_EVENT {
@@ -1600,6 +1720,41 @@ impl StreamAdapter {
     }
 }
 
+fn gemini_chat_thought_signature(extra: &Value) -> Option<&str> {
+    extra
+        .get("thought_signature")
+        .or_else(|| extra.get("thoughtSignature"))
+        .or_else(|| extra.pointer("/google/thought_signature"))
+        .or_else(|| extra.pointer("/google/thoughtSignature"))
+        .and_then(Value::as_str)
+}
+
+fn gemini_chat_extra(value: &Value) -> Result<Option<Value>, String> {
+    let mut extra = match value.get("extra_content").filter(|value| !value.is_null()) {
+        Some(Value::Object(object)) => Value::Object(object.clone()),
+        Some(_) => return Err(unsupported("Gemini Chat extra_content")),
+        None => json!({}),
+    };
+    let signature = ["thought_signature", "thoughtSignature"]
+        .into_iter()
+        .find_map(|field| value.get(field).filter(|value| !value.is_null()));
+    if let Some(signature) = signature {
+        let signature = signature
+            .as_str()
+            .ok_or_else(|| unsupported("Gemini Chat thought signature"))?;
+        extra["thought_signature"] = json!(signature);
+    }
+    Ok((extra.as_object().is_some_and(|object| !object.is_empty())).then_some(extra))
+}
+
+fn gemini_chat_message_extra(message: &Value) -> Result<Option<Value>, String> {
+    gemini_chat_extra(message)
+}
+
+fn gemini_chat_call_extra(call: &Value) -> Result<Option<Value>, String> {
+    gemini_chat_extra(call)
+}
+
 fn convert_whole(
     protocol: Protocol,
     value: &Value,
@@ -1615,7 +1770,11 @@ fn convert_whole(
     let mut adapter = StreamAdapter::new(protocol, request)?;
     let mut discard = Vec::new();
     match protocol {
-        Protocol::ChatCompletions => {
+        Protocol::GeminiGenerateContent => {
+            adapter.handle_gemini(value, &mut discard)?;
+            adapter.complete(&mut discard)?;
+        }
+        Protocol::ChatCompletions | Protocol::GeminiChatCompletions => {
             adapter.handle_chat(value.clone(), &mut discard)?;
             adapter.complete(&mut discard)?;
         }
@@ -1673,3 +1832,7 @@ pub(crate) fn convert_response_sse(
 #[cfg(test)]
 #[path = "aggregate_protocol_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "aggregate_gemini_chat_response_tests.rs"]
+mod gemini_chat_response_tests;

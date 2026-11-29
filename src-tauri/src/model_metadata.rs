@@ -204,8 +204,7 @@ pub(crate) fn builtin_model_metadata(model: &str) -> Option<Value> {
     Some(value)
 }
 
-#[cfg(test)]
-fn builtin_model_metadata_source(model: &str) -> Option<&'static str> {
+pub(crate) fn builtin_model_metadata_source(model: &str) -> Option<&'static str> {
     lookup(model).map(|entry| entry.source)
 }
 

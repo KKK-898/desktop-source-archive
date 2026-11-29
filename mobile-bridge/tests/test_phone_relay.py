@@ -14,6 +14,7 @@ import aiohttp
 from aiohttp.test_utils import TestClient, TestServer
 
 from bridge.api.httpd import GatewayServer
+from bridge.clients.codex.ipc import IPCConnectionError, IPCError
 from bridge.features.auth.auth import Auth, password_record
 from bridge.features.network.shared_relay import Connector, Controller
 from relay.protocol import origin, validate
@@ -159,6 +160,41 @@ class PhoneRelayTests(unittest.IsolatedAsyncioTestCase):
         manifest = await (await self.client.get(self.scope(device) + '/manifest.webmanifest')).json()
         self.assertEqual(manifest['start_url'], self.scope(device) + '/')
         self.assertEqual(manifest['icons'][0]['src'], '/mobile/icon.png')
+
+    async def test_create_connection_failure_survives_relay_with_retry_metadata(self):
+        device, connector = await self.device()
+        headers = await self.headers(await self.login(device))
+        failure = IPCConnectionError('桌面控制通道不存在', 'desktop_endpoint_missing',
+                                     retryable=False, stage='connect')
+
+        def fail_before_create(*args, **kwargs):
+            raise failure
+
+        connector.gateway.bridge.create_chat = fail_before_create
+        response = await self.client.post(self.scope(device) + '/api/sessions',
+                                          json={'project': 'fixture', 'id': 'submission'},
+                                          headers=headers)
+        self.assertEqual(response.status, 409)
+        self.assertEqual(await response.json(), {
+            'error': str(failure), 'code': 'desktop_unavailable',
+            'connectionErrorCode': 'desktop_endpoint_missing',
+            'stage': 'connect', 'retryable': False})
+        self.assertEqual(self.created, [])
+
+    async def test_unknown_create_outcome_is_not_reported_as_safe_connection_failure(self):
+        device, connector = await self.device()
+        headers = await self.headers(await self.login(device))
+
+        def unknown_outcome(*args, **kwargs):
+            raise IPCError('桌面响应超时；操作可能已提交')
+
+        connector.gateway.bridge.create_chat = unknown_outcome
+        response = await self.client.post(self.scope(device) + '/api/sessions',
+                                          json={'project': 'fixture', 'id': 'submission'},
+                                          headers=headers)
+        self.assertEqual(response.status, 409)
+        self.assertEqual(await response.json(), {
+            'error': '桌面响应超时；操作可能已提交', 'code': 'desktop_unavailable'})
 
     async def test_qr_expiry_replay_refresh_and_cross_device(self):
         a, _ = await self.device('A')

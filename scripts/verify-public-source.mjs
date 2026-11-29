@@ -16,10 +16,13 @@ const OWNER_DECISION_ID = 'gaoge-1.7.1-2026-11-12'
 const OWNER_VERSION = '1.7.1'
 const OWNER_RELEASE_RECORDS = new Map([
   [OWNER_VERSION, { version: OWNER_VERSION, decisionId: OWNER_DECISION_ID, evidencePath: OWNER_EVIDENCE,
-    evidenceSha256: OWNER_EVIDENCE_SHA256, disclosureField: 'acknowledgesUnverifiedRights' }],
+    evidenceSha256: OWNER_EVIDENCE_SHA256, scopeCount: 50, disclosureField: 'acknowledgesUnverifiedRights' }],
   ['1.7.2', { version: '1.7.2', decisionId: 'gaoge-1.7.2-2026-11-18',
     evidencePath: 'scripts/public-source-docs/owner-release-decision-1.7.2.md',
-    evidenceSha256: '2f306647796e027dc745d8fbbf1f1ebeea11085a4b4259ec90f40b78b089ed25', disclosureField: 'retainsUnverifiedDisclosures' }],
+    evidenceSha256: '2f306647796e027dc745d8fbbf1f1ebeea11085a4b4259ec90f40b78b089ed25', scopeCount: 50, disclosureField: 'retainsUnverifiedDisclosures' }],
+  ['1.7.3', { version: '1.7.3', decisionId: 'gaoge-1.7.3-2026-11-29',
+    evidencePath: 'scripts/public-source-docs/owner-release-decision-1.7.3.md',
+    evidenceSha256: '9fb7b9575e4dfbfd864f0dafb54fb3e558eb182ad6f3ce676cdad77bb086faf5', scopeCount: 51, disclosureField: 'retainsUnverifiedDisclosures' }],
 ])
 const BUFFERED_FILES = new Set([...METADATA, RIGHTS_AUDIT,
   ...[...OWNER_RELEASE_RECORDS.values()].map(record => record.evidencePath), 'package.json'])
@@ -126,7 +129,7 @@ function validateRightsDisclosures(files, report, version, label) {
   try { scope = JSON.parse(blocks[0][1]) } catch { throw new Error(`${label}: invalid owner publication scope JSON`) }
   exactKeys(scope, ['decisionId', 'version', 'items'], `${label}: owner publication scope`)
   requireThat(scope.decisionId === record.decisionId && scope.version === record.version
-    && Array.isArray(scope.items) && scope.items.length === 50, `${label}: invalid owner publication scope identity`)
+    && Array.isArray(scope.items) && scope.items.length === record.scopeCount, `${label}: invalid owner publication scope identity`)
   const scoped = new Map(), scopeKeys = new Set()
   for (const item of scope.items) {
     const name = portablePath(item.path), key = portableKey(name)

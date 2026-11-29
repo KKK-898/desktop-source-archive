@@ -13,6 +13,11 @@ use tauri::{AppHandle, Manager, State};
 
 const RESPONSE_LIMIT: usize = 1024 * 1024;
 const SECRET_FILE: &str = "relay-registration.secure.json";
+static DESKTOP_BRIDGE_REQUESTED: AtomicBool = AtomicBool::new(false);
+
+pub(crate) fn desktop_bridge_requested() -> bool {
+    DESKTOP_BRIDGE_REQUESTED.load(Ordering::SeqCst)
+}
 
 #[derive(Clone, Default)]
 pub struct MobileConnectionRuntime {
@@ -770,7 +775,11 @@ pub async fn mobile_connection_start(
     app: AppHandle,
     runtime: State<'_, MobileConnectionRuntime>,
 ) -> Result<Value, String> {
-    dispatch(app, runtime.inner().clone(), "start", json!({})).await
+    let result = dispatch(app, runtime.inner().clone(), "start", json!({})).await?;
+    // The next explicit Codex launch must provide the desktop bridge even when
+    // no theme/plugin enhancement is enabled. Starting mobile never restarts it.
+    DESKTOP_BRIDGE_REQUESTED.store(true, Ordering::SeqCst);
+    Ok(result)
 }
 
 #[tauri::command]
@@ -778,7 +787,9 @@ pub async fn mobile_connection_stop(
     app: AppHandle,
     runtime: State<'_, MobileConnectionRuntime>,
 ) -> Result<Value, String> {
-    dispatch(app, runtime.inner().clone(), "stop", json!({})).await
+    let result = dispatch(app, runtime.inner().clone(), "stop", json!({})).await?;
+    DESKTOP_BRIDGE_REQUESTED.store(false, Ordering::SeqCst);
+    Ok(result)
 }
 
 #[tauri::command]

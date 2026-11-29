@@ -193,7 +193,8 @@ fn desktop_model_support_prepare_rewrite_rejects_a_catalog_in_another_directory(
     assert!(prepare_rewrite(
         &target,
         &router,
-        &fixture_policy(true, &["gpt-6-sol"], "new")
+        &fixture_policy(true, &["gpt-6-sol"], "new"),
+        None,
     )
     .is_err());
     assert_eq!(
@@ -209,7 +210,7 @@ fn desktop_model_support_apply_rewrite_preserves_user_configuration_and_admin_or
     let temp = tempfile::tempdir().unwrap();
     let (target, router, catalog, config) = relay_fixture(temp.path(), None);
     let policy = fixture_policy(true, &["vendor/new-primary", "gpt-6-sol"], "new");
-    let rewrite = prepare_rewrite(&target, &router, &policy).unwrap().unwrap();
+    let rewrite = prepare_rewrite(&target, &router, &policy, None).unwrap().unwrap();
     apply_rewrites(&[rewrite]).unwrap();
     let saved = fs::read_to_string(target.dir.join("config.toml")).unwrap();
     assert!(saved.contains("# user comment must remain"));
@@ -225,7 +226,7 @@ fn desktop_model_support_apply_rewrite_preserves_user_configuration_and_admin_or
         codex_catalog_model_names(&read_json_if_exists(&catalog).unwrap().unwrap()),
         policy.models
     );
-    let again = prepare_rewrite(&target, &router, &policy).unwrap().unwrap();
+    let again = prepare_rewrite(&target, &router, &policy, None).unwrap().unwrap();
     assert_eq!(
         again.old_config, again.config,
         "Keep the user-selected model if still allowed"
@@ -247,6 +248,7 @@ fn desktop_model_support_apply_rewrite_refuses_concurrent_config_or_catalog_edit
             &target,
             &router,
             &fixture_policy(true, &["gpt-6-sol"], "new"),
+            None,
         )
         .unwrap()
         .unwrap();
@@ -286,8 +288,8 @@ fn desktop_model_support_apply_rewrites_rolls_back_prior_target_without_overwrit
     let first_before = fs::read(&first_catalog).unwrap();
     let second_before = fs::read(&second_catalog).unwrap();
     let rewrites = [
-        prepare_rewrite(&first, &router, &policy).unwrap().unwrap(),
-        prepare_rewrite(&second, &router, &policy).unwrap().unwrap(),
+        prepare_rewrite(&first, &router, &policy, None).unwrap().unwrap(),
+        prepare_rewrite(&second, &router, &policy, None).unwrap().unwrap(),
     ];
     let user_edit = format!("{second_config}\n# concurrent change\n");
     fs::write(second.dir.join("config.toml"), &user_edit).unwrap();
@@ -331,7 +333,7 @@ fn desktop_model_support_disabled_does_not_adopt_an_unmanaged_locked_catalog() {
     let (target, router, catalog, config) = relay_fixture(temp.path(), None);
     let original_catalog = fs::read(&catalog).unwrap();
     let disabled = fixture_policy(false, &[], "disabled");
-    assert!(prepare_rewrite(&target, &router, &disabled)
+    assert!(prepare_rewrite(&target, &router, &disabled, None)
         .unwrap()
         .is_none());
     assert_eq!(
@@ -346,13 +348,112 @@ fn desktop_model_support_disabled_does_not_adopt_an_unmanaged_locked_catalog() {
 }
 
 #[test]
+fn desktop_model_support_disabled_restores_provider_reasoning_only_without_a_saved_catalog() {
+    let temp = tempfile::tempdir().unwrap();
+    let (target, router, catalog_path, config) = relay_fixture(temp.path(), None);
+    let (url, requests, handle) = mock_http("200 OK", serde_json::to_vec(&json!({"data":[
+        {"id":"gpt-6-sol","reasoning_efforts":["low"]},
+        {"id":"vision-text-only","reasoning_efforts":[]},
+        {"id":"gpt-image-2","reasoning_efforts":["high"]}
+    ]})).unwrap());
+    let mut discovery_router = router.clone();
+    discovery_router.relay_base_url = format!("{}/v1", url.trim_end_matches("/api/v1/desktop/config"));
+    let discovery = discover_legacy_models(&discovery_router);
+    assert!(requests.recv().unwrap().starts_with("GET /v1/models "));
+    handle.join().unwrap();
+    assert!(discovery.warning.is_empty());
+    assert_eq!(discovery.models, ["gpt-6-sol", "vision-text-only"]);
+
+    // An existing provider declaration is an exact restorable baseline. It
+    // must survive policy takeover even when another target needs discovery.
+    let mut baseline = read_json_if_exists(&catalog_path).unwrap().unwrap();
+    let provider = json!({"gpt-6-sol":["medium"]});
+    apply_provider_catalog_reasoning(&mut baseline, provider.as_object().unwrap());
+    fs::write(&catalog_path, serde_json::to_vec(&baseline).unwrap()).unwrap();
+    let enabled = validate_policy(&json!({"version":1,"enabled":true,"models":["gpt-6-sol"],
+        "modelCapabilities":{"gpt-6-sol":{"supportsUltra":true}},"revision":"enabled"})).unwrap();
+    let adoption = prepare_rewrite(&target, &router, &enabled, Some(&discovery)).unwrap().unwrap();
+    apply_rewrites(&[adoption]).unwrap();
+    let mut applied = read_json_if_exists(&catalog_path).unwrap().unwrap();
+    assert_eq!(applied["gaogeDesktopModelSupport"]["previousCatalog"], baseline);
+    assert_eq!(codex_catalog_reasoning_effort(&applied, "gpt-6-sol", Some("ultra")), "ultra");
+    let disabled = fixture_policy(false, &[], "disabled");
+    let restoration = prepare_rewrite(&target, &router, &disabled, Some(&discovery)).unwrap().unwrap();
+    assert_eq!(serde_json::from_slice::<Value>(&restoration.catalog).unwrap(), baseline);
+
+    applied["gaogeDesktopModelSupport"]["previousCatalog"] = Value::Null;
+    fs::write(&catalog_path, serde_json::to_vec(&applied).unwrap()).unwrap();
+    let mut active = config.parse::<toml_edit::Document>().unwrap();
+    active["model"] = toml_edit::value("gpt-6-sol");
+    active["model_reasoning_effort"] = toml_edit::value("ultra");
+    fs::write(target.dir.join("config.toml"), active.to_string()).unwrap();
+    let regenerated = prepare_rewrite(&target, &router, &disabled, Some(&discovery)).unwrap().unwrap();
+    let catalog: Value = serde_json::from_slice(&regenerated.catalog).unwrap();
+    assert_eq!(codex_catalog_model_names(&catalog), discovery.models);
+    assert_eq!(configured_root_value(&regenerated.config, "model_reasoning_effort").as_deref(), Some("low"));
+    assert_eq!(catalog["models"][1]["supported_reasoning_levels"], json!([]));
+    assert!(catalog.get("gaogeDesktopModelSupport").is_none());
+}
+
+#[test]
+fn desktop_model_support_login_only_restores_the_current_routes_catalog() {
+    let temp = tempfile::tempdir().unwrap();
+    let (target, router, path, existing) = relay_fixture(temp.path(), None);
+    let mut baseline = read_json_if_exists(&path).unwrap().unwrap();
+    let declarations = json!({"gpt-6-sol": ["low"]});
+    apply_provider_catalog_reasoning(&mut baseline, declarations.as_object().unwrap());
+    fs::write(&path, serde_json::to_vec(&baseline).unwrap()).unwrap();
+    let mut catalog = build_codex_native_responses_catalog(&["gpt-6-sol".into()]).unwrap();
+    catalog["gaogeDesktopModelSupport"] = json!({"version":1, "revision":"current-policy"});
+    let mark = |config: &str, url: &str, key: &str| {
+        mark_login_catalog(&target, config, &catalog, url, key).unwrap()
+    };
+    let same = mark(&existing, &router.relay_base_url, &router.relay_api_key);
+    assert_eq!(same["gaogeDesktopModelSupport"]["previousCatalog"], baseline);
+    fs::write(&path, serde_json::to_vec(&same).unwrap()).unwrap();
+    assert_eq!(mark(&existing, &router.relay_base_url, &router.relay_api_key), same);
+
+    let other_url = "https://other-relay.example.invalid/v1";
+    let other_key = "fixture-other-group-key";
+    for different in [
+        mark(&existing, other_url, &router.relay_api_key),
+        mark(&existing, &router.relay_base_url, other_key),
+        mark("", &router.relay_base_url, &router.relay_api_key),
+    ] {
+        let marker = &different["gaogeDesktopModelSupport"];
+        assert_eq!(marker["revision"], "current-policy");
+        assert_eq!(marker["previousCatalog"], Value::Null);
+        assert_eq!(marker["previousModel"], Value::Null);
+        assert!(!different.to_string().contains(&router.relay_api_key));
+        assert!(!different.to_string().contains(other_key));
+    }
+    let mut current = router;
+    current.relay_base_url = other_url.into();
+    current.relay_api_key = other_key.into();
+    let switched = mark(&existing, &current.relay_base_url, &current.relay_api_key);
+    fs::write(&path, serde_json::to_vec(&switched).unwrap()).unwrap();
+    let config = build_codex_direct_config_with_catalog(other_key, other_url, "gpt-6-sol", Some(&path), Some("ultra"));
+    fs::write(target.dir.join("config.toml"), config).unwrap();
+    let listing = LegacyDiscovery {
+        models: vec!["gpt-6-sol".into()],
+        reasoning: json!({"gpt-6-sol": ["high"]}).as_object().unwrap().clone(),
+        warning: String::new(),
+    };
+    let rewrite = prepare_rewrite(&target, &current, &fixture_policy(false, &[], "revoked"), Some(&listing))
+        .unwrap().unwrap();
+    let restored: Value = serde_json::from_slice(&rewrite.catalog).unwrap();
+    assert_eq!(codex_catalog_model_names(&restored), listing.models);
+    assert_eq!(codex_catalog_reasoning_effort(&restored, "gpt-6-sol", Some("ultra")), "high");
+}
+
+#[test]
 fn desktop_model_support_disabling_restores_original_catalog_model_and_preserves_later_user_settings(
 ) {
     let temp = tempfile::tempdir().unwrap();
     let (target, router, catalog, config) = relay_fixture(temp.path(), None);
     let original_catalog = read_json_if_exists(&catalog).unwrap().unwrap();
     let enabled = fixture_policy(true, &["gpt-6-sol", "vendor/new-model"], "enabled");
-    let adoption = prepare_rewrite(&target, &router, &enabled)
+    let adoption = prepare_rewrite(&target, &router, &enabled, None)
         .unwrap()
         .unwrap();
     apply_rewrites(&[adoption]).unwrap();
@@ -372,7 +473,7 @@ fn desktop_model_support_disabling_restores_original_catalog_model_and_preserves
     );
     let later = format!("{applied}\n[added_after_policy]\nretain_me = 'user choice'\n");
     fs::write(target.dir.join("config.toml"), &later).unwrap();
-    let restore = prepare_rewrite(&target, &router, &fixture_policy(false, &[], "disabled"))
+    let restore = prepare_rewrite(&target, &router, &fixture_policy(false, &[], "disabled"), None)
         .unwrap()
         .unwrap();
     apply_rewrites(&[restore]).unwrap();
@@ -391,7 +492,7 @@ fn desktop_model_support_disabling_restores_original_catalog_model_and_preserves
         original_catalog
     );
     assert!(
-        prepare_rewrite(&target, &router, &fixture_policy(false, &[], "disabled"))
+        prepare_rewrite(&target, &router, &fixture_policy(false, &[], "disabled"), None)
             .unwrap()
             .is_none(),
         "Restoration releases policy ownership"
@@ -500,7 +601,7 @@ fn desktop_model_support_disabled_policy_leaves_external_catalog_path_and_locked
         relay_fixture(&temp.path().join("managed"), Some(&external_catalog));
     let managed_before = fs::read(&managed_catalog).unwrap();
     assert!(
-        prepare_rewrite(&target, &router, &fixture_policy(false, &[], "disabled"))
+        prepare_rewrite(&target, &router, &fixture_policy(false, &[], "disabled"), None)
             .unwrap()
             .is_none()
     );
@@ -630,7 +731,7 @@ fn desktop_model_capabilities_restart_applies_revokes_and_removes_owned_entries(
     let model = "gpt-6.2-astra";
     let mut policy = validate_policy(&json!({"version":1,"enabled":true,"models":[model],"revision":"on",
         "modelCapabilities":{model:{"supportsUltra":true,"supportsFast":true}}})).unwrap();
-    apply_rewrites(&[prepare_rewrite(&target, &router, &policy).unwrap().unwrap()]).unwrap();
+    apply_rewrites(&[prepare_rewrite(&target, &router, &policy, None).unwrap().unwrap()]).unwrap();
     let mut config = fs::read_to_string(target.dir.join("config.toml")).unwrap().parse::<toml_edit::Document>().unwrap();
     config["model_reasoning_effort"] = toml_edit::value("ultra");
     config["service_tier"] = toml_edit::value("priority");
@@ -638,7 +739,7 @@ fn desktop_model_capabilities_restart_applies_revokes_and_removes_owned_entries(
     policy.model_capabilities.get_mut(model).unwrap().supports_ultra = Some(false);
     policy.model_capabilities.get_mut(model).unwrap().supports_fast = Some(false);
     policy.revision = "off".into();
-    apply_rewrites(&[prepare_rewrite(&target, &router, &policy).unwrap().unwrap()]).unwrap();
+    apply_rewrites(&[prepare_rewrite(&target, &router, &policy, None).unwrap().unwrap()]).unwrap();
     repair_codex_managed_ultra_target(&target.dir.join("config.toml"), &router, &default_aggregate_login_state(), false).unwrap();
     let saved = fs::read_to_string(target.dir.join("config.toml")).unwrap();
     assert_ne!(configured_root_value(&saved, "model_reasoning_effort").as_deref(), Some("ultra"));
@@ -646,7 +747,7 @@ fn desktop_model_capabilities_restart_applies_revokes_and_removes_owned_entries(
     let catalog = read_json_if_exists(&path).unwrap().unwrap();
     assert_ne!(codex_catalog_reasoning_effort(&catalog, model, Some("ultra")), "ultra");
     let removed = fixture_policy(true, &["gpt-6-sol"], "removed");
-    apply_rewrites(&[prepare_rewrite(&target, &router, &removed).unwrap().unwrap()]).unwrap();
+    apply_rewrites(&[prepare_rewrite(&target, &router, &removed, None).unwrap().unwrap()]).unwrap();
     assert_eq!(codex_catalog_model_names(&read_json_if_exists(&path).unwrap().unwrap()), ["gpt-6-sol"]);
 }
 
@@ -683,13 +784,37 @@ fn desktop_model_capabilities_restart_preserves_explicit_empty_native_reasoning(
         fs::write(target.dir.join("models_cache.json"), serde_json::to_vec(&json!({"models":[native]})).unwrap()).unwrap();
         let policy = validate_policy(&json!({"version":1,"enabled":true,"models":[model],"revision":"nonreasoning",
             "modelCapabilities":{model:{"supportsUltra":true}}})).unwrap();
-        apply_rewrites(&[prepare_rewrite(&target, &router, &policy).unwrap().unwrap()]).unwrap();
+        apply_rewrites(&[prepare_rewrite(&target, &router, &policy, None).unwrap().unwrap()]).unwrap();
         repair_codex_managed_ultra_target(&target.dir.join("config.toml"), &router, &default_aggregate_login_state(), false).unwrap();
         let catalog = read_json_if_exists(&path).unwrap().unwrap();
         assert_eq!(catalog["models"][0]["supported_reasoning_levels"].as_array().unwrap().len(), if native_levels.as_array().unwrap().is_empty() { 0 } else { 1 });
         assert_eq!(codex_catalog_reasoning_effort(&catalog, model, Some("ultra")), "none");
         assert_eq!(configured_root_value(&fs::read_to_string(target.dir.join("config.toml")).unwrap(), "model_reasoning_effort").as_deref(), Some("none"));
     }
+}
+
+#[test]
+fn desktop_model_support_ignores_old_provider_reasoning_before_reading_native_cache() {
+    let directory = tempfile::tempdir().unwrap();
+    let (first, _, _, _) = relay_fixture(&directory.path().join("first"), None);
+    let (second, _, _, _) = relay_fixture(&directory.path().join("second"), None);
+    let stale = "vendor/previous-provider-only";
+    let native = "vendor/native-nonreasoning";
+    let mut old_catalog = build_codex_native_responses_catalog(&[stale.into(), native.into()]).unwrap();
+    let declarations = json!({(stale): [], (native): ["none"]});
+    apply_provider_catalog_reasoning(&mut old_catalog, declarations.as_object().unwrap());
+    fs::write(first.dir.join("models_cache.json"), serde_json::to_vec(&old_catalog).unwrap()).unwrap();
+    let native_cache = json!({"models":[{"slug":native,"supported_reasoning_levels":[]}]});
+    fs::write(second.dir.join("models_cache.json"), serde_json::to_vec(&native_cache).unwrap()).unwrap();
+
+    let mut catalog = build_codex_native_responses_catalog(&[stale.into(), native.into()]).unwrap();
+    let policy = validate_policy(&json!({"version":1,"enabled":true,"models":[stale,native],"revision":"current",
+        "modelCapabilities":{(stale):{"supportsUltra":true},(native):{"supportsUltra":true}}})).unwrap();
+    preserve_nonreasoning_declarations(&mut catalog, &[first, second]);
+    apply_catalog_capabilities(&mut catalog, &policy);
+    assert_eq!(codex_catalog_reasoning_effort(&catalog, stale, Some("ultra")), "ultra");
+    assert_eq!(catalog["models"][1]["supported_reasoning_levels"], json!([]));
+    assert_eq!(codex_catalog_reasoning_effort(&catalog, native, Some("ultra")), "none");
 }
 
 
@@ -701,7 +826,7 @@ fn desktop_model_capabilities_builtin_62_survive_legacy_policy_and_restart_repai
         let policy = fixture_policy(true, &["gpt-5.6-sol", "gpt-5.6-terra", "gpt-6-astra",
             "gpt-6-sol", "gpt-6.1-sol", "gpt-6.2-sol", "gpt-6.2-astra"], "unchanged-old-server");
         assert!(policy.model_capabilities.is_empty());
-        apply_rewrites(&[prepare_rewrite(&target, &router, &policy).unwrap().unwrap()]).unwrap();
+        apply_rewrites(&[prepare_rewrite(&target, &router, &policy, None).unwrap().unwrap()]).unwrap();
         let mut catalog = read_json_if_exists(&path).unwrap().unwrap();
         let entry = catalog["models"].as_array_mut().unwrap().iter_mut()
             .find(|entry| entry["slug"] == model).unwrap();
@@ -720,7 +845,7 @@ fn desktop_model_capabilities_builtin_62_survive_legacy_policy_and_restart_repai
         config["service_tier"] = toml_edit::value("default");
         fs::write(&config_path, config.to_string()).unwrap();
         // A repeated legacy revision must not prevent local capability upgrades.
-        if let Some(rewrite) = prepare_rewrite(&target, &router, &policy).unwrap() {
+        if let Some(rewrite) = prepare_rewrite(&target, &router, &policy, None).unwrap() {
             apply_rewrites(&[rewrite]).unwrap();
         }
         repair_codex_managed_ultra_target(&config_path, &router, &default_aggregate_login_state(), false).unwrap();

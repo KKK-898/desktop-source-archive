@@ -2,7 +2,7 @@
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { ArrowRight, Check, ChevronDown, LoaderCircle, Plus, Settings2, Trash2, X } from 'lucide-vue-next'
 
-type Group = { providerId: string; providerName: string; groupId: string; groupName: string; models: string[] }
+type Group = { providerId: string; providerName: string; groupId: string; groupName: string; models: string[]; protocol?: GaogeAggregateProtocol }
 const props = defineProps<{ groups: Group[] }>()
 const emit = defineEmits<{ saved: [snapshot: GaogeAggregateSettings] }>()
 const dialogOpen = ref(false)
@@ -31,6 +31,8 @@ const protocols: { value: GaogeAggregateProtocol; label: string }[] = [
   { value: 'responses', label: 'OpenAI Responses' },
   { value: 'chatCompletions', label: 'OpenAI Chat Completions' },
   { value: 'anthropicMessages', label: 'Anthropic Messages' },
+  { value: 'geminiChatCompletions', label: 'Gemini 中转 Chat Completions' },
+  { value: 'geminiGenerateContent', label: 'Gemini GenerateContent' },
 ]
 const groupKey = (group: Pick<Group, 'providerId' | 'groupId'>) => `group:${JSON.stringify([group.providerId, group.groupId])}`
 const providerKey = (id: string) => `provider:${id}`
@@ -49,15 +51,23 @@ const enabledProviders = computed(() => providers.value.filter(provider => provi
 const builtinModelCount = computed(() => props.groups.reduce((count, group) => count + group.models.length, 0))
 const customModelCount = computed(() => enabledProviders.value.reduce((count, provider) => count + provider.models.length, 0))
 const activeModelConfig = computed(() => activeSettings.value?.modelSettings[selectedModel.value] || {})
-const activeMetadata = computed(() => findMetadata(selectedModel.value))
+const catalogMetadata = computed(() => modelCatalog.value.find(item => item.slug === selectedModel.value))
+const lookedUpMetadata = ref<GaogeAggregateModelMetadata | null>(null)
+const metadataRequests = new Map<string, Promise<GaogeAggregateModelMetadata>>()
+const metadataLoading = ref(false)
+const metadataError = ref('')
+const activeMetadata = computed(() => catalogMetadata.value || (lookedUpMetadata.value?.slug === selectedModel.value ? lookedUpMetadata.value : null))
 const activeTitle = computed(() => selectedProvider.value?.name || selectedGroup.value?.groupName || '选择一个接口')
 const busy = computed(() => loading.value || saving.value)
 const keyMustChange = computed(() => {
   const provider = selectedProvider.value
   return Boolean(provider?.keyConfigured && routeChanged(provider))
 })
+function protocolSupportsFast(protocol?: GaogeAggregateProtocol) {
+  return protocol === 'responses' || protocol === 'chatCompletions'
+}
 const fastDescription = computed(() => {
-  if (activeSettings.value?.protocol === 'anthropicMessages') return '该协议不支持映射原生 Fast。'
+  if (!protocolSupportsFast(activeSettings.value?.protocol)) return '该协议不支持映射原生 Fast。'
   if (activeModelConfig.value.fast === 'supported') return '手动声明此模型支持原生 Fast。'
   if (activeModelConfig.value.fast === 'unsupported') return '此模型关闭 Fast。'
   const metadata = activeMetadata.value?.metadata
@@ -66,7 +76,7 @@ const fastDescription = computed(() => {
     const id = typeof value === 'string' ? value : value && typeof value === 'object' && 'id' in value ? value.id : undefined
     return id === 'priority' || id === 'fast'
   })
-  return hasFast ? '内置资料声明支持 Fast；原生模型资料优先。' : '跟随原生模型资料；没有声明时不启用 Fast。'
+  return hasFast ? '模型资料声明支持 Fast。' : '模型资料尚未声明支持 Fast。'
 })
 const effectiveWindow = computed(() => activeModelConfig.value.contextWindow || activeMetadata.value?.contextWindow)
 const compactPreview = computed(() => {
@@ -76,21 +86,33 @@ const compactPreview = computed(() => {
   return `${formatTokens(Math.floor(effectiveWindow.value * percent / 100))} tokens 时压缩`
 })
 function formatTokens(value: number) { return value.toLocaleString('en-US') }
-function canonical(model: string) {
-  const name = model.trim().toLowerCase().replaceAll('_', '-')
-  return ({ k3: 'kimi-k3', 'gpt-5.6': 'gpt-5.6-sol', 'gpt-6': 'gpt-6-sol', 'grok-4.5-latest': 'grok-4.5', 'grok-build-latest': 'grok-4.5' } as Record<string, string>)[name] || name
-}
-function findMetadata(model: string) {
-  const exact = model.trim().toLowerCase()
-  const normalized = canonical(model)
-  return modelCatalog.value.find(item => item.slug.toLowerCase() === exact)
-    || modelCatalog.value.find(item => item.slug.toLowerCase() === normalized)
-    || modelCatalog.value.find(item => normalized.startsWith(`${item.slug.toLowerCase()}-`) && /^(?:\d{8}|\d{4}-\d{2}-\d{2})$/.test(normalized.slice(item.slug.length + 1)))
-}
+watch([dialogOpen, selectedModel, snapshot], async ([open, model], _, onCleanup) => {
+  let current = true
+  onCleanup(() => { current = false })
+  lookedUpMetadata.value = null
+  metadataLoading.value = false
+  metadataError.value = ''
+  if (!open || !model || catalogMetadata.value || !window.gaogeDesktop?.getAggregateModelMetadata) return
+  metadataLoading.value = true
+  let lookup = metadataRequests.get(model)
+  if (!lookup) {
+    lookup = window.gaogeDesktop.getAggregateModelMetadata(model)
+    metadataRequests.set(model, lookup)
+  }
+  try {
+    const result = await lookup
+    if (current) lookedUpMetadata.value = result
+  } catch (cause) {
+    if (metadataRequests.get(model) === lookup) metadataRequests.delete(model)
+    if (current) metadataError.value = errorMessage(cause)
+  } finally {
+    if (current) metadataLoading.value = false
+  }
+})
 function mergeGroups() {
   for (const group of props.groups) {
     if (!draftGroups.value.some(item => groupKey(item) === groupKey(group))) {
-      draftGroups.value.push({ providerId: group.providerId, groupId: group.groupId, protocol: 'responses', modelSettings: {} })
+      draftGroups.value.push({ providerId: group.providerId, groupId: group.groupId, protocol: group.protocol || 'responses', modelSettings: {} })
     }
   }
   ensureSelection()
@@ -121,6 +143,7 @@ function toggleProvider() {
   notice.value = selectedProvider.value.enabled ? '接口已启用，保存后重新写入聚合生效。' : '接口已停用，配置与密钥保留；保存后重新写入聚合生效。'
 }
 function applySnapshot(value: GaogeAggregateSettings) {
+  metadataRequests.clear()
   const initialLoad = !snapshot.value
   snapshot.value = copy(value)
   draftGroups.value = copy(value.groups || [])
@@ -162,7 +185,7 @@ function closeDialog() {
 function trapFocus(event: KeyboardEvent) {
   if (event.key === 'Escape') { event.preventDefault(); closeDialog(); return }
   if (event.key !== 'Tab' || !dialog.value) return
-  const elements = [...dialog.value.querySelectorAll<HTMLElement>('button:not(:disabled), input:not(:disabled), select:not(:disabled), [tabindex="0"]')].filter(element => element.getClientRects().length)
+  const elements = [...dialog.value.querySelectorAll<HTMLElement>('button:not(:disabled), input:not(:disabled), select:not(:disabled), [tabindex="0"]')].filter(element => element.tabIndex >= 0 && element.getClientRects().length)
   const first = elements[0], last = elements.at(-1)
   if (!first || !last) return
   if (event.shiftKey && (document.activeElement === first || document.activeElement === dialog.value)) { event.preventDefault(); last.focus() }
@@ -193,12 +216,12 @@ function resetModel() {
 }
 function protocolChanged() {
   const settings = activeSettings.value
-  if (settings?.protocol !== 'anthropicMessages') return
+  if (!settings || protocolSupportsFast(settings.protocol)) return
   let changed = false
   for (const config of Object.values(settings.modelSettings)) {
     if (config.fast === 'supported') { config.fast = 'unsupported'; changed = true }
   }
-  if (changed) notice.value = 'Anthropic 协议不支持原生 Fast，已关闭这些模型的 Fast。'
+  if (changed) notice.value = '当前协议不支持原生 Fast，已关闭这些模型的 Fast。'
 }
 function routeChanged(provider: GaogeAggregateExternalProvider) {
   const original = snapshot.value?.providers.find(item => item.id === provider.id)
@@ -254,7 +277,7 @@ function validateConfigs(settings: { protocol: GaogeAggregateProtocol; modelSett
     if (window != null && (!Number.isInteger(window) || window < 1024 || window > 100_000_000)) throw new Error(`${label} / ${model}：窗口须为 1,024 到 100,000,000 的整数。`)
     const percent = config.autoCompactPercent
     if (percent != null && (!Number.isInteger(percent) || percent < 10 || percent > 100)) throw new Error(`${label} / ${model}：自动压缩须为 10 到 100 的整数。`)
-    if (settings.protocol === 'anthropicMessages' && config.fast === 'supported') throw new Error(`${label}：Anthropic 协议不支持原生 Fast。`)
+    if (!protocolSupportsFast(settings.protocol) && config.fast === 'supported') throw new Error(`${label}：当前协议不支持原生 Fast。`)
   }
 }
 function savePayload(): Pick<GaogeAggregateSettings, 'groups' | 'providers'> {
@@ -303,8 +326,7 @@ onMounted(loadSettings)
   </section>
   <Teleport to="body">
     <div v-if="dialogOpen" class="aggregate-settings-overlay" @click.self="closeDialog">
-      <section ref="dialog" class="aggregate-settings-dialog" role="dialog" aria-modal="true" aria-labelledby="aggregate-settings-title" tabindex="-1" @keydown="trapFocus">
-        <header class="aggregate-settings-head"><div><p class="aggregate-settings-eyebrow">AGGREGATE</p><h2 id="aggregate-settings-title">聚合模型</h2></div><button class="aggregate-icon-button" type="button" aria-label="关闭模型设置" :disabled="saving" @click="closeDialog"><X :size="20" /></button></header>
+      <section ref="dialog" class="aggregate-settings-dialog" role="dialog" aria-modal="true" aria-label="聚合模型" tabindex="-1" @keydown="trapFocus">
         <div class="aggregate-source-bar">
           <div class="aggregate-source-tabs" role="tablist" aria-label="聚合来源" @keydown="sourceKeydown">
             <button id="aggregate-source-builtin" type="button" role="tab" :aria-selected="selectedSource === 'builtin'" aria-controls="aggregate-source-panel" :tabindex="selectedSource === 'builtin' ? 0 : -1" :disabled="saving" @click="selectSource('builtin')">内置聚合<span>{{ groups.length }}</span></button>
@@ -333,11 +355,22 @@ onMounted(loadSettings)
                 <div class="aggregate-model-select-row"><label class="aggregate-field"><span>模型 <small>{{ activeModels.length }} 个</small></span><select v-model="selectedModel" aria-label="模型" :disabled="saving || !activeModels.length"><option v-if="!activeModels.length" value="">尚未添加模型</option><option v-for="model in activeModels" :key="model" :value="model">{{ model }}</option></select></label><button v-if="selectedProvider && selectedModel" class="aggregate-icon-button danger aggregate-remove-model" type="button" aria-label="移除此模型" :disabled="saving" @click="removeModel"><Trash2 :size="16" /></button></div>
                 <div v-if="selectedProvider" class="aggregate-add-model"><input v-model="manualModel" aria-label="新模型 ID" placeholder="输入模型 ID" list="aggregate-model-suggestions" spellcheck="false" :disabled="saving" @keydown.enter.prevent="addModel" /><button class="aggregate-subtle-button" type="button" :disabled="saving || !manualModel.trim()" @click="addModel"><Plus :size="15" />添加</button><datalist id="aggregate-model-suggestions"><option v-for="item in modelCatalog" :key="item.slug" :value="item.slug" /></datalist></div>
                 <template v-if="selectedModel">
-                  <div class="aggregate-model-source"><span :class="['aggregate-source-dot', { pending: !activeMetadata?.contextWindow }]" /><div><strong>{{ activeMetadata?.contextWindow ? `自动资料 · ${formatTokens(activeMetadata.contextWindow)} tokens` : '自动资料 · 待配置' }}</strong><span>{{ activeMetadata ? `来源：${activeMetadata.source} · CodexPlusPlus` : '没有已知窗口，填写后将单独应用于此模型。' }}</span></div><span v-if="activeModelConfig.contextWindow" class="aggregate-manual-badge">已手动设置</span></div>
+                  <div class="aggregate-model-source">
+                    <span :class="['aggregate-source-dot', { pending: !effectiveWindow }]" />
+                    <div>
+                      <strong v-if="activeModelConfig.contextWindow">手动窗口 · {{ formatTokens(activeModelConfig.contextWindow) }} tokens</strong>
+                      <strong v-else-if="activeMetadata?.contextWindow">自动资料 · {{ formatTokens(activeMetadata.contextWindow) }} tokens</strong>
+                      <strong v-else>自动资料 · {{ metadataLoading ? '读取中' : metadataError ? '读取失败' : '待配置' }}</strong>
+                      <span v-if="activeMetadata?.contextWindow">{{ activeModelConfig.contextWindow ? `自动窗口 ${formatTokens(activeMetadata.contextWindow)} tokens · ` : '' }}来源：{{ activeMetadata.source }}</span>
+                      <span v-else-if="metadataError">{{ metadataError }}</span>
+                      <span v-else-if="!metadataLoading">{{ activeModelConfig.contextWindow ? '此设置仅应用于本分组或接口的当前模型。' : '没有已知窗口，填写后将单独应用于此模型。' }}</span>
+                    </div>
+                    <span v-if="activeModelConfig.contextWindow" class="aggregate-manual-badge">已手动设置</span>
+                  </div>
                   <div class="aggregate-model-fields">
                     <label class="aggregate-field"><span>上下文窗口 <small>tokens</small></span><input :value="activeModelConfig.contextWindow ?? ''" aria-label="上下文窗口" type="number" min="1024" max="100000000" step="1" :placeholder="activeMetadata?.contextWindow ? String(activeMetadata.contextWindow) : '待配置'" :disabled="saving" @input="setNumber('contextWindow', $event)" /><small>{{ activeModelConfig.contextWindow ? '使用手动窗口' : activeMetadata?.contextWindow ? '留空跟随自动资料' : '填写供应商支持的窗口大小' }}</small></label>
                     <label class="aggregate-field"><span>自动压缩 <small>%</small></span><input :value="activeModelConfig.autoCompactPercent ?? ''" aria-label="自动压缩比例" type="number" min="10" max="100" step="1" placeholder="自动" :disabled="saving" @input="setNumber('autoCompactPercent', $event)" /><small>{{ compactPreview }}</small></label>
-                    <label class="aggregate-field full"><span>原生 Fast</span><select :value="activeModelConfig.fast || 'inherit'" aria-label="原生 Fast" :disabled="saving" @change="setFast"><option value="inherit">自动识别</option><option value="supported" :disabled="activeSettings.protocol === 'anthropicMessages'">支持</option><option value="unsupported">不支持</option></select><small>{{ fastDescription }}</small></label>
+                    <label class="aggregate-field full"><span>原生 Fast</span><select :value="activeModelConfig.fast || 'inherit'" aria-label="原生 Fast" :disabled="saving" @change="setFast"><option value="inherit">自动识别</option><option value="supported" :disabled="!protocolSupportsFast(activeSettings.protocol)">支持</option><option value="unsupported">不支持</option></select><small>{{ fastDescription }}</small></label>
                   </div>
                   <button class="aggregate-reset-button" type="button" :disabled="saving" @click="resetModel">恢复此模型的自动设置</button>
                 </template>
@@ -347,104 +380,142 @@ onMounted(loadSettings)
           </main>
         </div>
         <div v-if="error || notice" :class="['aggregate-settings-feedback', { error: Boolean(error) }]" :role="error ? 'alert' : 'status'"><Check v-if="!error" :size="15" />{{ error || notice }}</div>
-        <footer class="aggregate-settings-footer"><p>点击开始／重新写入聚合后生效</p><div><button class="aggregate-subtle-button" type="button" :disabled="saving" @click="closeDialog">关闭</button><button class="aggregate-save-button" type="button" :disabled="busy || !snapshot" @click="saveSettings"><LoaderCircle v-if="saving" :size="15" class="is-spinning" />{{ saving ? '保存中' : '保存设置' }}</button></div></footer>
+        <footer class="aggregate-settings-footer"><p>点击开始／重新写入聚合后生效</p><div><button class="aggregate-subtle-button" type="button" :disabled="saving" @click="closeDialog"><X :size="15" aria-hidden="true" />关闭</button><button class="aggregate-save-button" type="button" :disabled="busy || !snapshot" @click="saveSettings"><LoaderCircle v-if="saving" :size="15" class="is-spinning" />{{ saving ? '保存中' : '保存设置' }}</button></div></footer>
       </section>
     </div>
   </Teleport>
 </template>
 
 <style scoped>
-.aggregate-settings-card { display: flex; align-items: center; gap: 15px; flex-wrap: wrap; padding: 21px 24px; border: 1px solid #e7ebef; border-radius: 18px; background: #fff; color: #17212f; }
-.aggregate-settings-icon { width: 42px; height: 42px; display: grid; place-items: center; border: 1px solid #e6edf1; border-radius: 12px; color: #4e6a7c; background: #f8fafb; }
+/* The app sets data-theme on html, so these colors reach the dialog teleported to body. */
+.aggregate-settings-card,
+.aggregate-settings-overlay {
+  color-scheme: light;
+  --agg-surface: #fff;
+  --agg-inset: #f5f7fa;
+  --agg-hover: #ebf0f5;
+  --agg-text: #17212f;
+  --agg-muted: #526274;
+  --agg-border: #e3e7ee;
+  --agg-control-border: #aab6c4;
+  --agg-accent: #0e7490;
+  --agg-success: #167454;
+  --agg-danger: #ad3045;
+  --agg-warning: #925b12;
+  --agg-scrim: rgb(15 23 42 / 35%);
+  --agg-shadow: rgb(15 23 42 / 20%);
+  --agg-accent-soft: color-mix(in srgb, var(--agg-accent) 12%, var(--agg-surface));
+  --agg-accent-border: color-mix(in srgb, var(--agg-accent) 55%, var(--agg-border));
+  --agg-success-soft: color-mix(in srgb, var(--agg-success) 10%, var(--agg-surface));
+  --agg-danger-soft: color-mix(in srgb, var(--agg-danger) 10%, var(--agg-surface));
+  --agg-danger-border: color-mix(in srgb, var(--agg-danger) 40%, var(--agg-border));
+}
+html[data-theme="dark"] .aggregate-settings-card,
+html[data-theme="dark"] .aggregate-settings-overlay {
+  color-scheme: dark;
+  --agg-surface: #151b25;
+  --agg-inset: #111720;
+  --agg-hover: #202b39;
+  --agg-text: #f8fafc;
+  --agg-muted: #a8b3c2;
+  --agg-border: #29313d;
+  --agg-control-border: #536278;
+  --agg-accent: #67e8f9;
+  --agg-success: #6ee7b7;
+  --agg-danger: #fda4af;
+  --agg-warning: #fbbf24;
+  --agg-scrim: rgb(3 7 14 / 64%);
+  --agg-shadow: rgb(0 0 0 / 45%);
+}
+.aggregate-settings-card { display: flex; align-items: center; gap: 15px; flex-wrap: wrap; padding: 21px 24px; border: 1px solid var(--agg-border); border-radius: 18px; background: radial-gradient(circle at 12% 0%, var(--tone-soft, var(--agg-accent-soft)), transparent 34%), var(--agg-surface); color: var(--agg-text); }
+.aggregate-settings-icon { width: 42px; height: 42px; display: grid; place-items: center; border: 1px solid var(--agg-border); border-radius: 12px; color: var(--agg-accent); background: var(--agg-accent-soft); }
 .aggregate-settings-summary { flex: 1; min-width: 200px; }
 .aggregate-settings-summary h3 { margin: 0 0 5px; font-size: 15px; font-weight: 650; }
-.aggregate-settings-summary p { margin: 0; color: #788493; font-size: 12px; line-height: 1.6; }
-.aggregate-settings-count { color: #8993a0; font-size: 12px; }
-.aggregate-settings-open, .aggregate-subtle-button, .aggregate-save-button { display: inline-flex; align-items: center; justify-content: center; gap: 7px; min-height: 36px; padding: 8px 13px; border-radius: 9px; border: 1px solid #e2e7ed; color: #334155; background: white; font: inherit; font-size: 12px; cursor: pointer; transition: background .15s, border-color .15s; }
-.aggregate-settings-open:hover, .aggregate-subtle-button:hover { background: #f7f9fb; border-color: #cad4df; }
-.aggregate-settings-inline-error { flex-basis: 100%; margin: 0; color: #b64646; font-size: 12px; }
+.aggregate-settings-summary p { margin: 0; color: var(--agg-muted); font-size: 12px; line-height: 1.6; }
+.aggregate-settings-count { color: var(--agg-muted); font-size: 12px; }
+.aggregate-settings-open, .aggregate-subtle-button, .aggregate-save-button { display: inline-flex; align-items: center; justify-content: center; gap: 7px; min-height: 36px; padding: 8px 13px; border-radius: 9px; border: 1px solid var(--agg-control-border); color: var(--agg-text); background: var(--agg-surface); font: inherit; font-size: 12px; cursor: pointer; }
+.aggregate-settings-open:hover:not(:disabled), .aggregate-subtle-button:hover:not(:disabled) { background: var(--agg-hover); border-color: var(--agg-accent-border); }
+.aggregate-settings-inline-error { flex-basis: 100%; margin: 0; color: var(--agg-danger); font-size: 12px; }
 .aggregate-settings-inline-error button { border: 0; color: inherit; background: transparent; cursor: pointer; text-decoration: underline; }
-.aggregate-settings-overlay { position: fixed; inset: 0; z-index: 2500; padding: 28px; display: flex; align-items: center; justify-content: center; background: rgba(24,35,48,.35); backdrop-filter: blur(7px); font-family: inherit; color: #17212f; }
-.aggregate-settings-dialog { display: flex; flex-direction: column; width: min(940px,100%); height: min(810px,calc(100dvh - 56px)); background: white; border: 1px solid rgba(255,255,255,.8); border-radius: 22px; box-shadow: 0 28px 90px #0f172a30; overflow: hidden; outline: 0; }
+.aggregate-settings-overlay { position: fixed; inset: 0; z-index: 2500; padding: 28px; display: flex; align-items: center; justify-content: center; background: var(--agg-scrim); backdrop-filter: blur(7px); font-family: inherit; color: var(--agg-text); }
+.aggregate-settings-dialog { display: flex; flex-direction: column; width: min(940px,100%); height: min(720px,calc(100dvh - 56px)); background: var(--agg-surface); border: 1px solid var(--agg-border); border-radius: 22px; box-shadow: 0 28px 90px var(--agg-shadow); overflow: hidden; outline: 0; }
 .aggregate-settings-dialog *, .aggregate-settings-card * { box-sizing: border-box; }
-.aggregate-settings-head { display: flex; align-items: center; justify-content: space-between; padding: 22px 26px 20px; border-bottom: 1px solid #edf0f3; }
-.aggregate-settings-head h2 { margin: 0; font-size: 21px; font-weight: 650; letter-spacing: -.5px; }
-.aggregate-settings-eyebrow { margin: 0 0 5px; color: #8d9aaa; font-size: 9px; letter-spacing: 2px; font-weight: 650; }
-.aggregate-icon-button { display: inline-grid; place-items: center; flex: 0 0 auto; width: 32px; height: 32px; border: 0; border-radius: 8px; color: #8090a0; background: transparent; cursor: pointer; }
-.aggregate-icon-button:hover { background: #f1f5f9; color: #334155; }
-.aggregate-icon-button.danger:hover { color: #bd3f47; background: #fff0f1; }
-.aggregate-source-bar { display: flex; align-items: center; gap: 18px; padding: 14px 25px; border-bottom: 1px solid #edf0f3; }
-.aggregate-source-bar > p { margin: 0; color: #8b96a3; font-size: 11px; }
-.aggregate-source-tabs { display: flex; gap: 4px; padding: 4px; background: #f1f4f7; border-radius: 11px; flex: 0 0 auto; }
-.aggregate-source-tabs button { display: inline-flex; align-items: center; gap: 9px; padding: 8px 14px; color: #768393; background: transparent; border: 1px solid transparent; border-radius: 8px; font: inherit; font-size: 12px; font-weight: 600; cursor: pointer; }
-.aggregate-source-tabs button[aria-selected="true"] { color: #253e51; background: white; border-color: #e4e9ee; box-shadow: 0 1px 3px #253e510a; }
-.aggregate-source-tabs button > span { min-width: 16px; font-size: 10px; color: #91a0ad; font-weight: 400; }
+.aggregate-icon-button { display: inline-grid; place-items: center; flex: 0 0 auto; width: 32px; height: 32px; border: 0; border-radius: 8px; color: var(--agg-muted); background: transparent; cursor: pointer; }
+.aggregate-icon-button:hover { background: var(--agg-hover); color: var(--agg-text); }
+.aggregate-icon-button.danger:hover { color: var(--agg-danger); background: var(--agg-danger-soft); }
+.aggregate-source-bar { display: flex; align-items: center; gap: 18px; padding: 14px 25px; border-bottom: 1px solid var(--agg-border); }
+.aggregate-source-bar > p { margin: 0; color: var(--agg-muted); font-size: 11px; }
+.aggregate-source-tabs { display: flex; gap: 4px; padding: 4px; background: var(--agg-inset); border-radius: 11px; flex: 0 0 auto; }
+.aggregate-source-tabs button { display: inline-flex; align-items: center; gap: 9px; padding: 8px 14px; color: var(--agg-muted); background: transparent; border: 1px solid transparent; border-radius: 8px; font: inherit; font-size: 12px; font-weight: 600; cursor: pointer; }
+.aggregate-source-tabs button[aria-selected="true"] { color: var(--agg-accent); background: var(--agg-accent-soft); border-color: var(--agg-accent-border); }
+.aggregate-source-tabs button[aria-selected="true"] > span { color: inherit; }
+.aggregate-source-tabs button > span { min-width: 16px; font-size: 10px; color: var(--agg-muted); font-weight: 400; }
 .aggregate-provider-actions { display: flex; align-items: center; gap: 9px; flex-shrink: 0; }
-.aggregate-provider-switch { display: inline-flex; align-items: center; gap: 7px; padding: 7px 0; border: 0; background: none; color: #7e8d9a; font: inherit; font-size: 11px; cursor: pointer; }
-.aggregate-switch-track { display: inline-flex; align-items: center; width: 28px; height: 17px; padding: 2px; border-radius: 20px; background: #c6cfd8; }
-.aggregate-switch-track > span { width: 13px; height: 13px; border-radius: 50%; background: white; box-shadow: 0 1px 3px #152c4529; }
-.aggregate-provider-switch[aria-checked="true"] { color: #476b5d; }
-.aggregate-provider-switch[aria-checked="true"] .aggregate-switch-track { background: #608a79; justify-content: flex-end; }
-.aggregate-disabled-note { margin: -8px 0 19px; padding: 10px 12px; border: 1px solid #e8edf1; border-radius: 8px; background: #fafbfc; color: #84909f; font-size: 11px; line-height: 1.6; }
-.aggregate-delete-confirm { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; padding: 12px; margin-bottom: 18px; border: 1px solid #f0dadb; border-radius: 9px; background: #fff9f9; }
-.aggregate-delete-confirm p { margin: 0; font-size: 11px; line-height: 1.6; color: #95515b; }
+.aggregate-provider-switch { display: inline-flex; align-items: center; gap: 7px; padding: 7px 0; border: 0; background: none; color: var(--agg-muted); font: inherit; font-size: 11px; cursor: pointer; }
+.aggregate-switch-track { display: inline-flex; align-items: center; width: 28px; height: 17px; padding: 2px; border-radius: 20px; background: var(--agg-control-border); }
+.aggregate-switch-track > span { width: 13px; height: 13px; border-radius: 50%; background: #fff; }
+.aggregate-provider-switch[aria-checked="true"] { color: var(--agg-success); }
+.aggregate-provider-switch[aria-checked="true"] .aggregate-switch-track { background: var(--agg-success); justify-content: flex-end; }
+.aggregate-disabled-note { margin: -8px 0 19px; padding: 10px 12px; border: 1px solid var(--agg-border); border-radius: 8px; background: var(--agg-inset); color: var(--agg-muted); font-size: 11px; line-height: 1.6; }
+.aggregate-delete-confirm { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; padding: 12px; margin-bottom: 18px; border: 1px solid var(--agg-danger-border); border-radius: 9px; background: var(--agg-danger-soft); }
+.aggregate-delete-confirm p { margin: 0; font-size: 11px; line-height: 1.6; color: var(--agg-danger); }
 .aggregate-delete-confirm > div { display: flex; gap: 7px; margin-left: auto; }
-.aggregate-delete-confirm .danger { color: #b74650; border-color: #edcdd0; }
+.aggregate-delete-confirm .danger { color: var(--agg-danger); border-color: var(--agg-danger-border); }
 .aggregate-settings-body { display: grid; grid-template-columns: 225px minmax(0,1fr); flex: 1; min-height: 0; }
-.aggregate-settings-nav { padding: 20px 15px; background: #f8fafb; border-right: 1px solid #edf0f3; overflow: auto; }
+.aggregate-settings-nav { padding: 20px 15px; background: var(--agg-inset); border-right: 1px solid var(--agg-border); overflow: auto; }
 .aggregate-nav-section { margin-bottom: 22px; }
-.aggregate-nav-section > p, .aggregate-add-provider > label { display: block; margin: 0 9px 9px; color: #8b96a4; font-size: 11px; }
-.aggregate-nav-section > button { display: block; width: 100%; text-align: left; padding: 11px 12px; margin-bottom: 4px; border: 1px solid transparent; border-radius: 9px; color: #5b697a; background: transparent; cursor: pointer; }
-.aggregate-nav-section > button.active { background: #fff; color: #152b3f; border-color: #e1e8ee; box-shadow: 0 2px 4px #182b3d04; }
-.aggregate-nav-section > button:hover { background: #fff; }
-.aggregate-nav-section > button.is-disabled { color: #98a3af; }
-.aggregate-nav-section i { margin-left: 6px; font-style: normal; font-size: 9px; font-weight: 400; color: #9ca6b2; }
+.aggregate-nav-section > p, .aggregate-add-provider > label { display: block; margin: 0 9px 9px; color: var(--agg-muted); font-size: 11px; }
+.aggregate-nav-section > button { display: block; width: 100%; text-align: left; padding: 11px 12px; margin-bottom: 4px; border: 1px solid transparent; border-radius: 9px; color: var(--agg-muted); background: transparent; cursor: pointer; }
+.aggregate-nav-section > button.active { background: var(--agg-accent-soft); color: var(--agg-accent); border-color: var(--agg-accent-border); }
+.aggregate-nav-section > button:not(.active):hover { background: var(--agg-hover); }
+.aggregate-nav-section > button.is-disabled { color: var(--agg-muted); }
+.aggregate-nav-section i { margin-left: 6px; font-style: normal; font-size: 9px; font-weight: 400; color: var(--agg-muted); }
 .aggregate-nav-section strong { display: block; font-size: 12px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.aggregate-nav-section span { display: block; color: #8c97a4; font-size: 10px; margin-top: 4px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.aggregate-nav-section span { display: block; color: var(--agg-muted); font-size: 10px; margin-top: 4px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .aggregate-add-provider { display: grid; gap: 8px; padding-top: 2px; }
 .aggregate-add-provider > label { margin-bottom: 0; }
-.aggregate-add-provider > select { width: 100%; min-width: 0; height: 36px; padding: 7px; border: 1px solid #e0e6ed; border-radius: 8px; color: #526273; background: white; font: inherit; font-size: 11px; }
+.aggregate-add-provider > select { width: 100%; min-width: 0; height: 36px; padding: 7px; border: 1px solid var(--agg-control-border); border-radius: 8px; color: var(--agg-muted); background: var(--agg-surface); font: inherit; font-size: 11px; }
 .aggregate-settings-main { padding: 25px 30px 24px; overflow: auto; min-width: 0; }
 .aggregate-editor-heading { display: flex; justify-content: space-between; align-items: flex-start; gap: 10px; margin-bottom: 23px; }
 .aggregate-editor-heading h3 { margin: 0 0 6px; font-size: 17px; font-weight: 650; overflow-wrap: anywhere; }
-.aggregate-editor-heading p { margin: 0; color: #8b96a3; font-size: 11px; }
+.aggregate-editor-heading p { margin: 0; color: var(--agg-muted); font-size: 11px; }
 .aggregate-connection-fields, .aggregate-model-fields { display: grid; grid-template-columns: minmax(0,1fr) minmax(0,1fr); gap: 16px; }
 .aggregate-field { display: flex; flex-direction: column; gap: 7px; min-width: 0; }
 .aggregate-field.full { grid-column: 1/-1; }
-.aggregate-field > span { display: flex; align-items: center; gap: 7px; font-size: 12px; font-weight: 500; color: #405064; }
-.aggregate-field small { color: #96a0ad; font-size: 10px; font-weight: 400; line-height: 1.6; }
-.aggregate-field input, .aggregate-field select, .aggregate-add-model input { width: 100%; min-width: 0; height: 38px; padding: 9px 11px; border: 1px solid #dfe5eb; border-radius: 8px; outline: 0; color: #26384a; background: white; font: inherit; font-size: 12px; transition: border-color .15s, box-shadow .15s; }
-.aggregate-field input::placeholder, .aggregate-add-model input::placeholder { color: #a8b1be; }
-.aggregate-field input:focus, .aggregate-field select:focus, .aggregate-add-model input:focus, .aggregate-add-provider select:focus { border-color: #8eaebe; box-shadow: 0 0 0 3px #8eaebe16; outline: none; }
-.aggregate-field .aggregate-key-warning { color: #b47732; }
-.aggregate-model-section { margin-top: 26px; padding-top: 23px; border-top: 1px solid #edf0f3; }
+.aggregate-field > span { display: flex; align-items: center; gap: 7px; font-size: 12px; font-weight: 500; color: var(--agg-text); }
+.aggregate-field small { color: var(--agg-muted); font-size: 10px; font-weight: 400; line-height: 1.6; }
+.aggregate-field input, .aggregate-field select, .aggregate-add-model input { width: 100%; min-width: 0; height: 38px; padding: 9px 11px; border: 1px solid var(--agg-control-border); border-radius: 8px; outline: 0; color: var(--agg-text); background: var(--agg-surface); font: inherit; font-size: 12px; transition: border-color .15s, box-shadow .15s; }
+.aggregate-field input::placeholder, .aggregate-add-model input::placeholder { color: var(--agg-muted); }
+.aggregate-field input:focus, .aggregate-field select:focus, .aggregate-add-model input:focus, .aggregate-add-provider select:focus { border-color: var(--agg-accent); box-shadow: 0 0 0 3px var(--agg-accent-soft); outline: none; }
+.aggregate-field .aggregate-key-warning { color: var(--agg-warning); }
+.aggregate-model-section { margin-top: 26px; padding-top: 23px; border-top: 1px solid var(--agg-border); }
 .aggregate-model-select-row { display: flex; align-items: flex-end; gap: 8px; }
 .aggregate-model-select-row > label { flex: 1; }
 .aggregate-remove-model { margin-bottom: 3px; }
 .aggregate-add-model { display: flex; gap: 8px; margin-top: 10px; }
 .aggregate-add-model > button { white-space: nowrap; }
-.aggregate-model-source { display: flex; align-items: center; gap: 10px; padding: 14px 12px; margin: 16px 0 20px; border-radius: 9px; background: #f6f9fa; }
-.aggregate-source-dot { width: 6px; height: 6px; border-radius: 50%; background: #4f9e8d; flex: 0 0 auto; }
-.aggregate-source-dot.pending { background: #b6bec9; }
+.aggregate-model-source { display: flex; align-items: center; gap: 10px; padding: 14px 12px; margin: 16px 0 20px; border-radius: 9px; background: var(--agg-inset); }
+.aggregate-source-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--agg-success); flex: 0 0 auto; }
+.aggregate-source-dot.pending { background: var(--agg-control-border); }
 .aggregate-model-source > div { flex: 1; min-width: 0; }
-.aggregate-model-source strong { display: block; color: #506474; font-size: 11px; font-weight: 550; }
-.aggregate-model-source div > span { display: block; margin-top: 4px; color: #929eaa; font-size: 10px; line-height: 1.5; }
-.aggregate-manual-badge { color: #587e91; font-size: 9px; white-space: nowrap; }
-.aggregate-reset-button { display: inline-block; margin-top: 16px; padding: 0; border: 0; color: #8798a8; background: transparent; font: inherit; font-size: 11px; cursor: pointer; }
-.aggregate-reset-button:hover { color: #3e7288; }
-.aggregate-settings-empty { display: flex; height: 100%; min-height: 210px; align-items: center; justify-content: center; flex-direction: column; color: #9aa8b5; text-align: center; }
-.aggregate-settings-empty h3 { font-size: 15px; font-weight: 550; color: #617485; margin: 16px 0 7px; }
+.aggregate-model-source strong { display: block; color: var(--agg-muted); font-size: 11px; font-weight: 550; }
+.aggregate-model-source div > span { display: block; margin-top: 4px; color: var(--agg-muted); font-size: 10px; line-height: 1.5; }
+.aggregate-manual-badge { color: var(--agg-accent); font-size: 9px; white-space: nowrap; }
+.aggregate-reset-button { display: inline-block; margin-top: 16px; padding: 0; border: 0; color: var(--agg-muted); background: transparent; font: inherit; font-size: 11px; cursor: pointer; }
+.aggregate-reset-button:hover { color: var(--agg-accent); }
+.aggregate-settings-empty { display: flex; height: 100%; min-height: 210px; align-items: center; justify-content: center; flex-direction: column; color: var(--agg-muted); text-align: center; }
+.aggregate-settings-empty h3 { font-size: 15px; font-weight: 550; color: var(--agg-muted); margin: 16px 0 7px; }
 .aggregate-settings-empty p { font-size: 11px; margin: 0 0 15px; }
-.aggregate-settings-feedback { display: flex; gap: 8px; align-items: center; margin: 0 24px 14px; padding: 11px 13px; border-radius: 9px; color: #477d6c; background: #f0f8f4; font-size: 11px; line-height: 1.6; }
-.aggregate-settings-feedback.error { color: #b34148; background: #fff3f4; }
-.aggregate-settings-footer { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 17px 24px; border-top: 1px solid #edf0f3; }
-.aggregate-settings-footer > p { margin: 0; color: #96a0ad; font-size: 10px; }
+.aggregate-settings-feedback { display: flex; gap: 8px; align-items: center; margin: 0 24px 14px; padding: 11px 13px; border-radius: 9px; color: var(--agg-success); background: var(--agg-success-soft); font-size: 11px; line-height: 1.6; }
+.aggregate-settings-feedback.error { color: var(--agg-danger); background: var(--agg-danger-soft); }
+.aggregate-settings-footer { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 17px 24px; border-top: 1px solid var(--agg-border); }
+.aggregate-settings-footer > p { margin: 0; color: var(--agg-muted); font-size: 10px; }
 .aggregate-settings-footer > div { display: flex; gap: 9px; flex: 0 0 auto; }
-.aggregate-save-button { color: white; background: #253e51; border-color: #253e51; min-width: 88px; }
-.aggregate-save-button:hover { background: #34566d; }
+.aggregate-save-button { color: #fff; background: linear-gradient(135deg, #0e7490, #2563eb); border-color: transparent; min-width: 88px; }
+.aggregate-save-button:hover:not(:disabled) { background: linear-gradient(135deg, #155e75, #1d4ed8); }
 .aggregate-settings-dialog button:disabled, .aggregate-settings-card button:disabled { opacity: .5; cursor: default; }
 .aggregate-settings-dialog input:disabled, .aggregate-settings-dialog select:disabled { opacity: .65; }
-.aggregate-settings-dialog button:focus-visible, .aggregate-settings-card button:focus-visible { outline: 2px solid #688fa6; outline-offset: 3px; }
+.aggregate-settings-dialog button:focus-visible, .aggregate-settings-card button:focus-visible { outline: 2px solid var(--agg-accent); outline-offset: 3px; }
 .is-spinning { animation: aggregate-spin 1s linear infinite; }
 @keyframes aggregate-spin { to { transform: rotate(360deg); } }
 @media(max-width:700px) {
@@ -453,12 +524,11 @@ onMounted(loadSettings)
   .aggregate-settings-summary { min-width: 170px; }
   .aggregate-settings-overlay { padding: 12px; }
   .aggregate-settings-dialog { height: calc(100dvh - 24px); border-radius: 17px; }
-  .aggregate-settings-head { padding: 18px 20px; }
   .aggregate-source-bar { padding: 11px 16px; flex-wrap: wrap; gap: 8px; }
   .aggregate-source-bar > p { flex-basis: 100%; padding-left: 4px; font-size: 10px; }
   .aggregate-editor-heading { flex-wrap: wrap; }
   .aggregate-settings-body { grid-template-columns: 1fr; grid-template-rows: auto minmax(0,1fr); }
-  .aggregate-settings-nav { display: flex; gap: 12px; max-height: 180px; padding: 12px; border-right: 0; border-bottom: 1px solid #edf0f3; }
+  .aggregate-settings-nav { display: flex; gap: 12px; max-height: 180px; padding: 12px; border-right: 0; border-bottom: 1px solid var(--agg-border); }
   .aggregate-nav-section { min-width: 150px; max-width: 190px; margin-bottom: 0; }
   .aggregate-add-provider { min-width: 155px; align-self: start; }
   .aggregate-settings-main { padding: 20px; }

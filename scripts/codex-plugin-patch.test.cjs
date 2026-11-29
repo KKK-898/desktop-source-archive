@@ -527,7 +527,7 @@ test('official restoration and optional CDP features degrade while required guar
   assert.ok(launchStart >= 0 && launchEnd > launchStart)
   const launch = rust.slice(launchStart, launchEnd)
   assert.match(launch, /let api_coding_mode_requested = codex_api_coding_mode_enabled\(\);/)
-  assert.match(launch, /let runtime_requested = [\s\S]*?\|\| api_coding_mode_requested\s*\|\| codex_account_balance_enabled\(\);/)
+  assert.match(launch, /let runtime_requested = [\s\S]*?\|\| api_coding_mode_requested\s*\|\| codex_account_balance_enabled\(\)\s*\|\| mobile_connection::desktop_bridge_requested\(\);/)
   const failureBranches = [...launch.matchAll(
     /Err\(error\) => \{\s*disable_shared_codex_enhancements\(&mut preparation, &error\);([\s\S]*?)\n        \}/g,
   )]
@@ -652,8 +652,8 @@ test('provider latency check probes the selected model instead of trusting the m
   const latency = rust.slice(start, end)
 
   assert.match(latency, /"responses"/)
-  assert.match(latency, /"model": model/)
-  assert.match(latency, /"store": false/)
+  assert.match(latency, /"model"\s*:\s*model\b/)
+  assert.match(latency, /"store"\s*:\s*false\b/)
   assert.match(latency, /payload\.get\("error"\)/)
   assert.doesNotMatch(latency, /fetch_provider_models\s*\(/)
 })

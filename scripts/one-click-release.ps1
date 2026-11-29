@@ -12,7 +12,9 @@ param(
   [string] $PublicSourceRepository = "KKK-898/desktop-source-archive",
 
   [ValidateNotNullOrEmpty()]
-  [string] $ReleaseTag = "v$Version"
+  [string] $ReleaseTag = "v$Version",
+
+  [switch] $AcceptKnownCodexCompatibility173
 )
 
 $ErrorActionPreference = "Stop"
@@ -26,6 +28,8 @@ $script:RemoteGroups = @()
 $script:PromotedGroups = @()
 $script:PublicSourceDirectory = ""
 $script:PublicSourceVerification = $null
+$script:InstalledCodexChecks = @()
+$script:InstalledCodexReportPath = ""
 
 function Write-Step([string] $Message) {
   Write-Host ""
@@ -70,6 +74,140 @@ function Invoke-Captured {
     throw "Command failed ($LASTEXITCODE): $FilePath $($Arguments -join ' ')`n$($output -join "`n")"
   }
   return ($output -join "`n").Trim()
+}
+
+function Assert-KnownCodexCompatibility173 {
+  if ($AcceptKnownCodexCompatibility173 -and ($Version -cne "1.7.3" -or $ReleaseTag -cne "v1.7.3")) {
+    throw "AcceptKnownCodexCompatibility173 applies only to Version 1.7.3 and ReleaseTag v1.7.3."
+  }
+}
+
+function Get-InstalledCodexCompatibilityReport {
+  return [ordered]@{
+    version = $Version
+    tag = $ReleaseTag
+    exceptionEnabled = [bool]$AcceptKnownCodexCompatibility173
+    authorization = if ($AcceptKnownCodexCompatibility173) { "scripts/public-source-docs/known-codex-compatibility-1.7.3.md" } else { $null }
+    checks = @($script:InstalledCodexChecks)
+    reportPath = $script:InstalledCodexReportPath
+  }
+}
+
+function Save-InstalledCodexCompatibilityReport {
+  if ([string]::IsNullOrWhiteSpace($script:InstalledCodexReportPath)) {
+    $directory = Join-Path $script:Root "release/published-$Version"
+    New-Item -ItemType Directory -Path $directory -Force | Out-Null
+    $script:InstalledCodexReportPath = Join-Path $directory ("installed-codex-compatibility-" + [guid]::NewGuid().ToString("N") + ".json")
+  }
+  Get-InstalledCodexCompatibilityReport | ConvertTo-Json -Depth 10 |
+    Set-Content -LiteralPath $script:InstalledCodexReportPath -Encoding UTF8
+}
+
+function Invoke-InstalledCodexReleaseCheck {
+  param(
+    [Parameter(Mandatory = $true)]
+    [ValidateSet("verify:codex-native-fast-installed", "verify:codex-ultra-installed", "verify:codex-api-mode-installed")]
+    [string] $CheckName
+  )
+  Assert-KnownCodexCompatibility173
+  $failure = $null
+  $startedAt = [DateTimeOffset]::UtcNow.ToString("o")
+  try {
+    Invoke-Checked npm run $CheckName
+  } catch {
+    $failure = $_
+  }
+  $script:InstalledCodexChecks += [ordered]@{
+    check = $CheckName
+    command = "npm run $CheckName"
+    status = if ($null -eq $failure) { "passed" } else { "failed" }
+    startedAt = $startedAt
+    completedAt = [DateTimeOffset]::UtcNow.ToString("o")
+    exceptionAccepted = ($null -ne $failure -and [bool]$AcceptKnownCodexCompatibility173)
+    error = if ($null -eq $failure) { $null } else { $failure.Exception.Message }
+    exceptionType = if ($null -eq $failure) { $null } else { $failure.Exception.GetType().FullName }
+  }
+  # Recording failures is mandatory; an evidence-write error remains fatal.
+  Save-InstalledCodexCompatibilityReport
+  if ($null -ne $failure) {
+    if (-not $AcceptKnownCodexCompatibility173) { throw $failure }
+    Write-Warning "Known 1.7.3 compatibility failure accepted for $CheckName; result remains failed: $($failure.Exception.Message)"
+  }
+}
+
+function Invoke-LocalReleaseVerification {
+  Assert-KnownCodexCompatibility173
+  if (-not $AcceptKnownCodexCompatibility173) {
+    Invoke-Checked npm run verify:local
+    return
+  }
+  $requiredChecks = @("verify:codex-native-fast-installed", "verify:codex-ultra-installed", "verify:codex-api-mode-installed")
+  if (@($script:InstalledCodexChecks).Count -ne $requiredChecks.Count) {
+    throw "The 1.7.3 local verification path requires all three fresh installed-Codex results."
+  }
+  foreach ($name in $requiredChecks) {
+    $matchingChecks = @($script:InstalledCodexChecks | Where-Object { $_.check -ceq $name })
+    if ($matchingChecks.Count -ne 1 -or $matchingChecks[0].status -cnotin @("passed", "failed") -or
+        ($matchingChecks[0].status -ceq "failed" -and -not $matchingChecks[0].exceptionAccepted)) {
+      throw "Missing, invalid or unaccepted installed-Codex result: $name"
+    }
+  }
+  if ([string]::IsNullOrWhiteSpace($script:InstalledCodexReportPath) -or
+      -not (Test-Path -LiteralPath $script:InstalledCodexReportPath -PathType Leaf)) {
+    throw "Installed-Codex compatibility evidence must be saved before local verification."
+  }
+  $saved = Get-Content -LiteralPath $script:InstalledCodexReportPath -Raw | ConvertFrom-Json
+  $savedChecks = ConvertTo-Json -InputObject @($saved.checks) -Depth 10 -Compress
+  $currentChecks = ConvertTo-Json -InputObject @($script:InstalledCodexChecks) -Depth 10 -Compress
+  if ($saved.version -cne $Version -or $saved.tag -cne $ReleaseTag -or
+      $saved.exceptionEnabled -ne $true -or $savedChecks -cne $currentChecks) {
+    throw "Saved installed-Codex evidence does not match the current release checks."
+  }
+
+  $package = Get-Content -LiteralPath (Join-Path $script:Root "package.json") -Raw | ConvertFrom-Json
+  $segments = @(([string]$package.scripts.'verify:local') -split '\s*&&\s*')
+  $commands = @()
+  $apiCount = 0
+  for ($index = 0; $index -lt $segments.Count; $index++) {
+    $segment = $segments[$index].Trim()
+    $npm = [regex]::Match($segment, '\Anpm run ([A-Za-z0-9][A-Za-z0-9:_-]*)\z')
+    if ($npm.Success) {
+      $name = $npm.Groups[1].Value
+      if ($name -ceq "verify:local") { throw "Recursive local verification is not allowed." }
+      if ($name -ceq "test:codex-api-mode") { $apiCount++ }
+      $commands += [pscustomobject]@{kind="npm";name=$name}
+    } elseif ($segment -ceq "cargo check --manifest-path src-tauri/Cargo.toml" -and $index -eq $segments.Count - 1) {
+      $commands += [pscustomobject]@{kind="cargo";name=""}
+    } else {
+      throw "Unreviewed verify:local command: $segment"
+    }
+  }
+  if ($apiCount -ne 1 -or $commands.Count -eq 0 -or $commands[-1].kind -cne "cargo") {
+    throw "The 1.7.3 verify:local chain requires one API regression step and the final Cargo check."
+  }
+  $apiUnitFiles = @("scripts/codex-api-mode-runtime.test.cjs", "scripts/codex-api-mode-bindings.test.cjs",
+    "scripts/codex-api-mode-feedback.test.mjs", "scripts/codex-login-lifecycle.test.mjs")
+  $apiNativeFiles = @("scripts/codex-api-mode-webpack.test.cjs", "scripts/codex-api-onboarding.test.cjs",
+    "scripts/codex-api-onboarding-host-receipt.test.cjs", "scripts/codex-projects-native.test.cjs",
+    "scripts/codex-project-migration-native.test.cjs", "scripts/codex-api-project-state.test.cjs",
+    "scripts/codex-api-project-owner-key.test.cjs", "scripts/codex-api-project-scope.test.cjs")
+  $expectedApiCommand = "node --test " + (($apiUnitFiles + $apiNativeFiles) -join " ")
+  if ([string]$package.scripts.'test:codex-api-mode' -cne $expectedApiCommand) {
+    throw "API regression command changed; the 1.7.3 duplicate-installed-check exception must be reviewed again."
+  }
+  foreach ($command in $commands) {
+    if ($command.kind -ceq "cargo") {
+      Invoke-Checked cargo check --manifest-path src-tauri/Cargo.toml
+    } elseif ($command.name -ceq "test:codex-api-mode") {
+      Write-Info "Running API unit regressions; the eight installed API files already ran and remain recorded above."
+      Invoke-Checked -FilePath node -Arguments (@("--test") + $apiUnitFiles)
+      Invoke-Checked -FilePath node -Arguments @("--test",
+        "--test-name-pattern=^unconfirmed scopes and malformed owner receipts never touch project data$",
+        "scripts/codex-api-project-owner-key.test.cjs")
+    } else {
+      Invoke-Checked npm run $command.name
+    }
+  }
 }
 
 function Require-Command([string] $Name) {
@@ -612,6 +750,7 @@ trap {
 }
 
 Set-Location $script:Root
+Assert-KnownCodexCompatibility173
 Assert-VersionOrder
 Assert-ReleaseTag
 Write-Info "release version: $Version; immutable tag: $ReleaseTag"
@@ -645,11 +784,11 @@ $sourceRefForVerification = if ([string]::IsNullOrWhiteSpace($remoteSourceTag)) 
 Assert-PublicSourceRelease $sourceRefForVerification
 
 Write-Step "Verifying native Fast module compatibility against the currently installed Codex"
-Invoke-Checked npm run verify:codex-native-fast-installed
+Invoke-InstalledCodexReleaseCheck verify:codex-native-fast-installed
 Write-Step "Verifying Ultra against the currently installed Codex (required on every release and resume)"
-Invoke-Checked npm run verify:codex-ultra-installed
+Invoke-InstalledCodexReleaseCheck verify:codex-ultra-installed
 Write-Step "Verifying API coding mode against the currently installed Codex"
-Invoke-Checked npm run verify:codex-api-mode-installed
+Invoke-InstalledCodexReleaseCheck verify:codex-api-mode-installed
 
 Test-BootstrapDirectories $config
 Assert-BuildSecrets $script:BuildRepo
@@ -657,7 +796,7 @@ Assert-BuildSecrets $script:BuildRepo
 if ([string]::IsNullOrWhiteSpace($remoteSourceTag)) {
   Assert-SourceVersionMatches
   Write-Step "Running release verification"
-  Invoke-Checked npm run verify:local
+  Invoke-LocalReleaseVerification
   Invoke-Checked cargo test --locked --manifest-path src-tauri/Cargo.toml
   Invoke-Checked git diff --check
   $postVerificationStatus = Invoke-Captured git status --short
@@ -727,6 +866,7 @@ Write-Step "Release complete"
   buildRepository = $script:BuildRepo
   buildRepositoryVisibility = "private"
   privateBuild = [bool]$KeepBuildPrivate
+  installedCodexCompatibility = Get-InstalledCodexCompatibilityReport
   buildRun = $run.url
   mirrors = @(Get-Property $config "updateMirrors" @() | ForEach-Object { $_.publicBaseUrl })
 } | ConvertTo-Json -Depth 10

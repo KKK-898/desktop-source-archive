@@ -12,7 +12,7 @@ from bridge.features.auth.auth import password_record
 from bridge.features.network.shared_relay import Controller, Connector
 from bridge.features.network.deployment import account_relay_url
 from bridge.features.notifications.channels import read_json, write_json
-from bridge.resources import project_root
+from bridge.resources import project_root, source_text
 from relay.protocol import origin
 
 # Kept as a source-compatible empty default; deployment settings are explicit.
@@ -24,6 +24,7 @@ def self_check():
     import importlib
     from aiohttp import ClientSession
     from bridge.app.service import Bridge
+    from bridge.clients.codex.desktop_cdp import ModernDesktopIPC
     from bridge.api.httpd import GatewayServer
     from bridge.features.notifications.channels import Notifications
     from bridge.features.auth.tls import client_context
@@ -31,7 +32,9 @@ def self_check():
 
     # These are imports only: never construct Bridge, discover applications,
     # inspect processes, open the IPC socket, or read a user's authentication.
-    assert all(callable(value) for value in (Bridge, GatewayServer, Notifications, ClientSession))
+    assert all(callable(value) for value in (Bridge, ModernDesktopIPC, GatewayServer, Notifications, ClientSession))
+    if 'installGaogeMobileDesktop' not in source_text('clients/codex/desktop_runtime.js'):
+        raise ValueError('Missing desktop adapter resource')
     desktop(sys.platform)
     discovery(sys.platform)
     platform_name = {'win32': 'windows', 'darwin': 'macos', 'linux': 'linux'}[sys.platform]

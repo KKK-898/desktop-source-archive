@@ -326,6 +326,7 @@ interface GaogeDesktopCodexModelsRequest {
 
 interface GaogeDesktopCodexModelsResponse {
   models: string[]
+  modelReasoningLevels?: Record<string, string[]>
   baseUrl: string
   endpoint?: string
   latencyMs?: number
@@ -338,7 +339,7 @@ interface GaogeDesktopProviderLatencyRequest {
   apiKey: string
   baseUrl?: string
   model?: string
-  wireApi?: 'responses' | 'messages'
+  wireApi?: 'responses' | 'messages' | 'chatCompletions' | 'geminiChatCompletions' | 'geminiGenerateContent'
 }
 
 interface GaogeDesktopProviderLatencyResponse {
@@ -361,13 +362,14 @@ interface GaogeDesktopCodexRequest {
   modelSelectionMode?: 'upstream' | 'locked'
   modelCatalogSource?: 'upstream' | 'fallback'
   supportedModels?: string[]
+  modelReasoningLevels?: Record<string, string[]>
   mode?: 'relay' | 'official'
   forceApiMode?: boolean
   requireCurrentChatgptAccount?: boolean
   enhanceModelPicker?: boolean
 }
 
-type GaogeAggregateProtocol = 'responses' | 'chatCompletions' | 'anthropicMessages'
+type GaogeAggregateProtocol = 'responses' | 'chatCompletions' | 'anthropicMessages' | 'geminiChatCompletions' | 'geminiGenerateContent'
 interface GaogeAggregateModelConfig {
   contextWindow?: number | null
   autoCompactPercent?: number | null
@@ -403,7 +405,7 @@ interface GaogeAggregatePreset {
 }
 interface GaogeAggregateModelMetadata {
   slug: string
-  provider: string
+  provider?: string
   contextWindow?: number | null
   maxContextWindow?: number | null
   source: string
@@ -423,9 +425,11 @@ interface GaogeDesktopAggregateGroupRequest {
   name: string
   rateText?: string
   platform?: string
+  protocol?: GaogeAggregateProtocol
   apiKey: string
   baseUrl?: string
   models: string[]
+  modelReasoningLevels?: Record<string, string[]>
 }
 
 interface GaogeDesktopAggregateProviderRequest {
@@ -702,6 +706,8 @@ interface GaogeDesktopCodexRouterSettings {
 
 interface GaogeDesktopClaudeRequest {
   apiKey: string
+  groupId?: number
+  modelSupports1m?: Record<string, boolean>
   baseUrl?: string
   model?: string
   sonnetModel?: string
@@ -709,6 +715,23 @@ interface GaogeDesktopClaudeRequest {
   opusModel?: string
   fableModel?: string
   desktopModels?: string[]
+}
+
+interface GaogeClaudeRelayEndpoint {
+  route: 'current' | 'other' | 'none' | 'incomplete' | 'unknown' | 'unsupported'
+  managed: boolean
+  groupId: number | null
+}
+
+interface GaogeClaudeRelayRoutes {
+  baseUrl: string
+  knownBaseUrls: string[]
+}
+
+interface GaogeClaudeRelayStatus {
+  code: GaogeClaudeRelayEndpoint
+  desktop: GaogeClaudeRelayEndpoint
+  sameCredential: boolean
 }
 
 interface GaogeDesktopClaudeResponse {
@@ -725,6 +748,8 @@ interface GaogeDesktopClaudeResponse {
 }
 
 interface GaogeDesktopClaudeDisableResponse {
+  codeDisabled: boolean
+  desktopDisabled: boolean
   settingsPath: string
   backupPath: string | null
   configUpdated: boolean
@@ -1522,6 +1547,7 @@ interface Window {
     getCodexNativeFastStatus?(): Promise<GaogeDesktopCodexNativeFastResult>
     getAggregateLoginStatus?(): Promise<GaogeDesktopAggregateLoginStatus>
     getAggregateModelSettings?(): Promise<GaogeAggregateSettings>
+    getAggregateModelMetadata?(model: string): Promise<GaogeAggregateModelMetadata>
     saveAggregateModelSettings?(request: Pick<GaogeAggregateSettings, 'groups' | 'providers'>): Promise<GaogeAggregateSettings>
     selectImageOutputDir?(): Promise<GaogeDesktopImageOutputDirResponse>
     selectImageReferences?(): Promise<GaogeDesktopImageReferencesResponse>
@@ -1551,8 +1577,9 @@ interface Window {
       callback: (status: { stage: string; message: string; elapsedMs: number }) => void,
     ): () => void
     disableCodexFuelPack(request?: GaogeDesktopCodexDisableRequest): Promise<GaogeDesktopCodexDisableResponse>
+    getClaudeRelayStatus(request: GaogeClaudeRelayRoutes & { keyGroups: Record<string, number> }): Promise<GaogeClaudeRelayStatus>
     configureClaude(request: GaogeDesktopClaudeRequest): Promise<GaogeDesktopClaudeResponse>
-    disableClaudeRelay(): Promise<GaogeDesktopClaudeDisableResponse>
+    disableClaudeRelay(request: GaogeClaudeRelayRoutes): Promise<GaogeDesktopClaudeDisableResponse>
     syncCodexSessions(): Promise<GaogeDesktopSessionSyncResponse>
     setCodexPlugins(request: GaogeDesktopPluginRequest): Promise<GaogeDesktopPluginResponse>
     getCodexPluginsStatus?(): Promise<GaogeDesktopPluginStatus>
@@ -1574,5 +1601,6 @@ interface Window {
       request: GaogeDesktopInvoiceDownloadRequest,
       onProgress?: (status: GaogeDesktopInvoiceDownloadStatus) => void,
     ): Promise<GaogeDesktopInvoiceDownloadResponse>
+    saveInvoiceServiceList?(fileName: string, bytes: Uint8Array): Promise<{ saved: boolean; filePath?: string }>
   }
 }

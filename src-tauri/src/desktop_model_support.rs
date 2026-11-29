@@ -106,6 +106,9 @@ pub(super) fn preserve_nonreasoning_declarations(catalog: &mut Value, targets: &
     for path in codex_model_cache_paths(targets) {
         let Ok(Some(cache)) = read_json_if_exists(&path) else { continue; };
         for source in cache["models"].as_array().into_iter().flatten() {
+            // Generated declarations belong to the provider that supplied them.
+            // A later cache may contain the native entry for the same model.
+            if source["gaogeProviderReasoningLevels"] == true { continue; }
             let Some(id) = source["slug"].as_str() else { continue; };
             if !seen.insert(id.to_string()) { continue; }
             let Some(levels) = source["supported_reasoning_levels"].as_array() else { continue; };
@@ -444,6 +447,8 @@ pub(super) fn mark_login_catalog(
     target: &CodexDirTarget,
     existing: &str,
     catalog: &Value,
+    base_url: &str,
+    api_key: &str,
 ) -> Result<Value, String> {
     let mut next = catalog.clone();
     if catalog.get("gaogeDesktopModelSupport").is_none() {
@@ -453,13 +458,22 @@ pub(super) fn mark_login_catalog(
     if fs::symlink_metadata(&path).is_ok_and(|metadata| metadata.file_type().is_symlink()) {
         return Err("受管理模型目录不能是符号链接。".to_string());
     }
-    let previous = read_json_if_exists(&path)?;
+    // A catalog belongs to the route that selected it. Two groups at the same
+    // relay may return different models. Compare the credentials in memory.
+    let previous = read_json_if_exists(&path)?.filter(|_| {
+        codex_managed_ultra_catalog_path(&target.dir.join("config.toml"), existing).is_some()
+            && is_gaoge_custom_provider_config(existing, base_url)
+            && !api_key.is_empty()
+            && model_provider_value(existing, CODEX_DIRECT_PROVIDER_ID, "experimental_bearer_token")
+                .as_deref() == Some(api_key)
+    });
     let marker = previous
         .as_ref()
         .and_then(|value| value.get("gaogeDesktopModelSupport"));
     let revision = catalog["gaogeDesktopModelSupport"]["revision"].clone();
+    let previous_model = previous.as_ref().and_then(|_| configured_root_value(existing, "model"));
     next["gaogeDesktopModelSupport"] = marker.cloned().unwrap_or_else(|| json!({
-        "version":1,"previousCatalog":previous,"previousModel":configured_root_value(existing,"model"),
+        "version":1,"previousCatalog":previous,"previousModel":previous_model,
     }));
     next["gaogeDesktopModelSupport"]["revision"] = revision;
     Ok(next)
@@ -478,6 +492,7 @@ fn prepare_rewrite(
     target: &CodexDirTarget,
     router: &RouterState,
     policy: &Policy,
+    discovery: Option<&LegacyDiscovery>,
 ) -> Result<Option<Rewrite>, String> {
     let config_path = target.dir.join("config.toml");
     let existing = read_text_if_exists(&config_path)?;
@@ -513,6 +528,10 @@ fn prepare_rewrite(
     };
     if let Some(catalog) = &restore_catalog {
         models = codex_catalog_model_names(catalog);
+    } else if !policy.enabled {
+        if let Some(listing) = discovery {
+            models = listing.models.clone();
+        }
     }
     if models.is_empty() {
         return Err("恢复前的模型目录为空，已停止覆盖。".to_string());
@@ -551,11 +570,19 @@ fn prepare_rewrite(
             document.to_string()
         };
     validate_codex_config_toml(&config)?;
-    let mut catalog_value = restore_catalog.unwrap_or(resolved.catalog);
-    if policy.enabled {
-        preserve_nonreasoning_declarations(&mut catalog_value, std::slice::from_ref(target));
-        apply_catalog_capabilities(&mut catalog_value, policy);
-    }
+    let mut catalog_value = match restore_catalog {
+        Some(baseline) => baseline,
+        None => {
+            let mut catalog = resolved.catalog;
+            if policy.enabled {
+                preserve_nonreasoning_declarations(&mut catalog, std::slice::from_ref(target));
+                apply_catalog_capabilities(&mut catalog, policy);
+            } else if let Some(listing) = discovery {
+                apply_provider_catalog_reasoning(&mut catalog, &listing.reasoning);
+            }
+            catalog
+        }
+    };
     let config = reconcile_selected_capabilities(&config, &catalog_value)?;
     let config = reconcile_previous_selection(&config, &existing, &catalog_value, previous.as_ref())?;
     if policy.enabled {
@@ -636,7 +663,13 @@ fn apply_rewrites(rewrites: &[Rewrite]) -> Result<(), String> {
     Ok(())
 }
 
-fn discover_legacy_models(router: &RouterState) -> (Vec<String>, String) {
+struct LegacyDiscovery {
+    models: Vec<String>,
+    reasoning: Map<String, Value>,
+    warning: String,
+}
+
+fn discover_legacy_models(router: &RouterState) -> LegacyDiscovery {
     // Disabled is an explicit successful policy, so restore pre-policy discovery.
     let result = (|| {
         let client = reqwest::blocking::Client::builder()
@@ -670,23 +703,20 @@ fn discover_legacy_models(router: &RouterState) -> (Vec<String>, String) {
             let Ok(payload) = serde_json::from_slice::<Value>(&bytes) else {
                 continue;
             };
-            let models: Vec<_> = extract_provider_model_names(&payload)
-                .into_iter()
-                .filter(|model| is_codex_conversation_model(model))
-                .collect();
+            let (mut models, _, mut reasoning) = provider_model_listing(&payload);
+            models.retain(|model| is_codex_conversation_model(model));
             if !models.is_empty() {
-                return Ok(models);
+                reasoning.retain(|model, _| is_codex_conversation_model(model));
+                return Ok(LegacyDiscovery { models, reasoning, warning: String::new() });
             }
         }
         Err(())
     })();
-    match result {
-        Ok(models) => (models, String::new()),
-        Err(()) => (
-            codex_fallback_models(),
-            "模型支持限制已关闭；上游模型获取失败，按原有行为使用内置兼容目录。".to_string(),
-        ),
-    }
+    result.unwrap_or_else(|()| LegacyDiscovery {
+        models: codex_fallback_models(),
+        reasoning: Map::new(),
+        warning: "模型支持限制已关闭；上游模型获取失败，按原有行为使用内置兼容目录。".to_string(),
+    })
 }
 
 /// Called after confirmed exit, before launch, including every native restart entry point.
@@ -713,8 +743,8 @@ pub(super) fn refresh_managed_catalogs(targets: &[CodexDirTarget]) -> Result<Val
     if !resolved.warning.is_empty() {
         warnings.push(resolved.warning.clone());
     }
-    let mut catalog_policy = resolved.policy.clone();
-    if !catalog_policy.enabled {
+    let mut discovery = None;
+    if !resolved.policy.enabled {
         // No previous takeover means disabled must be a true no-op (including
         // old locked-model configurations). Only a newly-created managed
         // catalog without a pre-policy baseline needs upstream discovery.
@@ -726,16 +756,16 @@ pub(super) fn refresh_managed_catalogs(targets: &[CodexDirTarget]) -> Result<Val
                 .is_some_and(|marker| !marker.get("previousCatalog").is_some_and(Value::is_object))
         });
         if needs_discovery {
-            let (models, warning) = discover_legacy_models(&router);
-            catalog_policy.models = models;
-            if !warning.is_empty() {
-                warnings.push(warning);
+            let listing = discover_legacy_models(&router);
+            if !listing.warning.is_empty() {
+                warnings.push(listing.warning.clone());
             }
+            discovery = Some(listing);
         }
     }
     let rewrites = owned
         .iter()
-        .map(|target| prepare_rewrite(target, &router, &catalog_policy))
+        .map(|target| prepare_rewrite(target, &router, &resolved.policy, discovery.as_ref()))
         .collect::<Result<Vec<_>, _>>()?
         .into_iter()
         .flatten()
@@ -838,7 +868,7 @@ mod tests {
         );
         fs::write(target.dir.join("config.toml"), &config).unwrap();
         let p = validate_policy(&policy(true, &["gpt-6-sol"])).unwrap();
-        let rewrite = prepare_rewrite(&target, &router, &p).unwrap().unwrap();
+        let rewrite = prepare_rewrite(&target, &router, &p, None).unwrap().unwrap();
         apply_rewrites(&[rewrite]).unwrap();
         let saved = fs::read_to_string(target.dir.join("config.toml")).unwrap();
         assert_eq!(
@@ -853,7 +883,7 @@ mod tests {
         );
         let official = config.replace("model_provider = \"custom\"", "model_provider = \"openai\"");
         fs::write(target.dir.join("config.toml"), &official).unwrap();
-        assert!(prepare_rewrite(&target, &router, &p).unwrap().is_none());
+        assert!(prepare_rewrite(&target, &router, &p, None).unwrap().is_none());
         assert_eq!(
             fs::read_to_string(target.dir.join("config.toml")).unwrap(),
             official

@@ -107,6 +107,7 @@ export function accountRouteFixture({ computed, ref, watch }, options = {}) {
     ...options.api,
   }
   const context = {
+    modelDiscoveryGeneration: 0,
     computed, ref, watch, window: { gaogeDesktop: api, clearTimeout, setTimeout },
     localStorage: { getItem: (key) => store.get(key) || null, setItem: (key, value) => store.set(key, value), removeItem: (key) => store.delete(key) },
     CODEX_RELAY_SOURCE_STORAGE_KEY: 'relay-source', CODEX_OFFICIAL_BASE_URL: 'https://official.test/v1',

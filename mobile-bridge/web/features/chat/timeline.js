@@ -67,7 +67,20 @@ class ChatTimeline {
     this.anchor=this.capture();
     requestAnimationFrame(()=>this.suppress=false);
   }
-  read(action,params={}){return this.request(this.url(action)+'&'+new URLSearchParams(params),undefined,this.abort.signal);}
+  read(action,params={}){
+    const deadline=['timeline','changes'].includes(action)?{timeoutMs:25000,timeoutMessage:'读取会话状态超时，正在重试连接。'}:undefined;
+    return this.request(this.url(action)+'&'+new URLSearchParams(params),undefined,this.abort.signal,deadline);
+  }
+  renderMetadata(){
+    if(this.meta)this.renderMeta({...this.meta,files:[...this.files.values()],streamError:this.connectionError||null});
+  }
+  async refreshConnection(){
+    if(this.abort.signal.aborted||this.starting||this.sequence<0||this.meta?.connected&&!this.connectionError)return;
+    const generation=this.generation,windowRevision=this.windowRevision;
+    const page=await this.read('changes',{after:this.sequence,epoch:this.epoch,start:this.before||''});
+    if(this.abort.signal.aborted||generation!==this.generation||windowRevision!==this.windowRevision||page.epoch===this.epoch&&page.sequence<this.sequence)return;
+    this.apply(page,!!page.reset);this.fillRecent();
+  }
   async start(){
     if(this.starting||this.abort.signal.aborted)return;
     clearTimeout(this.startRetry);this.starting=true;
@@ -103,7 +116,7 @@ class ChatTimeline {
     const anchor=this.capture(),bottom=this.following;
     if(reset){this.generation++;this.rows.clear();this.nodes.clear();this.details.clear();this.files.clear();this.container.replaceChildren();this.epoch=page.epoch;this.retryCount=0;}
     for(const file of page.files||[])this.files.set(file.id,file);
-    if((!history&&page.sequence>=this.sequence)||reset){this.sequence=page.sequence;this.meta=page.meta;this.renderMeta({...page.meta,files:[...this.files.values()]});}
+    if((!history&&page.sequence>=this.sequence)||reset){this.sequence=page.sequence;this.meta=page.meta;this.connectionError=null;this.renderMetadata();}
     if(!history)this.pendingRequests=!!page.meta.requests?.length;
     let changed=false;
     for(const row of page.rows){
@@ -234,12 +247,18 @@ class ChatTimeline {
         const generation=this.generation,windowRevision=this.windowRevision;
         const page=await this.read('changes',{after:this.sequence,epoch:this.epoch,start:this.before||''});
         if(this.abort.signal.aborted)return;
-        if(generation!==this.generation||windowRevision!==this.windowRevision)continue;
+        if(generation!==this.generation||windowRevision!==this.windowRevision||page.epoch===this.epoch&&page.sequence<this.sequence)continue;
         // History may have expanded the window while this poll was in flight.
         // Polls never replace the oldest loaded cursor.
         this.apply(page,!!page.reset);this.fillRecent();
         await this.pause(200);
-      }catch(e){if(this.abort.signal.aborted)return;this.status(timelineText('重新连接中'));await this.pause(3000);}
+      }catch(e){
+        if(this.abort.signal.aborted)return;
+        this.connectionError=e.name==='TimeoutError'?e.message:timelineText('会话状态连接已中断，正在重试；确认恢复前无法发送。');
+        this.renderMetadata();
+        if(!this.meta)this.status(timelineText('连接失败'));
+        await this.pause(3000);
+      }
     }
   }
   pause(ms){return new Promise(resolve=>{const done=()=>{clearTimeout(timer);this.abort.signal.removeEventListener('abort',done);resolve();};const timer=setTimeout(done,ms);this.abort.signal.addEventListener('abort',done,{once:true});});}

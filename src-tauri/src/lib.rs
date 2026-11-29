@@ -1,6 +1,7 @@
 #![recursion_limit = "256"]
 
 mod codex_fuel_guard;
+mod claude_relay_status;
 mod codex_api_mode;
 mod codex_api_local_projects;
 mod codex_api_project_bridge;
@@ -31,6 +32,8 @@ mod windows_secure_storage;
 mod image_secure_storage_tests;
 mod model_capabilities;
 mod aggregate_protocol;
+mod aggregate_gemini_diagnostics;
+mod aggregate_request_retries;
 mod aggregate_settings;
 #[cfg(test)]
 #[path = "aggregate_protocol_http_tests.rs"]
@@ -167,8 +170,16 @@ static AGGREGATE_GLM_LOGO_DATA_URI: Lazy<String> = Lazy::new(|| {
         general_purpose::STANDARD.encode(AGGREGATE_GLM_LOGO)
     )
 });
+static AGGREGATE_GEMINI_LOGO_DATA_URI: Lazy<String> = Lazy::new(|| {
+    format!(
+        "data:image/svg+xml;base64,{}",
+        general_purpose::STANDARD.encode(include_bytes!("../../src/assets/provider-logos/gemini.svg"))
+    )
+});
 const CODEX_NATIVE_RESPONSES_BASE_INSTRUCTIONS: &str =
     "You are Codex, a coding agent. You and the user share the same workspace and collaborate to achieve the user's goals.";
+const GEMINI_AGGREGATE_BASE_INSTRUCTIONS: &str =
+    "You are Gemini, a coding assistant working with the user in a shared workspace.";
 const CODEX_MODEL_PICKER_FILTER_ORIGINAL: &[u8] = b"useHiddenModels";
 const CODEX_MODEL_PICKER_FILTER_PATCHED: &[u8] = b"useHiddenModelZ";
 const CODEX_APIKEY_SERVICE_TIER_GATE_ORIGINAL: &[u8] = b"u=!!i?.isLoading||a&&l,d=a&&!u&&c!=null&&c?.requirements?.featureRequirements?.fast_mode!==!1";
@@ -199,7 +210,7 @@ const OPENAI_CODEX_OAUTH_REDIRECT_URI: &str = "http://localhost:1455/auth/callba
 const OPENAI_CODEX_OAUTH_SCOPES: &str =
     "openid profile email offline_access api.connectors.read api.connectors.invoke";
 const OPENAI_CODEX_OAUTH_ORIGINATOR: &str = "codex_vscode";
-const GAOGE_USER_AGENT: &str = "GaogeAii/1.7.2";
+const GAOGE_USER_AGENT: &str = "GaogeAii/1.7.3";
 // This is a total budget shared by every compatible `/models` endpoint.
 const MODEL_FETCH_TIMEOUT_SECS: u64 = 6;
 const ACCOUNT_USAGE_TIMEOUT_SECS: u64 = 8;
@@ -209,6 +220,7 @@ const CHATGPT_OFFICIAL_SESSION_TIMEOUT_SECS: u64 = 180;
 const CHATGPT_OFFICIAL_SESSION_POLL_MS: u64 = 1_500;
 const CODEX_USAGE_REFRESH_WAIT_SECS: u64 = 3;
 const PROVIDER_LATENCY_TIMEOUT_SECS: u64 = 8;
+const GEMINI_GENERATION_PROBE_TIMEOUT_SECS: u64 = 30;
 const GAOGE_API_CONNECT_TIMEOUT_SECS: u64 = 6;
 const GAOGE_API_DEFAULT_TIMEOUT_MS: u64 = 8_000;
 const GAOGE_API_MAX_TIMEOUT_MS: u64 = 30_000;
@@ -272,7 +284,7 @@ const CODEX_SESSION_DELETE_BINDING_NAME: &str = "gaogeSessionDeleteBridgeV1";
 const CODEX_AGGREGATE_MODEL_PICKER_RUNTIME_VERSION: u64 = 21;
 const CODEX_ACCOUNT_BALANCE_RUNTIME_VERSION: u64 = 3;
 const CODEX_MODEL_TRANSITION_GUARD_VERSION: u64 = 5;
-const AGGREGATE_LOGIN_STATE_VERSION: u64 = 7;
+const AGGREGATE_LOGIN_STATE_VERSION: u64 = 9;
 const AGGREGATE_SPEED_MODE_STANDARD: &str = "standard";
 const AGGREGATE_SPEED_MODE_FAST: &str = "fast";
 const APP_STOP_COMMAND_TIMEOUT_SECS: u64 = 3;
@@ -2107,15 +2119,7 @@ fn codex_model_display_name(slug: &str) -> String {
         let _group = parts.next().unwrap_or_default();
         let model = parts.next().unwrap_or_default();
         if !model.is_empty() {
-            let label = match provider {
-                "openai" => "GPT",
-                "anthropic" | "claude" => "Claude",
-                "grok" | "xai" => "Grok",
-                "kimi" | "moonshot" => "Kimi",
-                "deepseek" => "DeepSeek",
-                "glm" | "zhipu" | "bigmodel" | "zai" => "GLM",
-                _ => provider,
-            };
+            let label = aggregate_provider_short_label(provider);
             return format!("{label} 路 {model}");
         }
     }
@@ -2130,6 +2134,9 @@ fn codex_model_display_name(slug: &str) -> String {
     }
     if let Some(model) = slug.strip_prefix("deepseek/") {
         return format!("DeepSeek · {model}");
+    }
+    if let Some(model) = slug.strip_prefix("gemini/") {
+        return format!("Gemini · {model}");
     }
     if let Some(model) = slug
         .strip_prefix("glm/")
@@ -2153,6 +2160,7 @@ fn aggregate_provider_short_label(provider_id: &str) -> &str {
         "openai" => "GPT",
         "anthropic" | "claude" => "Claude",
         "grok" | "gork" | "xai" => "Grok",
+        "gemini" => "Gemini",
         "kimi" | "moonshot" => "Kimi",
         "deepseek" => "DeepSeek",
         "glm" | "zhipu" | "bigmodel" | "zai" => "GLM",
@@ -2350,7 +2358,7 @@ fn aggregate_entry_supports_fast(entry: &Value) -> bool {
 
 fn aggregate_route_speed_profile(route: &AggregateProviderRoute) -> Option<AggregateSpeedProfile> {
     // A model name or provider brand is not proof that its endpoint accepts Fast.
-    if route.protocol == aggregate_protocol::Protocol::AnthropicMessages || route.model_config["fast"] == "unsupported" {
+    if !route.protocol.supports_priority() || route.model_config["fast"] == "unsupported" {
         return None;
     }
     let supported = route.model_config["fast"] == "supported"
@@ -2364,7 +2372,7 @@ fn aggregate_route_speed_profile(route: &AggregateProviderRoute) -> Option<Aggre
 }
 
 fn aggregate_resolved_speed_profile(route: &AggregateProviderRoute, entry: &Value) -> Option<AggregateSpeedProfile> {
-    if route.protocol == aggregate_protocol::Protocol::AnthropicMessages || !aggregate_entry_supports_fast(entry) { return None; }
+    if !route.protocol.supports_priority() || !aggregate_entry_supports_fast(entry) { return None; }
     Some(AggregateSpeedProfile {
         name: "Fast", description: "Priority processing when supported by the upstream account",
         picker_label: "快速（需上游支持）", transport: AggregateSpeedTransport::OpenAiPriority,
@@ -2498,6 +2506,41 @@ fn codex_reasoning_level_effort(level: &Value) -> Option<&str> {
         .or_else(|| level.get("reasoningEffort").and_then(Value::as_str))
 }
 
+// The provider only declares a set of levels. Keep a valid catalog default and
+// let the existing selection logic preserve the user's choice within that set.
+fn apply_provider_entry_reasoning(entry: &mut Value, declaration: &Value) {
+    let Some(efforts) = canonical_provider_reasoning_levels(declaration) else { return };
+    let Some(object) = entry.as_object_mut() else { return };
+    let default = object.get("default_reasoning_level")
+        .and_then(Value::as_str)
+        .filter(|current| efforts.iter().any(|level| level == current))
+        .or_else(|| efforts.first().map(String::as_str))
+        .unwrap_or("none")
+        .to_owned();
+    let levels = efforts.iter().map(|effort| codex_reasoning_level_entry(effort)).collect();
+    object.insert("supported_reasoning_levels".into(), Value::Array(levels));
+    object.insert("default_reasoning_level".into(), json!(default));
+    object.remove("supportedReasoningEfforts");
+    object.remove("supported_reasoning_efforts");
+    object.insert("gaogeProviderReasoningLevels".into(), Value::Bool(true));
+}
+
+fn apply_provider_catalog_reasoning(catalog: &mut Value, declarations: &Map<String, Value>) {
+    for entry in catalog.get_mut("models").and_then(Value::as_array_mut).into_iter().flatten() {
+        if let Some(declaration) = entry["slug"].as_str().and_then(|slug| declarations.get(slug)) {
+            apply_provider_entry_reasoning(entry, declaration);
+        }
+    }
+}
+
+fn aggregate_route_model_config(settings: &Value, declaration: &Value) -> Result<Value, String> {
+    let mut config = aggregate_settings::validate_model_config(settings)?;
+    if let Some(levels) = canonical_provider_reasoning_levels(declaration) {
+        config["providerReasoningLevels"] = json!(levels);
+    }
+    Ok(config)
+}
+
 fn codex_reasoning_level_entry(effort: &str) -> Value {
     let description = match effort {
         "low" => "Fast responses with lighter reasoning",
@@ -2594,6 +2637,11 @@ fn reconcile_codex_reasoning_levels(entry: &mut Map<String, Value>, slug: &str) 
                 .max_by_key(|(rank, _)| *rank).map(|(_, effort)| effort).unwrap_or_else(|| "none".into());
             entry.insert("default_reasoning_level".into(), json!(fallback));
         }
+        return;
+    }
+    // A freshly discovered list can intentionally be narrower than the
+    // built-in model family. Keep it intact when reopening this owned catalog.
+    if entry.get("gaogeProviderReasoningLevels") == Some(&Value::Bool(true)) {
         return;
     }
     let supports_ultra = codex_model_supports_ultra_reasoning(slug);
@@ -2930,7 +2978,7 @@ fn codex_local_model_metadata(targets: &[CodexDirTarget]) -> HashMap<String, Val
             let Some(slug) = entry.get("slug").and_then(Value::as_str).map(str::trim) else {
                 continue;
             };
-            if slug.is_empty() || metadata.contains_key(slug) {
+            if slug.is_empty() || metadata.contains_key(slug) || entry["gaogeProviderReasoningLevels"] == true {
                 continue;
             }
             if let Some(entry) = sanitize_codex_model_metadata(entry.clone(), slug) {
@@ -2951,7 +2999,7 @@ fn aggregate_local_model_metadata(targets: &[CodexDirTarget]) -> HashMap<String,
         for raw in catalog["models"].as_array().into_iter().flatten() {
             let Some(slug) = raw["slug"].as_str().map(str::trim)
                 .filter(|slug| !slug.is_empty() && !slug.starts_with("gaoge/")) else { continue };
-            if !metadata.contains_key(slug) && raw.is_object() {
+            if !metadata.contains_key(slug) && raw.is_object() && raw["gaogeProviderReasoningLevels"] != true {
                 metadata.insert(slug.to_owned(), raw.clone());
             }
         }
@@ -2967,14 +3015,89 @@ fn codex_metadata_for_model(metadata: &HashMap<String, Value>, model: &str) -> O
         .and_then(|entry| sanitize_codex_model_metadata(entry, model))
 }
 
+fn aggregate_native_metadata<'a>(
+    cache: &'a HashMap<String, Value>,
+    public_model: &str,
+    upstream_model: &str,
+) -> Option<&'a Value> {
+    cache.get(public_model)
+        .or_else(|| cache.get(upstream_model))
+        .or_else(|| cache.get(&canonical_model_name(upstream_model)))
+        .or_else(|| {
+            let (base, marked) = claude_model_base(upstream_model);
+            if marked && model_capabilities::claude_model_context_window(base).is_some() {
+                cache.get(base).or_else(|| cache.get(&canonical_model_name(base)))
+            } else {
+                None
+            }
+        })
+}
+
+fn aggregate_route_uses_gemini(route: &AggregateProviderRoute) -> bool {
+    let model = route.upstream_model.trim().rsplit('/').next().unwrap_or_default();
+    route.protocol.is_gemini() || model.split_once('-')
+        .is_some_and(|(family, version)| family.eq_ignore_ascii_case("gemini") && !version.is_empty())
+}
+
+fn apply_gemini_catalog_instructions(entry: &mut Value) -> bool {
+    let mut changed = false;
+    for path in ["/base_instructions", "/model_messages/instructions_template"] {
+        if let Some(field) = entry.pointer_mut(path) {
+            if field.as_str() == Some(CODEX_NATIVE_RESPONSES_BASE_INSTRUCTIONS) {
+                *field = json!(GEMINI_AGGREGATE_BASE_INSTRUCTIONS);
+                changed = true;
+            }
+        }
+    }
+    changed
+}
+
+fn restore_gemini_catalog_instructions(config_path: &Path, state: &AggregateLoginState) -> Result<bool, String> {
+    let gemini_routes = state.routes.iter().filter(|route| aggregate_route_uses_gemini(route))
+        .map(|route| (route.public_model.as_str(), route.upstream_model.as_str()))
+        .collect::<HashMap<_, _>>();
+    if !state.enabled || gemini_routes.is_empty() {
+        return Ok(false);
+    }
+    let config = read_text_if_exists(config_path)?;
+    let Some(path) = codex_managed_ultra_catalog_path(config_path, &config) else { return Ok(false) };
+    let endpoint = format!("http://127.0.0.1:{}/v1", state.router_port);
+    if !path.is_file() || state.router_token.is_empty()
+        || model_provider_value(&config, CODEX_DIRECT_PROVIDER_ID, "base_url").as_deref() != Some(endpoint.as_str())
+        || model_provider_value(&config, CODEX_DIRECT_PROVIDER_ID, "experimental_bearer_token").as_deref() != Some(state.router_token.as_str())
+    {
+        return Ok(false);
+    }
+    for _ in 0..3 {
+        let guard = file_write_guard(&path)?;
+        let Some(mut catalog) = read_json_if_exists(&path)? else { return Ok(false) };
+        let mut changed = false;
+        for entry in catalog.get_mut("models").and_then(Value::as_array_mut).into_iter().flatten() {
+            let Some(upstream) = entry["slug"].as_str().and_then(|slug| gemini_routes.get(slug)) else { continue };
+            if entry["gaoge_aggregate_public_model"] == entry["slug"]
+                && entry["gaoge_aggregate_upstream_model"].as_str() == Some(*upstream)
+            {
+                changed |= apply_gemini_catalog_instructions(entry);
+            }
+        }
+        if !changed {
+            return Ok(false);
+        }
+        let mut text = serde_json::to_string_pretty(&catalog).map_err(|error| error.to_string())?;
+        text.push('\n');
+        if write_text_if_unchanged(&path, &text, &guard)? {
+            return Ok(true);
+        }
+    }
+    Err(format!("Gemini 模型目录在更新期间被其他程序修改：{}", path.display()))
+}
+
 fn aggregate_model_entry(
     route: &AggregateProviderRoute,
     priority: usize,
     metadata: &HashMap<String, Value>,
 ) -> Value {
-    let native = metadata.get(&route.public_model)
-        .or_else(|| metadata.get(&route.upstream_model))
-        .or_else(|| metadata.get(&canonical_model_name(&route.upstream_model)));
+    let native = aggregate_native_metadata(metadata, &route.public_model, &route.upstream_model);
     let mut entry = if is_aggregate_anthropic_route(&route.provider_id, &route.upstream_platform) {
         aggregate_claude_model_entry(route, priority)
     } else if is_aggregate_glm_provider(&route.provider_id) {
@@ -3041,12 +3164,16 @@ fn aggregate_model_entry(
         }
     }
     aggregate_settings::apply_model_overrides(&mut entry, &route.model_config, route.protocol);
+    if aggregate_route_uses_gemini(route) {
+        apply_gemini_catalog_instructions(&mut entry);
+    }
     // Native caches can predate our reviewed GPT ceiling. Reconcile after all
     // capability layers, using the actual upstream ID rather than a public
     // route alias. Other vendors and explicit non-reasoning lists stay intact.
     if let Some(object) = entry.as_object_mut() {
         reconcile_codex_reasoning_levels(object, &route.upstream_model);
     }
+    apply_provider_entry_reasoning(&mut entry, &route.model_config["providerReasoningLevels"]);
     let label = aggregate_route_native_label(route);
     if let Some(object) = entry.as_object_mut() {
         object.insert("slug".into(), json!(route.public_model));
@@ -6795,7 +6922,7 @@ fn sync_aggregate_model_config_for_targets_with_speed(
                     catalog_path.as_deref(),
                     Some(&reasoning_effort),
                 );
-                let merged = merge_codex_config(&existing, &managed);
+                let merged = aggregate_request_retries::merge_config(&existing, &managed)?;
                 // Only an explicit speed-selection request may change the
                 // native tier. Login, refresh and model changes preserve it.
                 let next = match requested_speed {
@@ -6927,7 +7054,7 @@ fn select_aggregate_speed(
 }
 
 fn write_aggregate_response_head(
-    stream: &mut TcpStream,
+    stream: &mut impl Write,
     status: reqwest::StatusCode,
     headers: &reqwest::header::HeaderMap,
 ) -> Result<(), String> {
@@ -6965,7 +7092,7 @@ fn write_aggregate_response_head(
 }
 
 fn write_aggregate_upstream_response(
-    stream: &mut TcpStream,
+    stream: &mut impl Write,
     mut response: reqwest::blocking::Response,
 ) -> Result<(), String> {
     write_aggregate_response_head(stream, response.status(), response.headers())?;
@@ -7193,15 +7320,21 @@ fn sanitize_aggregate_nonportable_reasoning_payload(payload: &mut Value) -> usiz
     removed_items
 }
 
-fn normalize_aggregate_glm_reasoning_effort(payload: &mut Value) -> usize {
+fn normalize_aggregate_glm_reasoning_effort(payload: &mut Value, declaration: &Value) -> usize {
     let model = canonical_codex_catalog_model_name(payload["model"].as_str().unwrap_or_default());
     let metadata = model_capabilities::builtin_model_metadata(&model);
-    let supported = metadata.as_ref().and_then(|v|v["supported_reasoning_levels"].as_array()).map(|levels| {
-        levels.iter().filter_map(|level| level["effort"].as_str().map(str::to_owned)).collect::<Vec<_>>()
+    let supported = canonical_provider_reasoning_levels(declaration).or_else(|| {
+        metadata.as_ref()?.get("supported_reasoning_levels")?.as_array().filter(|levels| !levels.is_empty()).map(|levels| {
+            levels.iter().filter_map(|level| level["effort"].as_str().map(str::to_owned)).collect()
+        })
     });
     let Some(reasoning) = payload.get_mut("reasoning").and_then(Value::as_object_mut) else { return 0 };
     let Some(effort) = reasoning.get("effort").and_then(Value::as_str).map(|v|v.trim().to_ascii_lowercase()) else { return 0 };
-    if let Some(supported) = supported.filter(|v| !v.is_empty()) {
+    if let Some(supported) = supported {
+        if supported.is_empty() {
+            reasoning.remove("effort");
+            return 1;
+        }
         if supported.contains(&effort) { return 0; }
         let fallback = if supported.iter().any(|v| v == "high") { "high" } else { &supported[0] };
         reasoning.insert("effort".into(),json!(fallback));
@@ -7326,6 +7459,7 @@ fn sanitize_aggregate_response_payload_for_request(
     upstream_platform: &str,
     payload: &mut Value,
     is_compaction: bool,
+    declared_efforts: &Value,
 ) -> usize {
     let mut removed = 0usize;
     if is_aggregate_openai_provider(provider_id) {
@@ -7338,7 +7472,7 @@ fn sanitize_aggregate_response_payload_for_request(
         removed += sanitize_aggregate_nonportable_reasoning_payload(payload);
     }
     if is_aggregate_glm_provider(provider_id) {
-        removed += normalize_aggregate_glm_reasoning_effort(payload);
+        removed += normalize_aggregate_glm_reasoning_effort(payload, declared_efforts);
     }
     if is_compaction && !is_aggregate_openai_provider(provider_id) {
         removed += sanitize_aggregate_compaction_payload(payload);
@@ -7352,11 +7486,47 @@ fn sanitize_aggregate_response_payload(
     upstream_platform: &str,
     payload: &mut Value,
 ) -> usize {
-    sanitize_aggregate_response_payload_for_request(provider_id, upstream_platform, payload, false)
+    sanitize_aggregate_response_payload_for_request(provider_id, upstream_platform, payload, false, &Value::Null)
+}
+
+struct AggregateResponseWriter<'a> {
+    socket: &'a mut TcpStream,
+    started: bool,
+}
+
+impl Write for AggregateResponseWriter<'_> {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        let written = self.socket.write(bytes)?;
+        self.started |= written > 0;
+        Ok(written)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.socket.flush()
+    }
 }
 
 fn forward_aggregate_response_request(
     stream: &mut TcpStream,
+    path: &str,
+    headers: &HashMap<String, String>,
+    body: &[u8],
+    state: &AggregateLoginState,
+) -> Result<(), String> {
+    let mut writer = AggregateResponseWriter { socket: stream, started: false };
+    let result = route_aggregate_response_request(&mut writer, path, headers, body, state);
+    if let Err(error) = &result {
+        // Once any header or SSE bytes have reached Codex, another HTTP head
+        // would corrupt the stream. Earlier failures can still carry a reason.
+        if !writer.started {
+            write_aggregate_json_response(writer.socket, 502, &json!({"error":{"message":error,"type":"upstream_error"}}));
+        }
+    }
+    result
+}
+
+fn route_aggregate_response_request(
+    stream: &mut impl Write,
     path: &str,
     headers: &HashMap<String, String>,
     body: &[u8],
@@ -7370,7 +7540,10 @@ fn forward_aggregate_response_request(
         .ok_or_else(|| format!("聚合登录没有为模型 {requested_model} 配置供应商。"))?;
     let is_compaction = aggregate_request_is_compaction(headers, &payload);
     if route.protocol == aggregate_protocol::Protocol::Responses {
-        sanitize_aggregate_response_payload_for_request(&route.provider_id, &route.upstream_platform, &mut payload, is_compaction);
+        sanitize_aggregate_response_payload_for_request(
+            &route.provider_id, &route.upstream_platform, &mut payload, is_compaction,
+            &route.model_config["providerReasoningLevels"],
+        );
     } else if is_compaction {
         if let Some(object) = payload.as_object_mut() { object.remove("service_tier"); }
     }
@@ -7398,32 +7571,98 @@ fn forward_aggregate_response_request(
 }
 
 fn forward_aggregate_adapted_request(
-    stream: &mut TcpStream,
+    stream: &mut impl Write,
     path: &str,
     headers: &HashMap<String, String>,
     payload: Value,
     route: &AggregateProviderRoute,
 ) -> Result<(), String> {
     use aggregate_protocol::{Protocol, StreamAdapter};
-    let endpoint = aggregate_protocol::endpoint(route.protocol, &route.base_url, path)?;
-    let adapted = aggregate_protocol::prepare_request(route.protocol, &payload)?;
     let streaming = payload["stream"].as_bool().unwrap_or(false);
+    let model = payload["model"].as_str().unwrap_or(&route.upstream_model);
+    let endpoint =
+        aggregate_protocol::endpoint(route.protocol, &route.base_url, path, model, streaming)?;
+    let adapted = aggregate_protocol::prepare_request(route.protocol, &payload)?;
     let client = reqwest::blocking::Client::builder().connect_timeout(Duration::from_secs(10))
         .gzip(true).build().map_err(|error| format!("创建聚合协议客户端失败：{error}"))?;
     let mut request = client.post(endpoint).header("content-type", "application/json")
         .header("accept", if streaming { "text/event-stream" } else { "application/json" })
         .header("user-agent",GAOGE_USER_AGENT);
-    if route.protocol == Protocol::AnthropicMessages {
-        request = request.header("x-api-key",&route.api_key).header("anthropic-version","2023-06-01");
-    } else { request = request.bearer_auth(&route.api_key); }
+    request = match route.protocol {
+        Protocol::GeminiGenerateContent => request.header("x-goog-api-key", &route.api_key),
+        Protocol::AnthropicMessages => request.header("x-api-key",&route.api_key).header("anthropic-version","2023-06-01"),
+        _ => request.bearer_auth(&route.api_key),
+    };
     // Do not leak the local router's credentials, Codex account headers, or
     // provider-specific beta flags to a different upstream protocol.
     for name in ["accept-language", "x-request-id", "idempotency-key"] {
         if let Some(value) = headers.get(name) { request = request.header(name, value); }
     }
-    let mut response = request.json(&adapted).send().map_err(|error| format!("请求 {} 模型失败：{error}",route.provider_name))?;
+    let mut gemini_diagnostics = matches!(
+        route.protocol,
+        Protocol::GeminiGenerateContent | Protocol::GeminiChatCompletions
+    )
+    .then(|| aggregate_gemini_diagnostics::RequestDiagnostics::start(&payload, model));
+    let mut response = match request.json(&adapted).send() {
+        Ok(response) => response,
+        Err(error) => {
+            if let Some(diagnostics) = gemini_diagnostics.as_mut() {
+                diagnostics.finish("transport_error", None, 0);
+            }
+            return Err(format!(
+                "请求 {} 模型失败：{}",
+                route.provider_name,
+                error.without_url()
+            ));
+        }
+    };
     let status = response.status();
-    if !status.is_success() { return write_aggregate_upstream_response(stream,response); }
+    if let Some(diagnostics) = gemini_diagnostics.as_mut() {
+        diagnostics.observe_status(status);
+    }
+    if !status.is_success() {
+        if matches!(
+            route.protocol,
+            Protocol::GeminiGenerateContent | Protocol::GeminiChatCompletions
+        ) {
+            let request_id = gemini_diagnostics
+                .as_ref()
+                .map(|value| value.request_id())
+                .unwrap_or_default();
+            // The status and Retry-After are sufficient. Waiting for a stalled
+            // upstream error body would delay feedback to the desktop.
+            let headers = response.headers();
+            let (safe_headers, safe_body) = aggregate_gemini_diagnostics::safe_http_error_response(
+                status,
+                headers,
+                request_id,
+            )?;
+            let result = write_aggregate_response_head(stream, status, &safe_headers)
+                .and_then(|_| {
+                    stream
+                        .write_all(&safe_body)
+                        .map_err(|error| format!("写入 Gemini 上游错误响应失败：{error}"))
+                })
+                .and_then(|_| {
+                    stream
+                        .flush()
+                        .map_err(|error| format!("刷新 Gemini 上游错误响应失败：{error}"))
+                });
+            if let Some(diagnostics) = gemini_diagnostics.as_mut() {
+                diagnostics.finish(
+                    if result.is_ok() {
+                        "upstream_http_error"
+                    } else {
+                        "response_write_error"
+                    },
+                    Some(status),
+                    safe_body.len(),
+                );
+            }
+            return result;
+        }
+        return write_aggregate_upstream_response(stream, response);
+    }
     let event_stream = response.headers().get(reqwest::header::CONTENT_TYPE).and_then(|v|v.to_str().ok())
         .is_some_and(|v|v.split(';').next().unwrap_or_default().trim().eq_ignore_ascii_case("text/event-stream"));
     let mut response_headers = response.headers().clone();
@@ -7433,17 +7672,24 @@ fn forward_aggregate_adapted_request(
         response_headers.insert(reqwest::header::CONTENT_TYPE,reqwest::header::HeaderValue::from_static("text/event-stream; charset=utf-8"));
         write_aggregate_response_head(stream,status,&response_headers)?;
         let mut buffer = [0_u8;16_384];
+        let mut response_bytes = 0usize;
         loop {
-            let output = match response.read(&mut buffer) {
-                Ok(0) => match adapter.finish() { Ok(bytes)=>bytes, Err(error)=>adapter.abort(&error) },
-                Ok(size) => match adapter.push(&buffer[..size]) {
-                    Ok(bytes) => { stream.write_all(&bytes).map_err(|e|e.to_string())?; stream.flush().map_err(|e|e.to_string())?; continue; },
-                    Err(error) => adapter.abort(&error),
-                },
-                Err(error) => adapter.abort(&format!("上游响应中断：{error}")),
+            let converted = match response.read(&mut buffer) {
+                Ok(0) => adapter.finish(),
+                Ok(size) => adapter.push(&buffer[..size]),
+                Err(error) => Err(format!("上游响应中断：{error}")),
             };
-            stream.write_all(&output).map_err(|e|e.to_string())?;
-            return stream.flush().map_err(|e|e.to_string());
+            let output = converted.unwrap_or_else(|error| adapter.abort(&error));
+            stream.write_all(&output).and_then(|_| stream.flush()).map_err(|e| e.to_string())?;
+            response_bytes = response_bytes.saturating_add(output.len());
+            // A terminal event completes this exchange, even on an upstream
+            // that continues to send heartbeats or keeps its connection open.
+            if let Some(outcome) = adapter.terminal_status() {
+                if let Some(diagnostics) = gemini_diagnostics.as_mut() {
+                    diagnostics.finish(outcome, Some(status), response_bytes);
+                }
+                return Ok(());
+            }
         }
     }
     let mut bytes=Vec::new();
@@ -7457,13 +7703,21 @@ fn forward_aggregate_adapted_request(
         response_headers.insert(reqwest::header::CONTENT_TYPE,reqwest::header::HeaderValue::from_static("application/json; charset=utf-8"));
         serde_json::to_vec(&aggregate_protocol::convert_response(route.protocol,&value,&payload)?).map_err(|e|e.to_string())?
     };
-    write_aggregate_response_head(stream,status,&response_headers)?;
-    stream.write_all(&output).map_err(|e|e.to_string())?;
-    stream.flush().map_err(|e|e.to_string())
+    let result = write_aggregate_response_head(stream,status,&response_headers)
+        .and_then(|_| stream.write_all(&output).map_err(|e|e.to_string()))
+        .and_then(|_| stream.flush().map_err(|e|e.to_string()));
+    if let Some(diagnostics) = gemini_diagnostics.as_mut() {
+        diagnostics.finish(
+            if result.is_ok() { "success" } else { "response_write_error" },
+            Some(status),
+            output.len(),
+        );
+    }
+    result
 }
 
 fn forward_response_stream_with_recovery(
-    stream: &mut TcpStream,
+    stream: &mut impl Write,
     response: reqwest::blocking::Response,
     retry: reqwest::blocking::RequestBuilder,
     mut payload: Value,
@@ -7500,7 +7754,7 @@ fn forward_response_stream_with_recovery(
                     drop(body);
                     log::info!("Recovering Responses history after an initial SSE validation rejection");
                     let response = retry.json(&payload).send()
-                        .map_err(|error| format!("历史上下文兼容请求失败：{error}"))?;
+                        .map_err(|error| format!("历史上下文兼容请求失败：{}", error.without_url()))?;
                     // Exactly one retry. A second failure is passed through.
                     return write_aggregate_upstream_response(stream, response);
                 }
@@ -7531,7 +7785,7 @@ fn forward_response_stream_with_recovery(
 // Both ordinary API login modes use the same bounded recovery as aggregate
 // login, without changing their model, speed, auth identity or normal payload.
 fn forward_response_request_with_recovery(
-    stream: &mut TcpStream,
+    stream: &mut impl Write,
     path: &str,
     headers: &HashMap<String, String>,
     mut payload: Value,
@@ -7612,7 +7866,7 @@ fn forward_response_request_with_recovery(
     let mut response = request
         .json(&payload)
         .send()
-        .map_err(|error| format!("请求 {} 模型失败：{error}", route.provider_name))?;
+        .map_err(|error| format!("请求 {} 模型失败：{}", route.provider_name, error.without_url()))?;
     let event_stream = response.headers().get(reqwest::header::CONTENT_TYPE)
         .and_then(|value| value.to_str().ok())
         .and_then(|value| value.split(';').next())
@@ -7642,7 +7896,7 @@ fn forward_response_request_with_recovery(
                 } else { 0 };
                 if repaired > 0 {
                     let retried = retry.json(&payload).send()
-                        .map_err(|error| format!("历史上下文兼容请求失败：{error}"))?;
+                        .map_err(|error| format!("历史上下文兼容请求失败：{}", error.without_url()))?;
                     return write_aggregate_upstream_response(stream, retried);
                 }
             }
@@ -8218,11 +8472,27 @@ fn load_aggregate_login_state() -> Result<AggregateLoginState, String> {
             let source = aggregate_settings::AggregateSource::from_legacy(
                 item.get("source").and_then(Value::as_str), provider_id, group_id,
             );
+            let protocol = if saved_version.unwrap_or(0) < 8 && source == aggregate_settings::AggregateSource::Builtin {
+                aggregate_settings::migrate_gemini_protocol(provider_id, protocol)
+            } else {
+                protocol
+            };
+            let protocol = if saved_version.unwrap_or(0) < 9 {
+                aggregate_settings::migrate_builtin_gaoge_gemini_route(
+                    source,
+                    provider_id,
+                    &upstream_platform,
+                    protocol,
+                )
+            } else {
+                protocol
+            };
             migrated_route_source |= item.get("source") != Some(&json!(source));
             state.routes.push(AggregateProviderRoute {
                 source,
                 protocol,
-                model_config: aggregate_settings::validate_model_config(&item["modelConfig"]).unwrap_or_else(|_| json!({})),
+                model_config: aggregate_route_model_config(&item["modelConfig"], &item["modelConfig"]["providerReasoningLevels"])
+                    .unwrap_or_else(|_| json!({})),
                 provider_id: provider_id.to_string(),
                 provider_name: provider_name.to_string(),
                 upstream_platform,
@@ -8237,7 +8507,7 @@ fn load_aggregate_login_state() -> Result<AggregateLoginState, String> {
         }
     }
     if state.default_model_origin.is_empty() {
-        state.default_model_origin = if saved_version.unwrap_or(0) < AGGREGATE_LOGIN_STATE_VERSION
+        state.default_model_origin = if saved_version.unwrap_or(0) < 7
             && aggregate_legacy_default_matches_old_automatic_selection(&state)
         {
             CODEX_MODEL_SELECTION_ORIGIN_AUTOMATIC
@@ -8488,6 +8758,7 @@ fn aggregate_model_picker_catalog_for_state(
                 "openai" => AGGREGATE_OPENAI_LOGO_DATA_URI,
                 "anthropic" | "claude" => AGGREGATE_CLAUDE_LOGO_DATA_URI,
                 "grok" | "gork" | "xai" => AGGREGATE_GROK_LOGO_DATA_URI,
+                "gemini" => AGGREGATE_GEMINI_LOGO_DATA_URI.as_str(),
                 "kimi" | "moonshot" => AGGREGATE_KIMI_LOGO_DATA_URI.as_str(),
                 "deepseek" => AGGREGATE_DEEPSEEK_LOGO_DATA_URI.as_str(),
                 "glm" | "zhipu" | "bigmodel" | "zai" => AGGREGATE_GLM_LOGO_DATA_URI.as_str(),
@@ -8548,9 +8819,7 @@ fn aggregate_model_picker_catalog_for_state(
         };
         let known_context = AggregateContextProfile::from_entry(&entry);
         let context_profile = known_context.unwrap_or_else(|| AggregateContextProfile::new(0));
-        let native_metadata = metadata.get(&route.public_model)
-            .or_else(|| metadata.get(&route.upstream_model))
-            .or_else(|| metadata.get(&canonical_model_name(&route.upstream_model)));
+        let native_metadata = aggregate_native_metadata(metadata, &route.public_model, &route.upstream_model);
         let builtin_metadata = model_capabilities::builtin_model_metadata(&route.upstream_model);
         let fallback = fallback_capabilities(&route.upstream_model);
         let declared_images = |value: &Value| value["input_modalities"].as_array().is_some_and(|items| {
@@ -12994,7 +13263,7 @@ fn codex_plugin_cdp_script(
   }
 
   async function installThemeRuntime(theme) {
-    const runtimeVersion = 3;
+    const runtimeVersion = 4;
     const applyEpoch = (Number(window.__gaogeCodexThemeApplyEpoch) || 0) + 1;
     window.__gaogeCodexThemeApplyEpoch = applyEpoch;
     const superseded = () => window.__gaogeCodexThemeApplyEpoch !== applyEpoch;
@@ -13444,7 +13713,7 @@ fn codex_plugin_cdp_script(
         color: ${accent};
         text-decoration-color: ${secondary};
       }
-      /* Codex 26.1103 semantic surfaces. These rules only paint surfaces: native
+      /* Codex 26.1103/26.1120 semantic surfaces. These rules only paint surfaces: native
          flex/grid sizing, positioning, portal layers and input events stay native. */
       :root[data-gaoge-codex-theme="${id}"][data-gaoge-codex-theme-runtime="wallpaper"] {
         --color-surface: ${surface} !important;
@@ -13459,6 +13728,7 @@ fn codex_plugin_cdp_script(
       }
       :root[data-gaoge-codex-theme="${id}"][data-gaoge-codex-theme-runtime="wallpaper"] :is(
         [data-app-shell-frame], [data-app-shell-page-surface="true"], [data-app-shell-main-surface],
+        [data-app-shell-surface-backing],
         [data-app-shell-main-surface] .bg-surface:has([data-composer-layout]),
         [data-app-shell-main-surface] .bg-token-main-surface-primary:has([data-composer-layout]),
         [data-app-shell-main-surface] .thread-scroll-container .background-uNUrfY[aria-hidden="true"]
@@ -13470,7 +13740,7 @@ fn codex_plugin_cdp_script(
       :root[data-gaoge-codex-theme="${id}"][data-gaoge-codex-theme-runtime="wallpaper"] :is(
         [data-app-navigation-rail], aside[data-app-shell-left-panel-appearance],
         [data-sidebar-navigation-root],
-        .sidebar-navigation:not(.sidebar-navigation .sidebar-navigation)
+        .sidebar-navigation:not(:where(.sidebar-navigation .sidebar-navigation))
       ) {
         background-color: ${panelSoft} !important;
         border-color: ${borderSoft} !important;
@@ -13479,9 +13749,26 @@ fn codex_plugin_cdp_script(
         -webkit-backdrop-filter: blur(${panelBlur}px) saturate(108%);
       }
       :root[data-gaoge-codex-theme="${id}"][data-gaoge-codex-theme-runtime="wallpaper"]
-        aside[data-app-shell-left-panel-appearance] :is([data-sidebar-navigation-root], .sidebar-navigation) {
+        aside[data-app-shell-left-panel-appearance] :is([data-sidebar-navigation-root], .sidebar-navigation),
+      :root[data-gaoge-codex-theme="${id}"][data-gaoge-codex-theme-runtime="wallpaper"]
+        [data-sidebar-navigation-root] .sidebar-navigation {
         background-color: transparent !important;
-        backdrop-filter: none; -webkit-backdrop-filter: none;
+        backdrop-filter: none !important; -webkit-backdrop-filter: none !important;
+      }
+      /* A floating sidebar owns its glass; its docked ancestors must not add
+         another painted or blurred layer. Keep native positioning and input. */
+      :root[data-gaoge-codex-theme="${id}"][data-gaoge-codex-theme-runtime="wallpaper"] :is(
+        aside[data-app-shell-left-panel-appearance], [data-sidebar-navigation-root]
+      ):has([data-slate-sidebar-content][class~="bg-(--app-shell-sidebar-popover-background)"]) {
+        background-color: transparent !important;
+        backdrop-filter: none !important; -webkit-backdrop-filter: none !important;
+      }
+      :root[data-gaoge-codex-theme="${id}"][data-gaoge-codex-theme-runtime="wallpaper"]
+        .sidebar-navigation[data-slate-sidebar-content][class~="bg-(--app-shell-sidebar-popover-background)"] {
+        --app-shell-sidebar-popover-background: ${panelSoft} !important;
+        background-color: ${panelSoft} !important;
+        backdrop-filter: blur(${panelBlur}px) saturate(108%) !important;
+        -webkit-backdrop-filter: blur(${panelBlur}px) saturate(108%) !important;
       }
       :root[data-gaoge-codex-theme="${id}"][data-gaoge-codex-theme-runtime="wallpaper"]
         [data-composer-layout]:not([data-composer-surface-variant="inline"]):not([data-composer-surface-variant="document"]) {
@@ -14802,10 +15089,27 @@ fn codex_plugin_cdp_script(
     const runtime = window.__gaogeCodexThemeRuntime;
     const ownedStyleText = style.textContent;
     let backgroundLoaded = false;
+    const wallpaperSurfacesReady = () => {
+      if (runtimeMode !== "wallpaper") return true;
+      if (!document.body || !getComputedStyle(document.body).backgroundImage.includes(backgroundUrl)) return false;
+      // These are the reviewed full-window surfaces, including 26.1120's
+      // backing sibling of main. Dialogs and local glass panels remain opaque.
+      return Array.from(document.querySelectorAll(
+        "#root, [data-app-shell-frame], [data-app-shell-page-surface=\"true\"], " +
+        "[data-app-shell-main-surface], [data-app-shell-surface-backing]"
+      )).every(node => {
+        if (!node.getClientRects().length) return true;
+        const paint = getComputedStyle(node);
+        return paint.backgroundColor === "rgba(0, 0, 0, 0)"
+          && paint.backgroundImage === "none"
+          && paint.filter === "none" && paint.backdropFilter === "none";
+      });
+    };
     runtime.status = () => {
       const current = window.__gaogeCodexThemeRuntime === runtime;
       const nativeSurface = !!document.querySelector("[data-app-shell-main-surface], main.main-surface, aside.app-shell-left-panel");
-      const applied = current && backgroundLoaded && nativeSurface && style.isConnected
+      const surfacesReady = current && backgroundLoaded && nativeSurface && wallpaperSurfacesReady();
+      const applied = surfacesReady && style.isConnected
         && document.getElementById(styleId) === style && style.textContent === ownedStyleText
         && root.dataset.gaogeCodexTheme === id
         && root.dataset.gaogeCodexThemeRuntime === runtimeMode
@@ -14816,8 +15120,8 @@ fn codex_plugin_cdp_script(
       runtime.applied = applied; runtime.ready = applied;
       return { version: runtimeVersion, enabled: true, applied, ready: applied, id,
         themeVersion: runtime.themeVersion, signature: runtime.signature, runtimeMode, appearance,
-        reason: !current ? "theme-apply-superseded" : !backgroundLoaded ? "theme-image-loading" : !nativeSurface ? "native-theme-surface-unavailable" : applied ? "applied" : "theme-style-unavailable",
-        error: runtime.error || (current && backgroundLoaded && nativeSurface && !applied ? "theme-style-unavailable" : "") };
+        reason: !current ? "theme-apply-superseded" : !backgroundLoaded ? "theme-image-loading" : !nativeSurface ? "native-theme-surface-unavailable" : !surfacesReady ? "theme-wallpaper-obscured" : applied ? "applied" : "theme-style-unavailable",
+        error: runtime.error || (current && backgroundLoaded && nativeSurface && !applied ? (!surfacesReady ? "theme-wallpaper-obscured" : "theme-style-unavailable") : "") };
     };
     // Load the local blob once before reporting success. No network, reload,
     // native layout replacement or page interaction is involved.
@@ -14840,12 +15144,12 @@ fn codex_plugin_cdp_script(
   // The controller remains available after restoring the native appearance, so
   // the desktop host can apply only a theme without reinjecting other features.
   window.__gaogeCodexThemeController = {
-    version: 3,
+    version: 4,
     apply: installThemeRuntime,
     status() {
       const runtime = window.__gaogeCodexThemeRuntime;
       if (runtime?.status) return runtime.status();
-      if (runtime) return { version: 3, enabled: true, applied: false, ready: false,
+      if (runtime) return { version: 4, enabled: true, applied: false, ready: false,
         id: runtime.id || "", themeVersion: runtime.themeVersion || "", signature: runtime.signature || "",
         reason: "theme-initializing", error: runtime.error || "" };
       const clean = !!document.documentElement && !!document.body
@@ -14857,7 +15161,7 @@ fn codex_plugin_cdp_script(
         && !document.documentElement.dataset.gaogeCodexThemeRuntime
         && !document.documentElement.classList.contains("gaoge-codex-theme-active")
         && !document.documentElement.classList.contains("codex-dream-skin");
-      return { version: 3, enabled: false, applied: clean, ready: clean, id: "",
+      return { version: 4, enabled: false, applied: clean, ready: clean, id: "",
         themeVersion: "", signature: "", error: clean ? "" : "theme-cleanup-incomplete" };
     },
   };
@@ -30467,13 +30771,79 @@ fn provider_model_endpoints(base_url: &str, _tool: &str) -> Result<Vec<String>, 
     Ok(vec![v1_models_endpoint, models_endpoint])
 }
 
-fn extract_provider_model_names(payload: &Value) -> Vec<String> {
+fn provider_effort_name(raw: &str) -> Option<&'static str> {
+    let lower = raw.trim().to_ascii_lowercase();
+    let name = match lower.as_str() {
+        "x-high" | "x_high" | "extra-high" | "extra_high" | "extrahigh" => "xhigh",
+        other => other,
+    };
+    CODEX_KNOWN_REASONING_EFFORTS.into_iter().find(|known| *known == name)
+}
+
+fn ordered_provider_efforts(efforts: &HashSet<&str>) -> Vec<String> {
+    CODEX_KNOWN_REASONING_EFFORTS.into_iter()
+        .filter(|effort| efforts.contains(effort))
+        .map(str::to_owned)
+        .collect()
+}
+
+// The saved/wire contract is an array of names. A malformed saved declaration
+// cannot revoke a model's reasoning support by turning into an empty array.
+fn canonical_provider_reasoning_levels(value: &Value) -> Option<Vec<String>> {
+    let mut efforts = HashSet::new();
+    for item in value.as_array()? {
+        efforts.insert(provider_effort_name(item.as_str()?)?);
+    }
+    Some(ordered_provider_efforts(&efforts))
+}
+
+fn provider_reasoning_declaration(row: &Value) -> Option<Vec<String>> {
+    const PATHS: &[&str] = &[
+        "/supported_reasoning_levels", "/supportedReasoningEfforts", "/reasoning_efforts",
+        "/supported_reasoning_efforts", "/reasoning_levels", "/reasoning/efforts",
+        "/reasoning/supported_efforts", "/reasoning/levels", "/reasoning/supported_levels",
+        "/capabilities/reasoning_efforts", "/capabilities/supports/reasoning_effort",
+    ];
+    for value in PATHS.iter().filter_map(|path| row.pointer(path)) {
+        let mut efforts = HashSet::new();
+        match value {
+            Value::Array(items) if items.is_empty() => return Some(Vec::new()),
+            Value::Array(items) => {
+                for item in items {
+                    let raw = item.as_str().or_else(|| {
+                        ["effort", "reasoningEffort", "level", "name", "value", "id"].iter()
+                            .find_map(|key| item.get(*key)?.as_str())
+                    });
+                    if let Some(effort) = raw.and_then(provider_effort_name) {
+                        efforts.insert(effort);
+                    }
+                }
+            }
+            Value::String(text) => {
+                for token in text.split(|ch: char| ch.is_ascii_whitespace() || matches!(ch, ',' | '|')) {
+                    if let Some(effort) = provider_effort_name(token) {
+                        efforts.insert(effort);
+                    }
+                }
+            }
+            _ => continue,
+        }
+        if !efforts.is_empty() {
+            return Some(ordered_provider_efforts(&efforts));
+        }
+    }
+    None
+}
+
+fn provider_model_listing(payload: &Value) -> (Vec<String>, Map<String, Value>, Map<String, Value>) {
     let candidates = payload
         .get("data")
         .and_then(Value::as_array)
         .or_else(|| payload.get("models").and_then(Value::as_array))
         .or_else(|| payload.as_array());
     let mut models = Vec::new();
+    let mut one_m = Map::new();
+    let mut reasoning = Map::new();
     if let Some(items) = candidates {
         for item in items {
             let name = item
@@ -30489,9 +30859,24 @@ fn extract_provider_model_names(payload: &Value) -> Vec<String> {
             if !name.is_empty() && !models.iter().any(|existing| existing == name) {
                 models.push(name.to_string());
             }
+            if !name.is_empty() {
+                let capability = ["context_window", "contextWindow", "context_length", "max_context_window", "max_input_tokens"]
+                    .iter()
+                    .find_map(|key| item[*key].as_u64().filter(|window| *window > 0))
+                    .map(|window| window >= 1_000_000)
+                    .or_else(|| item["supports1m"].as_bool());
+                if let Some(value) = capability {
+                    one_m.insert(name.to_string(), json!(value));
+                }
+                if !reasoning.contains_key(name) {
+                    if let Some(levels) = provider_reasoning_declaration(item) {
+                        reasoning.insert(name.to_owned(), json!(levels));
+                    }
+                }
+            }
         }
     }
-    models
+    (models, one_m, reasoning)
 }
 
 fn provider_error(payload: &Value, fallback: &str) -> String {
@@ -30561,12 +30946,17 @@ async fn fetch_provider_models(tool: &str, request: Value) -> Result<Value, Stri
                     failures.push(format!("{endpoint}: {last_error}"));
                     continue;
                 }
-                let models = extract_provider_model_names(&payload);
+                let (models, one_m, reasoning) = provider_model_listing(&payload);
                 if !models.is_empty() {
                     let latency_ms = started.elapsed().map(|d| d.as_millis() as u64).unwrap_or(0);
-                    return Ok(
-                        json!({ "models": models, "baseUrl": base_url, "endpoint": endpoint, "latencyMs": latency_ms }),
-                    );
+                    let mut result = json!({ "models": models, "baseUrl": base_url, "endpoint": endpoint, "latencyMs": latency_ms });
+                    if tool == "claude" && !one_m.is_empty() {
+                        result["modelSupports1m"] = Value::Object(one_m);
+                    }
+                    if !reasoning.is_empty() {
+                        result["modelReasoningLevels"] = Value::Object(reasoning);
+                    }
+                    return Ok(result);
                 }
                 last_error = "模型接口没有返回可用模型。".to_string();
                 failures.push(format!("{endpoint}: {last_error}"));
@@ -30609,6 +30999,13 @@ async fn gaoge_fetch_claude_models(request: Value) -> Result<Value, String> {
 fn provider_latency_model(tool: &str, model: Option<&str>) -> Result<String, String> {
     let text = model.unwrap_or("").trim();
     if !text.is_empty() && text != "自动匹配" {
+        if tool == "claude" {
+            let (base, _) = claude_model_base(text);
+            if base.is_empty() {
+                return Err("请先获取 Claude 模型列表。".to_string());
+            }
+            return Ok(canonical_claude_model(base));
+        }
         return Ok(text.to_string());
     }
     if tool == "claude" {
@@ -30619,6 +31016,7 @@ fn provider_latency_model(tool: &str, model: Option<&str>) -> Result<String, Str
 
 #[tauri::command]
 async fn gaoge_test_provider_latency(request: Value) -> Result<Value, String> {
+    use aggregate_protocol::Protocol;
     let tool = if request.get("tool").and_then(Value::as_str) == Some("claude") {
         "claude"
     } else {
@@ -30631,45 +31029,40 @@ async fn gaoge_test_provider_latency(request: Value) -> Result<Value, String> {
         GAOGE_OPENAI_BASE_URL
     };
     let base_url = normalize_base_url(request.get("baseUrl").and_then(Value::as_str), fallback)?;
-    let model = provider_latency_model(tool, request.get("model").and_then(Value::as_str))?;
-    let parsed =
-        url::Url::parse(&base_url).map_err(|_| "请输入有效的 http 或 https 地址。".to_string())?;
-    let path = parsed.path().trim_end_matches('/').to_ascii_lowercase();
-    let use_responses_wire = tool != "claude"
-        || request
-            .get("wireApi")
-            .and_then(Value::as_str)
-            .is_some_and(|value| value.eq_ignore_ascii_case("responses"));
-    let endpoint = if tool == "claude" && !use_responses_wire {
-        append_url_path(
-            &base_url,
-            if path.ends_with("/v1") {
-                "messages"
-            } else {
-                "v1/messages"
-            },
-        )?
+    let default_wire = if tool == "claude" { "messages" } else { "responses" };
+    let protocol = Protocol::parse(request["wireApi"].as_str().unwrap_or(default_wire))?;
+    let model = if protocol.is_gemini() {
+        request["model"].as_str().map(str::trim).filter(|name| !name.is_empty()).ok_or("请先选择 Gemini 模型。")?.to_owned()
     } else {
-        append_url_path(
-            &base_url,
-            if path.ends_with("/v1") {
-                "responses"
-            } else {
-                "v1/responses"
-            },
-        )?
+        provider_latency_model(tool, request.get("model").and_then(Value::as_str))?
     };
-    let body = if tool == "claude" && !use_responses_wire {
-        json!({ "model": model, "max_tokens": 1, "messages": [{ "role": "user", "content": "ping" }] })
+    let endpoint = aggregate_protocol::endpoint(protocol, &base_url, "/responses", &model, false)?;
+    let (input, max_output_tokens) = match protocol {
+        Protocol::GeminiGenerateContent | Protocol::GeminiChatCompletions => ("Reply OK.", 256),
+        Protocol::AnthropicMessages => ("ping", 1),
+        _ => ("ping", 16),
+    };
+    let probe = json!({"model":model,"input":input,"max_output_tokens":max_output_tokens,"store":false});
+    let body = aggregate_protocol::prepare_request(protocol, &probe)?;
+    let timeout = if protocol.is_gemini() {
+        GEMINI_GENERATION_PROBE_TIMEOUT_SECS
     } else {
-        json!({ "model": model, "input": "ping", "max_output_tokens": 16, "store": false })
+        PROVIDER_LATENCY_TIMEOUT_SECS
     };
     let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(PROVIDER_LATENCY_TIMEOUT_SECS))
+        .connect_timeout(Duration::from_secs(PROVIDER_LATENCY_TIMEOUT_SECS))
+        .timeout(Duration::from_secs(timeout))
         .build()
         .map_err(|error| format!("创建请求客户端失败：{error}"))?;
     let started = SystemTime::now();
-    let response = provider_request(&client, reqwest::Method::POST, &endpoint, tool, &api_key)
+    let outgoing = match protocol {
+        Protocol::GeminiGenerateContent => client.post(&endpoint).header("x-goog-api-key",&api_key).header("user-agent",GAOGE_USER_AGENT),
+        Protocol::AnthropicMessages => provider_request(&client, reqwest::Method::POST, &endpoint, "claude", &api_key),
+        Protocol::ChatCompletions | Protocol::GeminiChatCompletions => provider_request(&client, reqwest::Method::POST, &endpoint, "codex", &api_key),
+        Protocol::Responses => provider_request(&client, reqwest::Method::POST, &endpoint, tool, &api_key),
+    };
+    let response = outgoing
+        .header("accept", "application/json")
         .header("content-type", "application/json")
         .json(&body)
         .send()
@@ -30691,6 +31084,21 @@ async fn gaoge_test_provider_latency(request: Value) -> Result<Value, String> {
     }
     if payload.get("error").is_some_and(|error| !error.is_null()) {
         return Err(provider_error(&payload, "模型调用失败。"));
+    }
+    if protocol.is_gemini() {
+        let response = aggregate_protocol::convert_response(protocol, &payload, &probe)?;
+        let finish_reason = payload.pointer("/candidates/0/finishReason")
+            .or_else(|| payload.pointer("/choices/0/finish_reason"))
+            .and_then(Value::as_str).unwrap_or("无完成原因");
+        if response["status"] != "completed" {
+            return Err(provider_error(&response, &format!("Gemini 未完成测试回复（{}）。", finish_reason)));
+        }
+        let has_text = response["output"].as_array().into_iter().flatten()
+            .flat_map(|item| item["content"].as_array().into_iter().flatten())
+            .any(|part| part["text"].as_str().is_some_and(|text| !text.trim().is_empty()));
+        if !has_text {
+            return Err(format!("Gemini 没有返回可用文本（{}）。", finish_reason));
+        }
     }
     Ok(json!({
       "ok": true,
@@ -30719,14 +31127,72 @@ fn optional_claude_model_from_request(request: &Value, key: &str) -> Option<Stri
         .map(str::to_string)
 }
 
-fn claude_model_from_request(request: &Value, key: &str, fallback: &str) -> String {
-    optional_claude_model_from_request(request, key).unwrap_or_else(|| fallback.to_string())
+fn claude_model_base(value: &str) -> (&str, bool) {
+    let model = value.trim();
+    let start = model.len().saturating_sub("[1m]".len());
+    if model.get(start..).is_some_and(|suffix| suffix.eq_ignore_ascii_case("[1m]")) {
+        return (model[..start].trim_end(), true);
+    }
+    (model, false)
 }
 
-fn is_claude_fable_model(model: &str) -> bool {
-    let model = model.trim();
-    model.eq_ignore_ascii_case(CLAUDE_FABLE_MODEL)
-        || model.eq_ignore_ascii_case(CLAUDE_DESKTOP_LEGACY_FABLE_ALIAS_MODEL)
+fn canonical_claude_model(model: &str) -> String {
+    if model.eq_ignore_ascii_case(CLAUDE_DESKTOP_LEGACY_FABLE_ALIAS_MODEL) {
+        CLAUDE_FABLE_MODEL.to_string()
+    } else {
+        model.to_string()
+    }
+}
+
+fn claude_capability_key(model: &str) -> String {
+    canonical_claude_model(claude_model_base(model).0).to_ascii_lowercase()
+}
+
+fn prepare_claude_model_capabilities(request: &mut Value) -> Result<(), String> {
+    if !request.is_object() {
+        return Err("Claude 配置必须是对象。".to_string());
+    }
+    let mut capabilities: Map<String, Value> = request["modelSupports1m"]
+        .as_object().into_iter().flatten()
+        .filter_map(|(id, value)| Some((claude_capability_key(id), json!(value.as_bool()?))))
+        .collect();
+    if let Some(group) = request.get("groupId").filter(|value| !value.is_null()) {
+        let group_id = aggregate_group_id(Some(group))?;
+        for (id, window) in aggregate_settings::claude_group_model_windows(&group_id)? {
+            if let Some(tokens) = window.as_u64() {
+                capabilities.insert(claude_capability_key(&id), json!(tokens >= 1_000_000));
+            }
+        }
+    }
+    request["modelSupports1m"] = Value::Object(capabilities);
+    Ok(())
+}
+
+fn claude_model_configuration(value: &str, request: &Value) -> (String, bool, bool) {
+    let (base, marked) = claude_model_base(value);
+    let name = canonical_claude_model(base);
+    let official_one_m = model_capabilities::claude_model_context_window(&name)
+        .is_some_and(|window| window >= 1_000_000);
+    let supports_one_m = request["modelSupports1m"].get(name.to_ascii_lowercase())
+        .and_then(Value::as_bool)
+        .unwrap_or(marked || official_one_m);
+    // Claude Code's third-party 4.6 models require the selector; later native
+    // million-token releases retain their real API model ID.
+    let normalized = name.to_ascii_lowercase().replace('.', "-");
+    let id = normalized.strip_prefix("anthropic/").unwrap_or(&normalized);
+    let native_one_m = official_one_m
+        && !id.starts_with("claude-opus-4-6")
+        && !id.starts_with("claude-sonnet-4-6");
+    (name, supports_one_m, native_one_m)
+}
+
+fn claude_code_model(value: &str, request: &Value) -> String {
+    let (name, supports_one_m, native_one_m) = claude_model_configuration(value, request);
+    if supports_one_m && !native_one_m && !name.is_empty() {
+        format!("{name}[1m]")
+    } else {
+        name
+    }
 }
 
 fn is_claude_desktop_safe_model_id(model: &str) -> bool {
@@ -30738,7 +31204,7 @@ fn is_claude_desktop_safe_model_id(model: &str) -> bool {
         return false;
     };
 
-    ["sonnet-", "opus-", "haiku-", "fable-"]
+    ["sonnet-", "opus-", "haiku-", "fable-", "mythos-"]
         .iter()
         .any(|prefix| {
             route_tail
@@ -30747,33 +31213,15 @@ fn is_claude_desktop_safe_model_id(model: &str) -> bool {
         })
 }
 
-fn claude_desktop_model_spec(value: &str) -> Option<ClaudeDesktopModelSpec> {
-    let model = value.trim();
-    if model.is_empty() {
-        return None;
-    }
-    let supports_1m = model.to_ascii_lowercase().ends_with("[1m]");
-    let model = if supports_1m {
-        model.get(..model.len() - "[1m]".len())?.trim()
-    } else {
-        model
-    };
-    if model.is_empty() {
-        return None;
-    }
-    if is_claude_fable_model(model) {
-        return Some(ClaudeDesktopModelSpec {
-            name: CLAUDE_FABLE_MODEL.to_string(),
-            label_override: Some(CLAUDE_DESKTOP_FABLE_LABEL.to_string()),
-            supports_1m,
-        });
-    }
-    if !is_claude_desktop_safe_model_id(model) {
+fn claude_desktop_model_spec(value: &str, request: &Value) -> Option<ClaudeDesktopModelSpec> {
+    let (name, supports_1m, _) = claude_model_configuration(value, request);
+    if !is_claude_desktop_safe_model_id(&name) {
         return None;
     }
     Some(ClaudeDesktopModelSpec {
-        name: model.to_string(),
-        label_override: None,
+        label_override: name.eq_ignore_ascii_case(CLAUDE_FABLE_MODEL)
+            .then(|| CLAUDE_DESKTOP_FABLE_LABEL.to_string()),
+        name,
         supports_1m,
     })
 }
@@ -30785,7 +31233,7 @@ fn claude_desktop_models_from_request(
     let mut models: Vec<ClaudeDesktopModelSpec> = Vec::new();
     let mut model_indexes: HashMap<String, usize> = HashMap::new();
     let mut push_model = |value: &str| {
-        if let Some(model) = claude_desktop_model_spec(value) {
+        if let Some(model) = claude_desktop_model_spec(value, request) {
             let dedupe_key = model.name.to_ascii_lowercase();
             if let Some(index) = model_indexes.get(&dedupe_key).copied() {
                 let existing = &mut models[index];
@@ -30843,24 +31291,20 @@ fn build_claude_code_env(
     }
     env.insert(
         "ANTHROPIC_MODEL".to_string(),
-        Value::String(model.to_string()),
+        Value::String(claude_code_model(model, request)),
     );
-    env.insert(
-        "ANTHROPIC_DEFAULT_SONNET_MODEL".to_string(),
-        Value::String(claude_model_from_request(request, "sonnetModel", model)),
-    );
-    env.insert(
-        "ANTHROPIC_DEFAULT_HAIKU_MODEL".to_string(),
-        Value::String(claude_model_from_request(request, "haikuModel", model)),
-    );
-    env.insert(
-        "ANTHROPIC_DEFAULT_OPUS_MODEL".to_string(),
-        Value::String(claude_model_from_request(request, "opusModel", model)),
-    );
+    for (env_key, request_key) in [
+        ("ANTHROPIC_DEFAULT_SONNET_MODEL", "sonnetModel"),
+        ("ANTHROPIC_DEFAULT_HAIKU_MODEL", "haikuModel"),
+        ("ANTHROPIC_DEFAULT_OPUS_MODEL", "opusModel"),
+    ] {
+        let role = optional_claude_model_from_request(request, request_key);
+        env.insert(env_key.to_string(), json!(claude_code_model(role.as_deref().unwrap_or(model), request)));
+    }
     if let Some(fable_model) = optional_claude_model_from_request(request, "fableModel") {
         env.insert(
             "ANTHROPIC_DEFAULT_FABLE_MODEL".to_string(),
-            Value::String(fable_model),
+            Value::String(claude_code_model(&fable_model, request)),
         );
     }
     env
@@ -30923,6 +31367,9 @@ fn build_claude_desktop_profile(
                 "name": model.name,
                 "supports1m": model.supports_1m
             });
+            if model.supports_1m {
+                item["prefer1m"] = json!(true);
+            }
             if let Some(label_override) = model.label_override {
                 if let Some(object) = item.as_object_mut() {
                     object.insert("labelOverride".to_string(), Value::String(label_override));
@@ -31183,7 +31630,7 @@ fn configure_codex_current_dir(
     model: &str,
     model_catalog_plan: Option<&CodexModelCatalogPlan>,
     resolved_model_catalog: Option<&Value>,
-    _codex_closed: bool,
+    aggregate_login: bool,
     active_account: Option<&ActiveCodexAccountSnapshot>,
     force_api_mode: bool,
 ) -> Result<Value, String> {
@@ -31199,7 +31646,7 @@ fn configure_codex_current_dir(
     } else { None };
     let model_catalog = match (model_catalog_plan, resolved_model_catalog) {
         (Some(plan), Some(catalog)) => {
-            let marked = desktop_model_support::mark_login_catalog(target, &existing, catalog)?;
+            let marked = desktop_model_support::mark_login_catalog(target, &existing, catalog, base_url, api_key)?;
             Some(write_codex_model_catalog_value(&target.dir, &marked, &plan.models)?)
         },
         (Some(plan), None) => Some(write_codex_model_catalog(&target.dir, &plan.models)?),
@@ -31212,16 +31659,18 @@ fn configure_codex_current_dir(
             codex_catalog_reasoning_effort(catalog, model, existing_reasoning_effort.as_deref())
         })
         .unwrap_or_else(|| normalize_codex_reasoning_effort(existing_reasoning_effort.as_deref()));
-    let merged_config = merge_codex_config(
-        &existing,
-        &build_codex_direct_config_with_catalog(
-            api_key,
-            base_url,
-            model,
-            model_catalog.as_ref().map(|catalog| catalog.path.as_path()),
-            Some(&reasoning_effort),
-        ),
+    let managed = build_codex_direct_config_with_catalog(
+        api_key,
+        base_url,
+        model,
+        model_catalog.as_ref().map(|catalog| catalog.path.as_path()),
+        Some(&reasoning_effort),
     );
+    let merged_config = if aggregate_login {
+        aggregate_request_retries::merge_config(&existing, &managed)?
+    } else {
+        merge_codex_config(&existing, &managed)
+    };
     let merged_config = match resolved_model_catalog {
         Some(catalog) => {
             let safe = desktop_model_support::reconcile_selected_capabilities(&merged_config, catalog)?;
@@ -31349,7 +31798,7 @@ fn configure_codex_all_route_targets_with_catalog(
     base_url: &str,
     model: &str,
     model_catalog_plan: Option<&CodexModelCatalogPlan>,
-    codex_closed: bool,
+    _codex_closed: bool,
     active_account: Option<&ActiveCodexAccountSnapshot>,
     force_api_mode: bool,
 ) -> Result<Vec<Value>, String> {
@@ -31363,7 +31812,7 @@ fn configure_codex_all_route_targets_with_catalog(
             &resolved.model,
             Some(&resolved.plan),
             Some(&resolved.catalog),
-            codex_closed,
+            false,
             active_account,
             force_api_mode,
         );
@@ -31375,7 +31824,7 @@ fn configure_codex_all_route_targets_with_catalog(
         model,
         None,
         None,
-        codex_closed,
+        false,
         active_account,
         force_api_mode,
     )
@@ -31388,7 +31837,7 @@ fn configure_codex_route_targets_with_resolved_catalog(
     model: &str,
     model_catalog_plan: Option<&CodexModelCatalogPlan>,
     resolved_model_catalog: Option<&Value>,
-    codex_closed: bool,
+    aggregate_login: bool,
     active_account: Option<&ActiveCodexAccountSnapshot>,
     force_api_mode: bool,
 ) -> Result<Vec<Value>, String> {
@@ -31404,7 +31853,7 @@ fn configure_codex_route_targets_with_resolved_catalog(
                 model,
                 model_catalog_plan,
                 resolved_model_catalog,
-                codex_closed,
+                aggregate_login,
                 active_account,
                 force_api_mode,
             )
@@ -32152,7 +32601,8 @@ fn launch_prepared_codex_with_target(
         || aggregate_picker_requested
         || model_transition_guard_requested
         || api_coding_mode_requested
-        || codex_account_balance_enabled();
+        || codex_account_balance_enabled()
+        || mobile_connection::desktop_bridge_requested();
     let selected_app_dir = if let Some(app_dir) = patched_app_dir {
         Some(app_dir)
     } else if runtime_requested {
@@ -32517,7 +32967,6 @@ fn append_aggregate_group_routes(
         "",
     )?;
     let protocol = aggregate_protocol::Protocol::parse(group.get("protocol").and_then(Value::as_str).unwrap_or("responses"))?;
-    aggregate_protocol::endpoint(protocol, &base_url, "/responses")?;
     let models = normalize_codex_model_names(group.get("models"));
     if models.is_empty() {
         return Err(format!("{provider_name} / {group_name} 没有可写入的模型。"));
@@ -32533,6 +32982,7 @@ fn append_aggregate_group_routes(
         if upstream_model.is_empty() || !is_codex_conversation_model(upstream_model) {
             continue;
         }
+        aggregate_protocol::endpoint(protocol, &base_url, "/responses", upstream_model, false)?;
         let public_model = format!("{public_prefix}{upstream_model}");
         if public_model.len() > 240 || public_model.chars().any(char::is_control) {
             return Err(format!("聚合模型名称过长或无效：{public_model}"));
@@ -32543,7 +32993,10 @@ fn append_aggregate_group_routes(
         routes.push(AggregateProviderRoute {
             source,
             protocol,
-            model_config: aggregate_settings::validate_model_config(&group["modelSettings"][upstream_model])?,
+            model_config: aggregate_route_model_config(
+                &group["modelSettings"][upstream_model],
+                &group["modelReasoningLevels"][&model],
+            )?,
             provider_id: provider_id.to_string(),
             provider_name: provider_name.to_string(),
             upstream_platform: upstream_platform.clone(),
@@ -32623,6 +33076,7 @@ fn aggregate_login_state_from_request(request: &Value) -> Result<AggregateLoginS
               "apiKey": provider.get("apiKey").cloned().unwrap_or_else(|| json!("")),
               "baseUrl": provider.get("baseUrl").cloned().unwrap_or_else(|| json!("")),
               "models": provider.get("models").cloned().unwrap_or_else(|| json!([])),
+              "modelReasoningLevels": provider.get("modelReasoningLevels").cloned().unwrap_or(Value::Null),
             });
             append_aggregate_group_routes(
                 &mut routes,
@@ -32829,6 +33283,10 @@ fn gaoge_configure_codex_inner(app: AppHandle, request: Value) -> Result<Value, 
         desktop_model_support::preserve_nonreasoning_declarations(&mut model_catalog, &targets);
         desktop_model_support::apply_catalog_capabilities(&mut model_catalog, &policy.policy);
         model_catalog["gaogeDesktopModelSupport"] = json!({"version":1,"revision":policy.policy.revision});
+    } else if replaces_aggregate_login && model_catalog_plan.source == CODEX_MODEL_CATALOG_SOURCE_UPSTREAM {
+        if let Some(declarations) = request.get("modelReasoningLevels").and_then(Value::as_object) {
+            apply_provider_catalog_reasoning(&mut model_catalog, declarations);
+        }
     }
     let locked_model_mode = model_catalog_plan.mode == CODEX_MODEL_SELECTION_LOCKED;
     let requested_model_origin = normalize_codex_model_selection_origin(
@@ -32912,7 +33370,7 @@ fn gaoge_configure_codex_inner(app: AppHandle, request: Value) -> Result<Value, 
         &model,
         Some(&model_catalog_plan),
         Some(&model_catalog),
-        codex_closed,
+        !replaces_aggregate_login,
         active_account.as_ref(),
         force_api_mode,
     ) {
@@ -33158,6 +33616,11 @@ async fn gaoge_configure_aggregate_login(app: AppHandle, request: Value) -> Resu
 #[tauri::command]
 async fn gaoge_get_aggregate_model_settings() -> Result<Value, String> {
     run_blocking_task(aggregate_settings::snapshot).await
+}
+
+#[tauri::command]
+async fn gaoge_get_aggregate_model_metadata(request: String) -> Result<Value, String> {
+    run_blocking_task(move || Ok(aggregate_settings::lookup_model(&request))).await
 }
 
 #[tauri::command]
@@ -33870,7 +34333,11 @@ async fn gaoge_disable_codex_fuel_pack(
     .await
 }
 
-fn gaoge_configure_claude_inner(_app: AppHandle, request: Value) -> Result<Value, String> {
+static CLAUDE_RELAY_OPERATION: Mutex<()> = Mutex::new(());
+
+fn gaoge_configure_claude_inner(_app: AppHandle, mut request: Value) -> Result<Value, String> {
+    let _operation = CLAUDE_RELAY_OPERATION.lock().map_err(|_| "Claude 配置锁不可用".to_string())?;
+    prepare_claude_model_capabilities(&mut request)?;
     let api_key = request
         .get("apiKey")
         .and_then(Value::as_str)
@@ -33968,11 +34435,30 @@ fn cleanup_claude_code_settings_for_relay_disable() -> Result<ClaudeSettingsClea
     ))
 }
 
-fn gaoge_disable_claude_relay_inner() -> Result<Value, String> {
-    let claude_closed = stop_claude_app();
-    let (settings_path, backup_path, mut config_updated, removed_keys, restored_keys) =
-        cleanup_claude_code_settings_for_relay_disable()?;
-    let desktop = restore_claude_desktop_official()?;
+fn gaoge_disable_claude_relay_inner(
+    request: &claude_relay_status::Request, stop: impl FnOnce() -> bool,
+) -> Result<Value, String> {
+    let _operation = CLAUDE_RELAY_OPERATION.lock().map_err(|_| "Claude 配置锁不可用".to_string())?;
+    let settings_path = claude_settings_path();
+    let paths = claude_desktop_paths();
+    let targets = claude_relay_status::disable_targets(&settings_path, paths.as_ref(), request)?;
+    // The stop routine closes both products. A partial exit must leave the
+    // independent client running, even when it is currently on the official route.
+    let can_stop = targets.code && (targets.desktop || paths.is_none());
+    let claude_closed = can_stop && stop();
+    if can_stop && claude_relay_status::disable_targets(&settings_path, paths.as_ref(), request)? != targets {
+        return Err("Claude 配置在退出前发生变化，请刷新后重试。".into());
+    }
+    let (settings_path, backup_path, mut config_updated, removed_keys, restored_keys) = if targets.code {
+        cleanup_claude_code_settings_for_relay_disable()?
+    } else {
+        (settings_path, None, false, Vec::new(), Vec::new())
+    };
+    let desktop = if targets.desktop {
+        restore_claude_desktop_official()?
+    } else {
+        json!({"supported": paths.is_some(), "configUpdated": false, "removedProfile": false})
+    };
     config_updated |= desktop
         .get("configUpdated")
         .and_then(Value::as_bool)
@@ -33986,13 +34472,15 @@ fn gaoge_disable_claude_relay_inner() -> Result<Value, String> {
         "restoredKeys": restored_keys,
         "desktop": desktop,
         "claudeClosed": claude_closed,
-        "needsRestart": true,
+        "codeDisabled": targets.code,
+        "desktopDisabled": targets.desktop,
+        "needsRestart": config_updated,
     }))
 }
 
 #[tauri::command]
-async fn gaoge_disable_claude_relay() -> Result<Value, String> {
-    run_blocking_task(gaoge_disable_claude_relay_inner).await
+async fn gaoge_disable_claude_relay(request: claude_relay_status::Request) -> Result<Value, String> {
+    run_blocking_task(move || gaoge_disable_claude_relay_inner(&request, stop_claude_app)).await
 }
 
 fn gaoge_sync_codex_sessions_inner() -> Result<Value, String> {
@@ -38248,6 +38736,79 @@ fast_mode = true
     }
 
     #[test]
+    fn provider_reasoning_survives_direct_catalog_reload_and_cannot_leak_to_new_provider() {
+        with_temp_user_home("provider-reasoning-reload", |home| {
+            let model = "gpt-6.2-astra";
+            let models = vec![model.to_owned()];
+            let baseline = build_codex_native_responses_catalog(&models).unwrap();
+            let mut catalog = baseline.clone();
+            let listing = json!({"data":[{"id":model,"supported_reasoning_levels":["low","ultra"]}]});
+            let (_, _, declarations) = provider_model_listing(&listing);
+            apply_provider_catalog_reasoning(&mut catalog, &declarations);
+            let file = write_codex_model_catalog_value(home, &catalog, &models).unwrap().path;
+            let mut loaded: Value = serde_json::from_slice(&fs::read(file).unwrap()).unwrap();
+            reconcile_codex_reasoning_levels(loaded["models"][0].as_object_mut().unwrap(), model);
+            assert_eq!(loaded, catalog);
+            assert_eq!(loaded["models"][0]["supported_reasoning_levels"], json!([
+                codex_reasoning_level_entry("low"), codex_reasoning_level_entry("ultra"),
+            ]));
+            assert_eq!(codex_catalog_reasoning_effort(&loaded, model, Some("ultra")), "ultra");
+
+            // A new endpoint may serve the same model ID without these levels.
+            fs::write(home.join("models_cache.json"), serde_json::to_vec(&loaded).unwrap()).unwrap();
+            let targets = [CodexDirTarget { dir: home.to_owned(), primary: true, source: "test" }];
+            assert!(!aggregate_local_model_metadata(&targets).contains_key(model));
+            let metadata = codex_local_model_metadata(&targets);
+            assert_eq!(build_codex_native_responses_catalog_with_metadata(&models, &metadata).unwrap(), baseline);
+
+            let (_, _, revoked) = provider_model_listing(&json!({"data":[
+                {"id":model,"supported_reasoning_levels":["low","high"]}
+            ]}));
+            apply_provider_catalog_reasoning(&mut loaded, &revoked);
+            assert_eq!(codex_catalog_reasoning_effort(&loaded, model, Some("ultra")), "high");
+        });
+    }
+
+    #[test]
+    fn provider_reasoning_round_trips_independently_for_each_aggregate_group() {
+        with_temp_user_home("provider-reasoning-groups", |_| {
+            let model = "gpt-6.2-astra";
+            let request = json!({"providers":[{
+                "id":"openai", "baseUrl":"https://relay.example.invalid/v1", "groups":[
+                    {"id":"a","apiKey":"mock-a","models":[model],
+                     "modelReasoningLevels":{(model):["low","ultra"]}},
+                    {"id":"b","apiKey":"mock-b","models":[model],
+                     "modelReasoningLevels":{(model):[]}},
+                    {"id":"c","apiKey":"mock-c","models":["openai/gpt-6.2-astra"],
+                     "modelReasoningLevels":{(model):["low"]}}
+                ]
+            }]});
+            let state = aggregate_login_state_from_request(&request).unwrap();
+            save_aggregate_login_state(&state).unwrap();
+            let restored = load_aggregate_login_state().unwrap();
+            assert_eq!(restored.routes.len(), 3);
+            for route in &restored.routes {
+                let mut entry = aggregate_model_entry(route, 0, &HashMap::new());
+                reconcile_codex_reasoning_levels(entry.as_object_mut().unwrap(), model);
+                let efforts: Vec<_> = entry["supported_reasoning_levels"].as_array().unwrap()
+                    .iter().filter_map(codex_reasoning_level_effort).collect();
+                match route.group_id.as_str() {
+                    "a" => assert_eq!(efforts, ["low", "ultra"]),
+                    "b" => {
+                        assert!(efforts.is_empty());
+                        assert_eq!(entry["default_reasoning_level"], "none");
+                    }
+                    "c" => {
+                        assert!(entry.get("gaogeProviderReasoningLevels").is_none());
+                        assert!(efforts.contains(&"medium"));
+                    }
+                    other => panic!("unexpected group {other}"),
+                }
+            }
+        });
+    }
+
+    #[test]
     fn aggregate_login_builds_namespaced_routes_for_each_provider() {
         let mut state = aggregate_login_state_from_request(&json!({
           "providers": [
@@ -38453,6 +39014,7 @@ fast_mode = true
         assert_eq!(aggregate_provider_short_label("openai"), "GPT");
         assert_eq!(aggregate_provider_short_label("anthropic"), "Claude");
         assert_eq!(aggregate_provider_short_label("grok"), "Grok");
+        assert_eq!(aggregate_provider_short_label("gemini"), "Gemini");
         assert_eq!(aggregate_provider_short_label("kimi"), "Kimi");
         assert_eq!(aggregate_provider_short_label("deepseek"), "DeepSeek");
         assert_eq!(aggregate_provider_short_label("glm"), "GLM");
@@ -38462,6 +39024,15 @@ fast_mode = true
         assert!(AGGREGATE_KIMI_LOGO_DATA_URI.starts_with("data:image/svg+xml;base64,"));
         assert!(AGGREGATE_DEEPSEEK_LOGO_DATA_URI.starts_with("data:image/svg+xml;base64,"));
         assert!(AGGREGATE_GLM_LOGO_DATA_URI.starts_with("data:image/svg+xml;base64,"));
+        assert!(AGGREGATE_GEMINI_LOGO_DATA_URI.starts_with("data:image/svg+xml;base64,"));
+        assert_eq!(
+            codex_model_display_name("gaoge/gemini/81/gemini-2.5-pro"),
+            "Gemini 路 gemini-2.5-pro"
+        );
+        assert_eq!(
+            codex_model_display_name("gemini/gemini-2.5-pro"),
+            "Gemini · gemini-2.5-pro"
+        );
         assert_eq!(
             codex_model_display_name("gaoge/grok/41/grok-4.5"),
             "Grok 路 grok-4.5"
@@ -39143,6 +39714,78 @@ fast_mode = true
     }
 
     #[test]
+    fn aggregate_gemini_catalog_defaults_preserve_custom_instructions() {
+        use aggregate_protocol::Protocol;
+
+        for (model, protocol, expected) in [
+            ("vendor-alias", Protocol::GeminiChatCompletions, GEMINI_AGGREGATE_BASE_INSTRUCTIONS),
+            ("vendor-alias", Protocol::GeminiGenerateContent, GEMINI_AGGREGATE_BASE_INSTRUCTIONS),
+            ("google/Gemini-4-neon", Protocol::ChatCompletions, GEMINI_AGGREGATE_BASE_INSTRUCTIONS),
+            ("models/gemini-2.5-pro", Protocol::Responses, GEMINI_AGGREGATE_BASE_INSTRUCTIONS),
+            ("vendor/not-gemini-4", Protocol::ChatCompletions, CODEX_NATIVE_RESPONSES_BASE_INSTRUCTIONS),
+            ("gpt-6-sol", Protocol::Responses, CODEX_NATIVE_RESPONSES_BASE_INSTRUCTIONS),
+        ] {
+            let mut route = aggregate_test_route("custom", model);
+            route.protocol = protocol;
+            let entry = aggregate_model_entry(&route, 0, &HashMap::new());
+            assert_eq!(entry["base_instructions"], expected, "{model}");
+            assert_eq!(entry["model_messages"]["instructions_template"], expected, "{model}");
+        }
+
+        let route = aggregate_test_route("gemini", "gemini-4-neon");
+        let custom = format!("{CODEX_NATIVE_RESPONSES_BASE_INSTRUCTIONS}\nUse my project defaults.");
+        for (base, template, expected_base, expected_template) in [
+            (CODEX_NATIVE_RESPONSES_BASE_INSTRUCTIONS, custom.as_str(), GEMINI_AGGREGATE_BASE_INSTRUCTIONS, custom.as_str()),
+            (custom.as_str(), CODEX_NATIVE_RESPONSES_BASE_INSTRUCTIONS, custom.as_str(), GEMINI_AGGREGATE_BASE_INSTRUCTIONS),
+        ] {
+            let messages = json!({"instructions_template": template, "instructions_variables": {"example": "user value"}});
+            let metadata = HashMap::from([(route.upstream_model.clone(), json!({"base_instructions":base,"model_messages":messages}))]);
+            let entry = aggregate_model_entry(&route, 0, &metadata);
+            assert_eq!(entry["base_instructions"], expected_base);
+            assert_eq!(entry["model_messages"]["instructions_template"], expected_template);
+            assert_eq!(entry["model_messages"]["instructions_variables"], messages["instructions_variables"]);
+        }
+    }
+
+    #[test]
+    fn aggregate_gemini_catalog_restore_migrates_only_owned_defaults_once() {
+        with_temp_user_home("aggregate-gemini-instructions", |root| {
+            let dir = root.join(".codex");
+            fs::create_dir_all(&dir).unwrap();
+            let path = dir.join(CODEX_MODEL_CATALOG_FILE);
+            let config_path = dir.join("config.toml");
+            let gemini = aggregate_test_route("gemini", "gemini-4-neon");
+            let other = aggregate_test_route("openai", "gpt-6-sol");
+            let mut state = default_aggregate_login_state();
+            state.enabled = true;
+            state.router_port = 62003;
+            state.router_token = "test-aggregate-token".into();
+            state.routes = vec![gemini.clone(), other.clone()];
+            let config = build_codex_direct_config_with_catalog(&state.router_token, "http://127.0.0.1:62003/v1", &gemini.public_model, Some(&path), None);
+            let mut legacy = aggregate_model_entry(&gemini, 0, &HashMap::new());
+            legacy["base_instructions"] = json!(CODEX_NATIVE_RESPONSES_BASE_INSTRUCTIONS);
+            legacy["model_messages"] = json!({"instructions_template":"Custom template","instructions_variables":{"user":"keep"}});
+            let unmarked = json!({"slug":gemini.public_model,"base_instructions":CODEX_NATIVE_RESPONSES_BASE_INSTRUCTIONS});
+            let ordinary = aggregate_model_entry(&other, 1, &HashMap::new());
+            let original = json!({"models":[legacy,ordinary,unmarked],"metadata":{"version":1}});
+            write_json_pretty(&path, &original).unwrap();
+            let bytes = fs::read(&path).unwrap();
+            for foreign in [config.replace(&state.router_token, "user-token"), format!("profile = \"work\"\n{config}")] {
+                fs::write(&config_path, foreign).unwrap();
+                assert!(!restore_gemini_catalog_instructions(&config_path, &state).unwrap());
+                assert_eq!(fs::read(&path).unwrap(), bytes);
+            }
+            fs::write(&config_path, &config).unwrap();
+            assert!(restore_gemini_catalog_instructions(&config_path, &state).unwrap());
+            let mut expected = original;
+            expected["models"][0]["base_instructions"] = json!(GEMINI_AGGREGATE_BASE_INSTRUCTIONS);
+            assert_eq!(read_json_if_exists(&path).unwrap().unwrap(), expected);
+            assert!(!restore_gemini_catalog_instructions(&config_path, &state).unwrap());
+            assert_eq!(fs::read_to_string(&config_path).unwrap(), config);
+        });
+    }
+
+    #[test]
     fn aggregate_partial_native_capabilities_survive_cache_and_catalog_resolution() {
         with_temp_user_home("aggregate-partial-native", |root| {
             let dir = root.join(".codex");
@@ -39263,7 +39906,7 @@ fast_mode = true
         ] {
             let route = aggregate_test_route(provider, model);
             let mut payload = json!({"service_tier": "priority", "input": []});
-            sanitize_aggregate_response_payload_for_request(provider, &route.upstream_platform, &mut payload, true);
+            sanitize_aggregate_response_payload_for_request(provider, &route.upstream_platform, &mut payload, true, &Value::Null);
             assert!(payload.get("service_tier").is_none());
             let routing = prepare_aggregate_speed_request(&route, &mut payload);
             assert_eq!(routing.upstream_model, model);
@@ -39373,6 +40016,7 @@ fast_mode = true
                         let actual = fs::read_to_string(&config_path).unwrap();
                         assert_eq!(configured_root_value(&actual, "service_tier").as_deref(), native_tier);
                         assert_eq!(result["serviceTier"], native_tier.map(Value::from).unwrap_or(Value::Null));
+                        assert_eq!(model_provider_value(&actual, CODEX_DIRECT_PROVIDER_ID, "request_max_retries").as_deref(), Some("0"));
                         assert!(actual.contains("fast_mode = false"));
                         assert!(!actual.contains("fast_mode = true"));
                         assert!(actual.contains("[profiles.personal]\nservice_tier = \"default\""));
@@ -40053,6 +40697,16 @@ fast_mode = true
             0
         );
         assert_eq!(openai_payload, original);
+
+        let mut declared_payload = original.clone();
+        sanitize_aggregate_response_payload_for_request(
+            "glm", "openai", &mut declared_payload, false, &json!(["low", "xhigh"]),
+        );
+        assert_eq!(declared_payload, original);
+        sanitize_aggregate_response_payload_for_request(
+            "glm", "openai", &mut declared_payload, false, &json!([]),
+        );
+        assert_eq!(declared_payload["reasoning"], json!({"summary":"detailed"}));
     }
 
     #[test]
@@ -40273,6 +40927,7 @@ fast_mode = true
             "anthropic",
             &mut payload,
             true,
+            &Value::Null,
         );
         assert!(changed >= 6);
         assert_eq!(payload["input"], original_input);
@@ -41589,6 +42244,64 @@ enabled-reasoning-efforts = ["low", "medium", "high", "xhigh", "max", "ultra"]
             if let Err(panic) = outcome {
                 std::panic::resume_unwind(panic);
             }
+        });
+    }
+
+    #[test]
+    fn aggregate_request_retries_default_and_preserve_explicit_provider_settings() {
+        let endpoint = "http://127.0.0.1:62003/v1";
+        let local = build_codex_direct_config("router-token", endpoint, "gaoge/gemini/46/test");
+        let ordinary = build_codex_direct_config("relay-key", "https://relay.example.invalid/v1", "relay-model");
+        let other = "[model_providers.personal]\nrequest_max_retries = 8\n";
+        let merged = aggregate_request_retries::merge_config(other, &local).unwrap();
+        assert_eq!(model_provider_value(&merged, CODEX_DIRECT_PROVIDER_ID, "request_max_retries").as_deref(), Some("0"));
+        assert!(model_provider_value(&merged, CODEX_DIRECT_PROVIDER_ID, "stream_max_retries").is_none());
+        assert_eq!(model_provider_value(&merged, "personal", "request_max_retries").as_deref(), Some("8"));
+        assert_eq!(aggregate_request_retries::merge_config(&merged, &local).unwrap(), merged);
+
+        let customized = merged.replace("request_max_retries = 0", "request_max_retries = 2 # manual\nstream_max_retries = 3");
+        let refreshed = aggregate_request_retries::merge_config(&customized, &local).unwrap();
+        assert!(refreshed.contains("request_max_retries = 2 # manual"));
+        assert_eq!(model_provider_value(&refreshed, CODEX_DIRECT_PROVIDER_ID, "stream_max_retries").as_deref(), Some("3"));
+        let direct = merge_codex_config(&merged, &ordinary);
+        assert!(model_provider_value(&direct, CODEX_DIRECT_PROVIDER_ID, "request_max_retries").is_none());
+        assert_eq!(model_provider_value(&direct, "personal", "request_max_retries").as_deref(), Some("8"));
+    }
+
+    #[test]
+    fn aggregate_request_retries_restore_only_the_owned_local_provider() {
+        with_temp_user_home("aggregate-request-retries-restore", |root| {
+            let dir = root.join(".codex");
+            fs::create_dir_all(&dir).unwrap();
+            let path = dir.join("config.toml");
+            let targets = [CodexDirTarget { dir, source: "test", primary: true }];
+            let mut state = default_aggregate_login_state();
+            state.enabled = true;
+            state.router_port = 62003;
+            state.router_token = "fixture-token".to_owned();
+            let endpoint = "http://127.0.0.1:62003/v1";
+            let original = build_codex_direct_config(&state.router_token, endpoint, "gaoge/gemini/46/test");
+            for untouched in [
+                original.replace(&state.router_token, "different-token"),
+                original.replace(endpoint, "https://relay.example.invalid/v1"),
+                original.replace(CODEX_MANAGED_PROVIDER_MARKER, "# manually configured"),
+                format!("profile = \"personal\"\n{original}"),
+                original.replace("model_provider = \"custom\"", "model_provider = \"personal\""),
+                format!("{original}request_max_retries = 7 # user's preference\n"),
+            ] {
+                fs::write(&path, &untouched).unwrap();
+                aggregate_request_retries::restore(&state, &targets);
+                assert_eq!(fs::read_to_string(&path).unwrap(), untouched);
+            }
+            let old = format!("{original}stream_max_retries = 2 # saved\n\n[features]\nfast_mode = true\n");
+            fs::write(&path, &old).unwrap();
+            aggregate_request_retries::restore(&state, &targets);
+            let migrated = fs::read_to_string(&path).unwrap();
+            assert_eq!(model_provider_value(&migrated, CODEX_DIRECT_PROVIDER_ID, "request_max_retries").as_deref(), Some("0"));
+            assert!(migrated.contains("stream_max_retries = 2 # saved"));
+            assert!(migrated.contains("[features]\nfast_mode = true"));
+            aggregate_request_retries::restore(&state, &targets);
+            assert_eq!(fs::read_to_string(&path).unwrap(), migrated);
         });
     }
 
@@ -43086,10 +43799,141 @@ name = "Gaoge"
                 .count(),
             1
         );
-        assert!(models
-            .iter()
-            .filter(|item| { item.get("name").and_then(Value::as_str) != Some(CLAUDE_FABLE_MODEL) })
-            .all(|item| item.get("supports1m").and_then(Value::as_bool) == Some(false)));
+        assert!(models.iter().all(|item| item["supports1m"] == true && item["prefer1m"] == true));
+    }
+
+    #[test]
+    fn provider_reasoning_levels_use_valid_exact_model_declarations() {
+        let (_, one_m, reasoning) = provider_model_listing(&json!({"data": [
+            {"id": "Vendor/model", "supported_reasoning_levels": [{"effort":"high"}, " Extra-High ", "high", "future"], "context_length": 1000000},
+            {"id": "vendor/model", "reasoning": {"levels": "ultra, LOW | medium"}},
+            {"id": "Vendor/model", "reasoning_levels": []},
+            {"id": "__proto__", "supportedReasoningEfforts": [{"reasoningEffort":"x_high"}]},
+            {"id": "new", "reasoning_efforts": ["unknown"]},
+            {"id": "new", "capabilities": {"supports": {"reasoning_effort": [{"value":"minimal"}]}}},
+            {"id": "disabled", "supported_reasoning_levels": [], "reasoning_levels": "high"},
+            {"id": "no-reasoning", "reasoning_efforts": ["none"]},
+            {"id": "fallback", "supported_reasoning_levels":"   ", "reasoning_efforts": "hIgH"},
+            {"id": "bad", "reasoning_levels": [false, {}, {"effort":123}, "novel"]},
+            {"id": "missing", "reasoning": true}, "name-only"
+        ]}));
+        assert_eq!(one_m["Vendor/model"], true);
+        assert_eq!(Value::Object(reasoning), json!({
+            "Vendor/model":["high","xhigh"], "vendor/model":["low","medium","ultra"],
+            "__proto__":["xhigh"], "new":["minimal"], "disabled":[], "no-reasoning":["none"],
+            "fallback":["high"]
+        }));
+        let (_, _, other_provider) = provider_model_listing(&json!({"models":[{"id":"Vendor/model"}]}));
+        assert!(other_provider.is_empty());
+        let (_, _, plain) = provider_model_listing(&json!([{"name":"X","reasoning_levels":"low"}]));
+        assert_eq!(plain["X"], json!(["low"]));
+    }
+
+    #[test]
+    fn provider_reasoning_levels_validate_saved_lists_without_coercing_bad_input_to_empty() {
+        assert_eq!(canonical_provider_reasoning_levels(&json!([])), Some(vec![]));
+        assert_eq!(canonical_provider_reasoning_levels(&json!(["extra_high", "low","LOW"])),
+            Some(vec!["low".to_string(), "xhigh".to_string()]));
+        for malformed in [json!(false), json!("low,high"), json!(["unknown"]), json!(["low",null])] {
+            assert_eq!(canonical_provider_reasoning_levels(&malformed), None);
+        }
+    }
+
+    #[test]
+    fn claude_code_and_desktop_resolve_windows_per_model() {
+        let (models, capabilities, _) = provider_model_listing(&json!({"data": [
+            {"id":"claude-opus-4-6", "context_window": 200000},
+            {"id":"claude-sonnet-future", "max_input_tokens": 1000000},
+            {"id":"claude-haiku-4-5"},
+            {"id":"claude-opus-unknown", "supports1m":false}
+        ]}));
+        let mut request = json!({
+            "desktopModels": models,
+            "modelSupports1m": capabilities,
+            "sonnetModel": "anthropic/claude-sonnet-4.6-20260217",
+            "opusModel": "claude-opus-4-6[1M]",
+            "haikuModel": "claude-haiku-4-5",
+            "fableModel": "claude-fable-5-2"
+        });
+        prepare_claude_model_capabilities(&mut request).unwrap();
+        let env = build_claude_code_env("test", "https://example.com", "claude-opus-4-7", &request, false);
+        assert_eq!(env["ANTHROPIC_MODEL"], "claude-opus-4-7");
+        assert_eq!(env["ANTHROPIC_DEFAULT_SONNET_MODEL"], "anthropic/claude-sonnet-4.6-20260217[1m]");
+        assert_eq!(env["ANTHROPIC_DEFAULT_OPUS_MODEL"], "claude-opus-4-6");
+        assert_eq!(env["ANTHROPIC_DEFAULT_HAIKU_MODEL"], "claude-haiku-4-5");
+        assert_eq!(env["ANTHROPIC_DEFAULT_FABLE_MODEL"], "claude-fable-5-2");
+        assert_eq!(claude_code_model("claude-fable-5-2[1M]", &request), "claude-fable-5-2");
+        assert_eq!(claude_code_model("claude-opus-fable-5[1M]", &request), CLAUDE_FABLE_MODEL);
+        assert_eq!(provider_latency_model("claude", Some("claude-opus-4-6 [1M]")).unwrap(), "claude-opus-4-6");
+        assert_eq!(claude_code_model("claude-sonnet-future", &request), "claude-sonnet-future[1m]");
+        assert_eq!(claude_code_model("claude-sonnet-unknown", &request), "claude-sonnet-unknown");
+        assert_eq!(claude_code_model("claude-sonnet-unknown [1M]", &request), "claude-sonnet-unknown[1m]");
+        assert!(!env.contains_key("CLAUDE_CODE_MAX_CONTEXT_TOKENS"));
+        let profile = build_claude_desktop_profile("test", "https://example.com", &request, "claude-mythos-5-2");
+        for item in profile["inferenceModels"].as_array().unwrap() {
+            let enabled = matches!(item["name"].as_str().unwrap(), "claude-mythos-5-2" | "claude-sonnet-future");
+            assert_eq!(item["supports1m"], enabled);
+            assert_eq!(item.get("prefer1m").and_then(Value::as_bool), enabled.then_some(true));
+        }
+    }
+
+    #[test]
+    fn claude_reapply_updates_existing_client_files_in_a_temporary_home() {
+        with_temp_user_home("claude-reapply-model-windows", |root| {
+            let Some(paths) = claude_desktop_paths() else { return };
+            assert!(paths.profile_path.starts_with(root) && claude_settings_path().starts_with(root));
+            let model = "claude-opus-4-6";
+            let request = json!({
+                "desktopModels": [model, "claude-haiku-4-5", "claude-fable-5-2"],
+                "haikuModel": "claude-haiku-4-5",
+                "fableModel": "claude-fable-5-2"
+            });
+            write_json_pretty(&claude_settings_path(), &json!({"language":"zh-CN"})).unwrap();
+            write_json_pretty(&paths.profile_path, &json!({
+                "inferenceModels":[{"name":model, "supports1m":false}]
+            })).unwrap();
+            let key = "local-fixture";
+            let base = "https://relay.example";
+            for _ in 0..2 {
+                write_claude_code_settings(key, base, model, &request).unwrap();
+                configure_claude_desktop(key, base, model, &request).unwrap();
+                let settings = read_json_if_exists(&claude_settings_path()).unwrap().unwrap();
+                assert_eq!(settings["language"], "zh-CN");
+                assert_eq!(settings["env"]["ANTHROPIC_MODEL"], "claude-opus-4-6[1m]");
+                assert_eq!(settings["env"]["ANTHROPIC_DEFAULT_HAIKU_MODEL"], "claude-haiku-4-5");
+                let meta = read_json_if_exists(&paths.meta_path).unwrap().unwrap();
+                assert_eq!(meta["appliedId"], CLAUDE_DESKTOP_PROFILE_ID);
+                let profile = read_json_if_exists(&paths.profile_path).unwrap().unwrap();
+                let models = profile["inferenceModels"].as_array().unwrap();
+                assert_eq!(models.len(), 3);
+                for item in models {
+                    let name = item["name"].as_str().unwrap();
+                    assert!(!name.ends_with("[1m]"));
+                    let extended = name != "claude-haiku-4-5";
+                    assert_eq!(item["supports1m"], extended);
+                    assert_eq!(item["prefer1m"].as_bool().unwrap_or(false), extended);
+                }
+            }
+        });
+    }
+
+    #[test]
+    fn claude_group_window_overrides_are_scoped_to_the_selected_group() {
+        with_temp_user_home("claude-model-window-overrides", |_root| {
+            let model = "claude-opus-4-6";
+            let settings = json!({"groups": [
+                {"providerId":"openai", "groupId":"23", "modelSettings":{(model):{"contextWindow":500000}}},
+                {"providerId":"anthropic", "groupId":"23", "modelSettings":{(model):{"contextWindow":120000}}},
+                {"providerId":"anthropic", "groupId":"24", "modelSettings":{(model):{"contextWindow":1000000}}}
+            ]});
+            write_json_pretty(&roaming_app_dir().join("codex-aggregate-model-settings.json"), &settings).unwrap();
+            for (group_id, expected) in [(24, true), (23, false), (25, true)] {
+                let mut request = json!({"groupId":group_id,"modelSupports1m":{(model):true}});
+                prepare_claude_model_capabilities(&mut request).unwrap();
+                assert_eq!(claude_code_model(model, &request).ends_with("[1m]"), expected);
+                assert_eq!(claude_desktop_model_spec(model, &request).unwrap().supports_1m, expected);
+            }
+        });
     }
 
     #[test]
@@ -43754,7 +44598,7 @@ sandbox = "elevated"
                 "gpt-5.5",
                 None,
                 None,
-                true,
+                false,
                 None,
                 true,
             )
@@ -52664,11 +53508,18 @@ pub fn run() {
                     let previous_token = state.router_token.clone();
                     if let Err(error) = ensure_aggregate_router_runtime(&mut state) {
                         log::warn!("Aggregate login restore failed: {error}");
-                    } else if state.router_port != previous_port
-                        || state.router_token != previous_token
-                    {
-                        if let Err(error) = save_aggregate_login_state(&state) {
-                            log::warn!("Aggregate login state save failed after restore: {error}");
+                    } else {
+                        let targets = codex_route_targets();
+                        aggregate_request_retries::restore(&state, &targets);
+                        for target in &targets {
+                            if let Err(error) = restore_gemini_catalog_instructions(&target.dir.join("config.toml"), &state) {
+                                log::warn!("Gemini aggregate catalog restore failed: {error}");
+                            }
+                        }
+                        if state.router_port != previous_port || state.router_token != previous_token {
+                            if let Err(error) = save_aggregate_login_state(&state) {
+                                log::warn!("Aggregate login state save failed after restore: {error}");
+                            }
                         }
                     }
                 }
@@ -52810,6 +53661,7 @@ pub fn run() {
             gaoge_configure_aggregate_login,
             gaoge_get_aggregate_login_status,
             gaoge_get_aggregate_model_settings,
+            gaoge_get_aggregate_model_metadata,
             gaoge_save_aggregate_model_settings,
             gaoge_disable_aggregate_login,
             gaoge_get_codex_launch_target,
@@ -52832,6 +53684,7 @@ pub fn run() {
             gaoge_remove_codex_theme,
             gaoge_get_codex_router_status,
             gaoge_disable_codex_fuel_pack,
+            claude_relay_status::gaoge_get_claude_relay_status,
             gaoge_configure_claude,
             gaoge_disable_claude_relay,
             gaoge_sync_codex_sessions,

@@ -31,7 +31,7 @@ from bridge.clients.deepseek.legacy_proxy import proxy as harness_proxy
 from bridge.features.auth.pairing import Pairing
 from bridge.features.auth.auth import Auth, LoginRejected
 from bridge.features.updates.mobile import MobileUpdates
-from bridge.clients.codex.ipc import IPCError
+from bridge.clients.codex.ipc import IPCError, IPCConnectionError
 from bridge.features.sessions.goal import GoalError
 from bridge.clients.codex.catalog import CatalogError
 from bridge.features.sessions.store import StoreUnavailable
@@ -942,7 +942,11 @@ class Handler(BaseHTTPRequestHandler):
             self.output(400, {"error": str(exc)})
         except (IPCError, GoalError, CatalogError, RemoteUnavailable, CreationError, StoreUnavailable, AccountError) as exc:
             self.close_connection = True
-            self.output(409, {"error": str(exc), "code": "desktop_unavailable"})
+            error = {"error": str(exc), "code": "desktop_unavailable"}
+            if isinstance(exc, IPCConnectionError):
+                error.update(connectionErrorCode=exc.code, stage=exc.stage,
+                             retryable=exc.retryable)
+            self.output(409, error)
         except (BrokenPipeError, ConnectionResetError, socket.timeout):
             self.close_connection = True
         except Exception:

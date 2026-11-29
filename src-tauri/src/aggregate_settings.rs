@@ -3,7 +3,7 @@
 use crate::aggregate_protocol::Protocol;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 /// Origin is presentation/routing metadata, never proof of credential ownership.
 #[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq, Serialize, Deserialize)]
@@ -27,11 +27,45 @@ impl AggregateSource {
 }
 const SETTINGS_FILE: &str = "codex-aggregate-model-settings.json";
 fn empty() -> Value {
-    json!({"version":2,"groups":[],"providers":[]})
+    json!({"version":3,"groups":[],"providers":[]})
+}
+pub(crate) fn migrate_gemini_protocol(provider: &str, protocol: Protocol) -> Protocol {
+    if provider == "gemini" && protocol == Protocol::AnthropicMessages {
+        Protocol::GeminiGenerateContent
+    } else {
+        protocol
+    }
+}
+pub(crate) fn migrate_builtin_gaoge_gemini_route(
+    source: AggregateSource,
+    provider: &str,
+    upstream_platform: &str,
+    protocol: Protocol,
+) -> Protocol {
+    if source == AggregateSource::Builtin
+        && provider == "gemini"
+        && upstream_platform.eq_ignore_ascii_case("gemini")
+        && protocol == Protocol::GeminiGenerateContent
+    {
+        Protocol::GeminiChatCompletions
+    } else {
+        protocol
+    }
+}
+fn stored_settings() -> Result<Value, String> {
+    let mut value = super::read_json_if_exists(&super::roaming_app_dir().join(SETTINGS_FILE))?.unwrap_or_else(empty);
+    if value["version"].as_u64().unwrap_or(0) < 3 {
+        for group in value["groups"].as_array_mut().into_iter().flatten() {
+            if let Ok(old) = Protocol::parse(text(group, "protocol")) {
+                group["protocol"] = json!(migrate_gemini_protocol(text(group, "providerId"), old));
+            }
+        }
+        value["version"] = json!(3);
+    }
+    Ok(value)
 }
 fn load() -> Result<Value, String> {
-    let mut value = super::read_json_if_exists(&super::roaming_app_dir().join(SETTINGS_FILE))?
-        .unwrap_or_else(empty);
+    let mut value = stored_settings()?;
     if let Some(providers) = value["providers"].as_array_mut() {
         for provider in providers {
             provider["source"] = json!(AggregateSource::Custom);
@@ -42,7 +76,6 @@ fn load() -> Result<Value, String> {
             }
         }
     }
-    value["version"] = json!(2);
     Ok(value)
 }
 fn text<'a>(v: &'a Value, name: &str) -> &'a str {
@@ -139,7 +172,7 @@ fn validate(request: &Value, previous: &Value) -> Result<Value, String> {
         }
         let protocol = Protocol::parse(text(group, "protocol"))?;
         let settings = validate_model_map(&group["modelSettings"])?;
-        if protocol == Protocol::AnthropicMessages
+        if !protocol.supports_priority()
             && settings
                 .as_object()
                 .unwrap()
@@ -147,7 +180,7 @@ fn validate(request: &Value, previous: &Value) -> Result<Value, String> {
                 .any(|v| v["fast"] == "supported")
         {
             return Err(
-                "Anthropic 接口暂不支持将 Codex Fast 映射为原厂加速，请使用自动或不支持。".into(),
+                "此接口暂不支持 Codex Fast，请使用自动或不支持。".into(),
             );
         }
         next["groups"].as_array_mut().unwrap().push(json!({"providerId":provider_id,"groupId":group_id,"protocol":protocol,"modelSettings":settings}));
@@ -173,7 +206,6 @@ fn validate(request: &Value, previous: &Value) -> Result<Value, String> {
         }
         let base_url = super::normalize_base_url_strict(Some(text(provider, "baseUrl")), "")?;
         let protocol = Protocol::parse(text(provider, "protocol"))?;
-        crate::aggregate_protocol::endpoint(protocol, &base_url, "/responses")?;
         let old = previous["providers"].as_array().and_then(|ps| {
             ps.iter().find(|p| {
                 p["id"] == provider_id
@@ -193,21 +225,55 @@ fn validate(request: &Value, previous: &Value) -> Result<Value, String> {
             ));
         }
         let models = validate_models(&provider["models"])?;
+        for model in &models {
+            crate::aggregate_protocol::endpoint(protocol, &base_url, "/responses", model, false)?;
+        }
         let settings = validate_model_map(&provider["modelSettings"])?;
-        if protocol == Protocol::AnthropicMessages
+        if !protocol.supports_priority()
             && settings
                 .as_object()
                 .unwrap()
                 .values()
                 .any(|v| v["fast"] == "supported")
         {
-            return Err(format!("{name} 的 Anthropic 接口不能声明 Codex Fast。"));
+            return Err(format!("{name} 的接口不能声明 Codex Fast。"));
         }
         next["providers"].as_array_mut().unwrap().push(json!({"id":provider_id,"source":AggregateSource::Custom,"enabled":enabled,"vendor":vendor,"name":name,"baseUrl":base_url,"protocol":protocol,"apiKey":key,"models":models,"modelSettings":settings}));
     }
     Ok(next)
 }
-fn public(mut value: Value) -> Value {
+// Resolve only automatic fields. A manual window belongs to one route and is
+// overlaid by the editor and apply_model_overrides, never shared by model ID.
+fn automatic_metadata(model: &str, cache: &HashMap<String, Value>) -> Value {
+    use super::model_capabilities::{self as caps, ContextProfile};
+    let native = super::aggregate_native_metadata(cache, model, model);
+    let metadata = caps::resolved_model_metadata(model, native, None).unwrap_or_else(|| json!({}));
+    let context = ContextProfile::from_entry(&metadata)
+        .or_else(|| caps::fallback_capabilities(model).context_profile());
+    let builtin = caps::builtin_model_metadata_source(model);
+    let source = if native.and_then(ContextProfile::from_entry).is_some() {
+        "Codex 原生模型缓存".to_owned()
+    } else if let Some(name) = builtin {
+        format!("{name} · CodexPlusPlus")
+    } else if caps::claude_model_context_window(model).is_some() {
+        "Anthropic 型号规格".to_owned()
+    } else if context.is_some() {
+        "项目内置型号资料".to_owned()
+    } else {
+        String::new()
+    };
+    json!({
+        "slug": model, "source": source, "contextWindow": context.map(|p| p.context_window),
+        "maxContextWindow": context.map(|p| p.max_context_window), "metadata": metadata,
+    })
+}
+
+pub(crate) fn lookup_model(model: &str) -> Value {
+    let native = super::aggregate_local_model_metadata(&super::codex_route_targets());
+    automatic_metadata(model.trim(), &native)
+}
+
+fn public(mut value: Value, native: &HashMap<String, Value>) -> Value {
     for provider in value["providers"].as_array_mut().into_iter().flatten() {
         provider["source"] = json!(AggregateSource::Custom);
         provider["enabled"] = json!(provider["enabled"].as_bool().unwrap_or(true));
@@ -216,15 +282,44 @@ fn public(mut value: Value) -> Value {
         provider.as_object_mut().unwrap().remove("encryptedApiKey");
     }
     value["presets"] = super::model_capabilities::provider_presets();
-    value["modelCatalog"] = json!(super::model_capabilities::builtin_model_metadata_catalog());
+    let mut catalog = super::model_capabilities::builtin_model_metadata_catalog();
+    let mut extra: BTreeSet<&str> = super::model_capabilities::claude_model_ids().collect();
+    extra.extend(native.iter().filter_map(|(model, entry)| {
+        (super::is_codex_conversation_model(model) && entry["context_window"].as_u64().is_some_and(|w| w > 0))
+            .then_some(model.as_str())
+    }));
+    for item in &mut catalog {
+        let model = item["slug"].as_str().unwrap_or_default();
+        extra.remove(model);
+        let resolved = automatic_metadata(model, native);
+        let fields = item.as_object_mut().unwrap();
+        if resolved["source"] == "Codex 原生模型缓存" {
+            fields.remove("sourceRevision");
+        }
+        fields.extend(resolved.as_object().unwrap().clone());
+    }
+    catalog.extend(extra.into_iter().map(|model| automatic_metadata(model, native)));
+    value["modelCatalog"] = json!(catalog);
     value
 }
 pub(crate) fn snapshot() -> Result<Value, String> {
-    load().map(public)
+    let value = load()?;
+    Ok(public(value, &super::aggregate_local_model_metadata(&super::codex_route_targets())))
+}
+
+pub(crate) fn claude_group_model_windows(group_id: &str) -> Result<Map<String, Value>, String> {
+    let settings = stored_settings()?;
+    let models = settings["groups"].as_array().into_iter().flatten()
+        .find(|group| group["providerId"] == "anthropic" && group["groupId"] == group_id)
+        .and_then(|group| group["modelSettings"].as_object());
+    Ok(models.into_iter().flatten().filter_map(|(model, config)| {
+        let window = config["contextWindow"].as_u64().filter(|n| *n > 0)?;
+        Some((model.clone(), json!(window)))
+    }).collect())
 }
 pub(crate) fn save(request: &Value) -> Result<Value, String> {
     let mut next = validate(request, &load()?)?;
-    let result = public(next.clone());
+    let result = public(next.clone(), &super::aggregate_local_model_metadata(&super::codex_route_targets()));
     for provider in next["providers"].as_array_mut().unwrap() {
         let key = text(provider, "apiKey");
         if let Some(encrypted) = super::encrypt_secret(key)? {
@@ -297,7 +392,7 @@ pub(crate) fn apply_model_overrides(entry: &mut Value, config: &Value, protocol:
         );
     }
     let fast = text(config, "fast");
-    if protocol == Protocol::AnthropicMessages || fast == "unsupported" {
+    if !protocol.supports_priority() || fast == "unsupported" {
         object.insert("service_tiers".into(), json!([]));
         object.insert("additional_speed_tiers".into(), json!([]));
     } else if fast == "supported" {

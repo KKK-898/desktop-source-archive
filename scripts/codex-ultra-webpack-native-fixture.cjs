@@ -49,6 +49,19 @@ function payloadReader(appName, payload) {
   return name => name === appName ? payload : null
 }
 
+// Rspack 26.1120 also emits `id:(function(...) {...})` members. Read the
+// function AST directly; do not evaluate initializers or convert their bytes.
+function nativeFactoryRecord(member, tree, file) {
+  if (!ts.isMethodDeclaration(member) && !ts.isPropertyAssignment(member)) return null
+  if (ts.isComputedPropertyName(member.name)) return null
+  let node = ts.isMethodDeclaration(member) ? member : member.initializer
+  while (ts.isParenthesizedExpression(node)) node = node.expression
+  if (!ts.isMethodDeclaration(node) && !ts.isFunctionExpression(node)) return null
+  if (!node.body || node.parameters.length > 3) return null
+  const name = member.name.getText(tree).replace(/^['"]|['"]$/g, '')
+  return { name, source: member.getText(tree), node, tree, file }
+}
+
 function nativeWebpackFixture(packagePath) {
   const files = asar.listPackage(packagePath).map(file => file.replace(/^[\\/]/, ''))
     .filter(file => /webview[\\/]assets[\\/].*\.js$/.test(file))
@@ -57,7 +70,7 @@ function nativeWebpackFixture(packagePath) {
   function moduleSource(id, optional = false) {
     if (modules.has(id)) return modules.get(id)
     for (const { file, source } of sourceFiles) {
-      if (parsed.has(file) || (!source.includes(id + '(') && !source.includes('"' + id + '"('))) continue
+      if (parsed.has(file) || !new RegExp(`(?:^|[,{])\\s*(?:${id}|"${id}"|'${id}')\\s*[(:]`).test(source)) continue
       parsed.add(file)
       const tree = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS)
       // Read module dictionaries only. Never eval a full chunk/entry and never
@@ -66,10 +79,9 @@ function nativeWebpackFixture(packagePath) {
         if (!ts.isVariableStatement(statement)) continue
         for (const declaration of statement.declarationList.declarations) {
           if (!declaration.initializer || !ts.isObjectLiteralExpression(declaration.initializer)) continue
-          for (const node of declaration.initializer.properties) {
-            if (!ts.isMethodDeclaration(node) || !node.body || node.parameters.length > 3) continue
-            const name = node.name.getText(tree).replace(/^['"]|['"]$/g, '')
-            if (!modules.has(name)) modules.set(name, { source: node.getText(tree), node, tree, file })
+          for (const member of declaration.initializer.properties) {
+            const record = nativeFactoryRecord(member, tree, file)
+            if (record && !modules.has(record.name)) modules.set(record.name, record)
           }
         }
       }
@@ -202,4 +214,4 @@ export const __fuel__ln = hooks.Ul;
   }
 }
 
-module.exports = { nativeWebpackFixture }
+module.exports = { nativeWebpackFixture, nativeFactoryRecord }

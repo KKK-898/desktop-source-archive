@@ -7,6 +7,52 @@ use crate::{aggregate_login_state_from_request, aggregate_model_entry,
     public_aggregate_login_state};
 use std::collections::HashMap;
 
+#[test]
+fn aggregate_settings_show_the_same_automatic_windows_as_runtime_routes() {
+    let cache = HashMap::from([
+        ("gpt-6-sol".to_owned(), json!({"context_window": 123_456, "service_tiers": []})),
+        ("private-native".to_owned(), json!({"context_window": 75_000})),
+        ("claude-fable-5".to_owned(), json!({"input_modalities": ["text"]})),
+        ("claude-opus-4-6".to_owned(), json!({"context_window": 654_321})),
+        ("claude-sonnet-4-6".to_owned(), json!({"context_window": 432_100})),
+        ("claude-sonnet-4-6[1m]".to_owned(), json!({"context_window": 789_000})),
+    ]);
+    let config = json!({"groups":[],"providers":[custom_provider()]});
+    let snapshot = public(config, &cache);
+    for (model, window, source) in [
+        ("claude-fable-5", Some(1_000_000), "Anthropic 型号规格"),
+        ("claude-haiku-4-5", Some(200_000), "Anthropic 型号规格"),
+        ("claude-fable-5[1m]", Some(1_000_000), "Anthropic 型号规格"),
+        ("claude-opus-4-6[1m]", Some(654_321), "Codex 原生模型缓存"),
+        ("claude-sonnet-4-6[1m]", Some(789_000), "Codex 原生模型缓存"),
+        ("claude-haiku-4-5 [1M]", Some(200_000), "Anthropic 型号规格"),
+        ("private-unknown[1m]", None, ""),
+        ("gpt-6", Some(123_456), "Codex 原生模型缓存"),
+        ("private-native", Some(75_000), "Codex 原生模型缓存"),
+        ("claude-opus-4-5-20260501", Some(200_000), "Anthropic 型号规格"),
+        ("deepseek-v4-pro", Some(1_048_576), "DeepSeek · CodexPlusPlus"),
+        ("private-unknown", None, ""),
+    ] {
+        let auto = automatic_metadata(model, &cache);
+        if let Some(row) = snapshot["modelCatalog"].as_array().unwrap().iter().find(|row| row["slug"] == model) {
+            assert_eq!(row["contextWindow"], auto["contextWindow"]);
+            assert_eq!(row["source"], auto["source"]);
+        }
+        assert_eq!(auto["source"], source, "{model}");
+        assert_eq!(auto["contextWindow"].as_u64(), window, "{model}");
+        let request = json!({"providers":[provider("builtin", "relay", "1", model)]});
+        let state = aggregate_login_state_from_request(&request).unwrap();
+        let entry = aggregate_model_entry(&state.routes[0], 0, &cache);
+        assert_eq!(state.routes[0].upstream_model, model, "{model}");
+        assert_eq!(entry["context_window"], auto["contextWindow"], "{model}");
+        assert_eq!(crate::aggregate_entry_supports_fast(&entry), crate::aggregate_entry_supports_fast(&auto["metadata"]), "{model}");
+    }
+    let catalog = snapshot["modelCatalog"].as_array().unwrap();
+    for model in ["claude-fable-5", "claude-haiku-4-5", "gpt-6-sol", "private-native"] {
+        assert!(catalog.iter().any(|entry| entry["slug"] == model));
+    }
+}
+
 fn custom_provider() -> Value {
     json!({"id":"external-test", "name":"Personal relay", "vendor":"openai",
         "baseUrl":"https://custom.example.invalid/v1", "protocol":"responses",
@@ -31,14 +77,94 @@ fn aggregate_source_legacy_migration_is_narrow_and_explicit_source_wins() {
 }
 
 #[test]
+fn gemini_protocol_migration_respects_source_and_saved_override_version() {
+    crate::tests::with_temp_user_home("gemini-protocol-migration", |_| {
+        let path = crate::roaming_app_dir().join(SETTINGS_FILE);
+        let request = json!({"providers":[provider("builtin", "gemini", "1", "gemini-pro")]});
+        let custom = json!({"id":"external-gemini","vendor":"gemini","protocol":"anthropicMessages"});
+        let legacy = json!({"version":2,"groups":[
+            {"providerId":"gemini","groupId":"1","protocol":"anthropicMessages","modelSettings":{}},
+            {"providerId":"anthropic","groupId":"2","protocol":"anthropicMessages","modelSettings":{}},
+            {"providerId":"gemini","groupId":"3","protocol":"chatCompletions","modelSettings":{}}
+        ],"providers":[custom]});
+        crate::write_json_pretty(&path, &legacy).unwrap();
+        let upgraded = stored_settings().unwrap();
+        assert_eq!(upgraded["version"], 3);
+        assert_eq!(upgraded["groups"][0]["protocol"], "geminiGenerateContent");
+        assert_eq!(upgraded["groups"][1], legacy["groups"][1]);
+        assert_eq!(upgraded["groups"][2], legacy["groups"][2]);
+        assert_eq!(upgraded["providers"], legacy["providers"]);
+        let mut edited = legacy;
+        edited["version"] = json!(3);
+        edited["providers"] = json!([]);
+        crate::write_json_pretty(&path, &edited).unwrap();
+        let applied = apply_to_request(&request).unwrap();
+        assert_eq!(applied["providers"][0]["groups"][0]["protocol"], "anthropicMessages");
+
+        let route = |source: &str, provider: &str, group: &str| json!({
+            "source":source, "providerId":provider, "groupId":group, "protocol":"anthropicMessages",
+            "publicModel":format!("gaoge/{provider}/{group}/fixture"), "upstreamModel":"fixture",
+            "baseUrl":"https://relay.invalid","apiKey":"fixture-route-key"
+        });
+        let mut saved = json!({"version":7,"defaultModelOrigin":"user","routes":[
+            route("builtin","gemini","1"), route("custom","gemini","custom"), route("builtin","anthropic","2"),
+            {"source":"builtin","providerId":"gemini","upstreamPlatform":"gemini","groupId":"4",
+             "protocol":"geminiGenerateContent","publicModel":"gaoge/gemini/4/gemini-pro",
+             "upstreamModel":"gemini-pro","baseUrl":"https://gaoge.test.invalid","apiKey":"fixture-route-key"}
+        ]});
+        let state_path = crate::aggregate_login_state_path();
+        let previous = crate::aggregate_login_state_snapshot();
+        let read_protocols = |state: &Value| {
+            crate::write_json_pretty(&state_path, state).unwrap();
+            crate::load_aggregate_login_state().unwrap().routes.into_iter()
+                .map(|route| route.protocol).collect::<Vec<_>>()
+        };
+        let old_protocols = read_protocols(&saved);
+        saved["version"] = json!(crate::AGGREGATE_LOGIN_STATE_VERSION);
+        let current_protocols = read_protocols(&saved);
+        *crate::AGGREGATE_LOGIN_STATE.lock().unwrap() = previous;
+        assert_eq!(old_protocols, [
+            Protocol::GeminiChatCompletions,
+            Protocol::AnthropicMessages,
+            Protocol::AnthropicMessages,
+            Protocol::GeminiChatCompletions,
+        ]);
+        assert_eq!(current_protocols, [
+            Protocol::AnthropicMessages,
+            Protocol::AnthropicMessages,
+            Protocol::AnthropicMessages,
+            Protocol::GeminiGenerateContent,
+        ]);
+    });
+}
+
+#[test]
+fn builtin_gaoge_gemini_route_migration_is_narrow() {
+    let migrate = |source, provider, platform, protocol| {
+        migrate_builtin_gaoge_gemini_route(source, provider, platform, protocol)
+    };
+    assert_eq!(
+        migrate(AggregateSource::Builtin, "gemini", "gemini", Protocol::GeminiGenerateContent),
+        Protocol::GeminiChatCompletions,
+    );
+    for (source, provider, platform, protocol) in [
+        (AggregateSource::Builtin, "gemini", "antigravity", Protocol::GeminiGenerateContent),
+        (AggregateSource::Custom, "gemini", "gemini", Protocol::GeminiGenerateContent),
+        (AggregateSource::Builtin, "gemini", "gemini", Protocol::ChatCompletions),
+    ] {
+        assert_eq!(migrate(source, provider, platform, protocol), protocol);
+    }
+}
+
+#[test]
 fn aggregate_source_settings_default_enabled_and_redact_custom_secret() {
     let config = validate(&json!({"groups":[],"providers":[custom_provider()]}), &empty()).unwrap();
-    assert_eq!(config["version"], 2);
+    assert_eq!(config["version"], 3);
     assert_eq!(config["providers"][0]["enabled"], true);
     assert_eq!(config["providers"][0]["source"], "custom");
     let mut protected = config.clone();
     protected["providers"][0]["encryptedApiKey"] = json!("ciphertext-not-for-ui");
-    let snapshot = public(protected);
+    let snapshot = public(protected, &HashMap::new());
     assert_eq!(snapshot["providers"][0]["keyConfigured"], true);
     assert_eq!(snapshot["providers"][0]["apiKey"], "");
     let serialized = snapshot.to_string();
@@ -57,7 +183,7 @@ fn aggregate_source_disabled_interfaces_stay_editable_but_leave_route_request() 
     assert_eq!(merged["providers"].as_array().unwrap().len(), 1);
     assert_eq!(merged["providers"][0]["source"], "builtin");
     assert_eq!(merged["providers"][0]["groups"][0]["source"], "builtin");
-    let snapshot = public(config.clone());
+    let snapshot = public(config.clone(), &HashMap::new());
     assert_eq!(snapshot["providers"].as_array().unwrap().len(), 1);
     assert_eq!(snapshot["providers"][0]["enabled"], false);
     let state = aggregate_login_state_from_request(&merged).unwrap();
@@ -75,7 +201,7 @@ fn aggregate_source_disabled_interfaces_stay_editable_but_leave_route_request() 
 #[test]
 fn aggregate_source_custom_edit_delete_preserves_key_boundary() {
     let old = validate(&json!({"groups":[],"providers":[custom_provider()]}), &empty()).unwrap();
-    let mut edited = public(old.clone());
+    let mut edited = public(old.clone(), &HashMap::new());
     edited["providers"][0]["name"] = json!("Renamed interface");
     edited["providers"][0]["enabled"] = json!(false);
     let saved = validate(&edited, &old).unwrap();

@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none">
+  <title>Google Gemini</title>
+  <defs>
+    <linearGradient id="gemini-gradient" x1="3" y1="20" x2="21" y2="4" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#3175F0"/>
+      <stop offset=".48" stop-color="#7289F4"/>
+      <stop offset=".78" stop-color="#AE83DC"/>
+      <stop offset="1" stop-color="#E98891"/>
+    </linearGradient>
+  </defs>
+  <path fill="url(#gemini-gradient)" d="M12 0c1.5 6.9 5.1 10.5 12 12-6.9 1.5-10.5 5.1-12 12C10.5 17.1 6.9 13.5 0 12 6.9 10.5 10.5 6.9 12 0Z"/>
+</svg>

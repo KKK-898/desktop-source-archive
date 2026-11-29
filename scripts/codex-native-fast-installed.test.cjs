@@ -36,9 +36,18 @@ function readFactories(packagePath) {
       for (const declaration of statement.declarationList.declarations) {
         if (!declaration.initializer || !ts.isObjectLiteralExpression(declaration.initializer)) continue
         for (const node of declaration.initializer.properties) {
-          if (!ts.isMethodDeclaration(node) || !node.body || node.parameters.length > 3) continue
+          let factory = node
+          if (ts.isPropertyAssignment(node)) {
+            factory = node.initializer
+            while (ts.isParenthesizedExpression(factory)) factory = factory.expression
+          }
+          if (!(ts.isMethodDeclaration(factory) || ts.isFunctionExpression(factory))
+            || !factory.body || factory.parameters.length > 3) continue
           const key = node.name.getText(tree).replace(/^['"]|['"]$/g, '')
-          const text = node.getText(tree)
+          // Keep the actual function shape used by Function.prototype.toString.
+          // Converting a property function into a method would falsely certify
+          // packages that the production factory planner cannot handle.
+          const text = factory.getText(tree)
           if (!text.includes('readServiceTier') && !(text.includes('serviceTierAccess:') && text.includes('authMethod'))
             && !(text.includes('query.setData') && text.includes('personalAccessToken'))) continue
           if (!variants.has(key)) variants.set(key, new Map())

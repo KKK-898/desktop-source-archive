@@ -1,4 +1,6 @@
 import { reportClientError } from './error-report'
+import { GAOGE_CODEX_RELAY_BASE_ORIGINS } from './codex-relay-url'
+import { fetchInvoiceServiceList, invoiceDevFallbackUrl, type InvoiceServiceListMode } from './invoice-service-list'
 import {
   getApiBaseUrl,
   getPayOrigin,
@@ -2229,6 +2231,41 @@ export async function createDesktopInvoiceApplication(
     method: 'POST',
     body: JSON.stringify(payload),
   }, token, { baseUrl: getSoftwareAdminApiBaseUrl() })
+}
+
+export async function downloadDesktopInvoiceServiceList(
+  invoiceId: string, mode: InvoiceServiceListMode, accessToken: string,
+): Promise<{ saved: boolean; filePath?: string }> {
+  const baseUrls = apiRequestCandidates({ serviceScope: 'core', retryPolicy: 'safe-read' })
+    .map((candidate) => candidate.baseUrl)
+  const devFallback = import.meta.env.DEV
+    ? invoiceDevFallbackUrl(baseUrls[0] || '', window.location, GAOGE_CODEX_RELAY_BASE_ORIGINS)
+    : undefined
+  const download = (token: string) => fetchInvoiceServiceList(baseUrls, invoiceId, mode, token, devFallback)
+  let file: Awaited<ReturnType<typeof download>>
+  try {
+    file = await download(accessToken)
+  } catch (error) {
+    if (!shouldAttemptAuthRefresh(error, '/desktop/invoices', accessToken)) throw error
+    const refreshed = await refreshDesktopAuthToken()
+    file = await download(refreshed.access_token)
+  }
+
+  if (window.gaogeDesktop?.saveInvoiceServiceList) {
+    return window.gaogeDesktop.saveInvoiceServiceList(file.fileName, file.bytes)
+  }
+  const url = URL.createObjectURL(new Blob([file.bytes], { type: file.mime }))
+  const link = document.createElement('a')
+  link.href = url
+  link.download = file.fileName
+  document.body.append(link)
+  try {
+    link.click()
+    return { saved: true }
+  } finally {
+    link.remove()
+    setTimeout(() => URL.revokeObjectURL(url), 60_000)
+  }
 }
 
 export async function listDesktopInvoiceBatchApplications(

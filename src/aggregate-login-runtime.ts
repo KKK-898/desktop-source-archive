@@ -5,9 +5,11 @@ export interface AggregateKeyPreparationState {
 
 export interface AggregateModelResult {
   models: string[]
+  modelReasoningLevels?: Record<string, string[]>
   baseUrl: string
   fallback?: boolean
   builtinCatalog?: boolean
+  catalogEmpty?: boolean
   message?: string
   cached?: boolean
   modelError?: string
@@ -154,7 +156,7 @@ export async function refreshAggregateGroupRuntime<TKey, TResult extends Aggrega
     try {
       const result = await options.fetchModels(apiKey)
       const models = options.normalizeModels(result.models).filter(Boolean)
-      if (models.length === 0) throw new Error('模型目录没有返回可用模型。')
+      if (models.length === 0 && !result.catalogEmpty) throw new Error('模型目录没有返回可用模型。')
       const completed: AggregateModelResult = {
         ...result,
         models,

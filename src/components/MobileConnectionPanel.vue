@@ -5,7 +5,7 @@ import { isConfiguredAccountRelay, readFrontendDeploymentValue } from '../fronte
 import {
   ArrowUpRight, Check, ChevronDown, Copy, Download, Eye, EyeOff, Globe2, KeyRound,
   Laptop, LoaderCircle, LockKeyhole, MessageSquareText, Power, QrCode,
-  RefreshCcw, ShieldCheck, Smartphone, Sparkles, Trash2, Wifi,
+  RefreshCcw, ShieldCheck, Smartphone, Sparkles, Trash2, Wifi, X,
 } from 'lucide-vue-next'
 import {
   hasMobileDesktopRuntime, mobileComponent, mobileConnection, unavailableMobileComponent, unavailableMobileConnection,
@@ -20,6 +20,9 @@ const componentLoading = ref(true)
 const componentRequest = ref<'check' | 'install' | ''>('')
 const componentError = ref('')
 const componentAwaitingCompletion = ref(false)
+const confirmedUpdateVersion = ref<string | null>(null)
+const updateNoticeDismissed = ref(false)
+const checkUpdateButton = ref<HTMLButtonElement | null>(null)
 const username = ref('')
 const password = ref('')
 const relayUrl = ref('')
@@ -94,6 +97,9 @@ const connectionError = computed(() => error.value || (componentInstalled.value 
 const componentNeedsInstall = computed(() => !componentInstalled.value || component.value.updateAvailable)
 const componentCanInstall = computed(() => desktop && !componentLoading.value && !componentInstalling.value
   && !componentChecking.value && !loading.value && !active.value && !action.value && componentNeedsInstall.value)
+const showUpdateNotice = computed(() => !updateNoticeDismissed.value && !componentChecking.value && !componentInstalling.value
+  && componentInstalled.value && component.value.state === 'installed' && !componentError.value && !component.value.error
+  && component.value.updateAvailable && Boolean(confirmedUpdateVersion.value) && confirmedUpdateVersion.value === component.value.latestVersion)
 const componentPlatform = computed(() => {
   const platform = component.value.platform.toLowerCase()
   if (platform.includes('windows')) return '已自动适配 Windows'
@@ -130,8 +136,12 @@ function formatBytes(bytes: number) {
   return `${(bytes / 1024 / 1024).toFixed(1)} MB`
 }
 
-function acceptComponentStatus(next: MobileComponentStatus) {
+function acceptComponentStatus(next: MobileComponentStatus, fromCheck = false) {
   if (!mounted) return
+  // A check already running when this page opens can finish through the status poll.
+  if (fromCheck || component.value.state === 'checking') {
+    confirmedUpdateVersion.value = next.state === 'installed' && next.updateAvailable && !next.error ? next.latestVersion : null
+  }
   component.value = next
   if (['downloading', 'verifying', 'installing'].includes(next.state)) componentAwaitingCompletion.value = true
   if (componentAwaitingCompletion.value && next.state === 'installed' && next.installedVersion && next.compatible) {
@@ -144,7 +154,7 @@ function acceptComponentStatus(next: MobileComponentStatus) {
 }
 
 async function refreshComponent() {
-  if (componentPolling || !mounted) return
+  if (componentPolling || componentRequest.value === 'check' || !mounted) return
   componentPolling = true
   lastComponentPoll = Date.now()
   const requestRevision = componentRevision
@@ -167,8 +177,9 @@ async function checkComponent() {
   componentRevision += 1
   componentRequest.value = 'check'
   componentError.value = ''
+  confirmedUpdateVersion.value = null
   try {
-    acceptComponentStatus(await mobileComponent.check())
+    acceptComponentStatus(await mobileComponent.check(), true)
   } catch (err) {
     if (mounted) componentError.value = `检查更新失败：${errorMessage(err)}`
   } finally {
@@ -176,9 +187,15 @@ async function checkComponent() {
   }
 }
 
+function dismissUpdateNotice() {
+  updateNoticeDismissed.value = true
+  checkUpdateButton.value?.focus()
+}
+
 async function installComponent() {
   if (!componentCanInstall.value) return
   componentRevision += 1
+  confirmedUpdateVersion.value = null
   componentRequest.value = 'install'
   componentAwaitingCompletion.value = true
   componentError.value = ''
@@ -402,10 +419,20 @@ onUnmounted(() => {
           <div class="mobile-component-meta"><span><Laptop :size="12" />{{ componentPlatform }}</span><span v-if="component.updateAvailable && component.latestVersion">可更新至 v{{ component.latestVersion }}</span><span v-if="componentNeedsInstall && component.totalBytes !== null && component.totalBytes > 0">下载大小 {{ formatBytes(component.totalBytes) }}</span><span v-else-if="!componentInstalled && componentChecking">正在获取下载大小</span></div>
         </div>
         <div class="mobile-component-actions">
-          <button v-if="componentNeedsInstall && !componentInstalling" class="mobile-button primary" :disabled="!componentCanInstall" @click="installComponent"><Download :size="14" />{{ componentInstallLabel }}</button>
-          <button v-if="!componentInstalling" class="mobile-text-button" :disabled="!desktop || componentLoading || componentChecking" @click="checkComponent"><RefreshCcw :size="13" :class="{ spin: componentChecking }" />{{ componentChecking ? '正在检查' : componentError || component.error ? '重新检查' : '检查更新' }}</button>
+          <button v-if="componentNeedsInstall && !componentInstalling && !showUpdateNotice" class="mobile-button primary" :disabled="!componentCanInstall" @click="installComponent"><Download :size="14" />{{ componentInstallLabel }}</button>
+          <div v-if="!componentInstalling" class="mobile-update-anchor" @keydown.esc="showUpdateNotice && dismissUpdateNotice()">
+            <div v-if="showUpdateNotice" class="mobile-update-popover">
+              <div class="mobile-update-heading">
+                <strong role="status">手机连接组件有更新 · v{{ confirmedUpdateVersion }}</strong>
+                <button type="button" class="mobile-icon-button" aria-label="关闭更新提示" @click="dismissUpdateNotice"><X :size="14" /></button>
+              </div>
+              <p v-if="active">请先关闭手机连接，再更新组件。</p>
+              <button v-else type="button" class="mobile-text-button mobile-update-now" :disabled="!componentCanInstall" @click="installComponent">立即更新<ArrowUpRight :size="13" /></button>
+            </div>
+            <button ref="checkUpdateButton" type="button" class="mobile-text-button" :disabled="!desktop || componentLoading || componentChecking" @click="checkComponent"><RefreshCcw :size="13" :class="{ spin: componentChecking }" />{{ componentChecking ? '正在检查' : componentError || component.error ? '重新检查' : '检查更新' }}</button>
+          </div>
           <span v-if="componentInstalling" class="mobile-component-stage"><LoaderCircle :size="15" class="spin" />{{ componentStage }}</span>
-          <span v-else-if="componentInstalled && !componentError && !component.error" class="mobile-component-ready"><Check :size="13" />{{ componentChecking ? '已安装，可继续使用' : componentStage }}</span>
+          <span v-else-if="componentInstalled && !componentError && !component.error && !showUpdateNotice" class="mobile-component-ready"><Check :size="13" />{{ componentChecking ? '已安装，可继续使用' : componentStage }}</span>
         </div>
       </div>
       <div v-if="componentInstalling" class="mobile-component-progress" role="status" aria-live="polite">
@@ -414,7 +441,7 @@ onUnmounted(() => {
         <p>安装会在后台继续，完成后即可设置手机连接。</p>
       </div>
       <div v-if="componentError || component.error" class="mobile-component-error" role="alert"><span>{{ componentError || component.error }}</span><small v-if="componentInstalled">已安装的组件仍可继续使用。</small></div>
-      <p v-if="active && componentNeedsInstall && !componentInstalling" class="mobile-component-hint">请先关闭右上角的手机连接，再更新组件。</p>
+      <p v-if="active && componentNeedsInstall && !componentInstalling && !showUpdateNotice" class="mobile-component-hint">请先关闭右上角的手机连接，再更新组件。</p>
       <p v-else-if="!desktop" class="mobile-component-hint">请在 Gaoge Free 桌面软件中下载并安装组件。</p>
     </article>
 
@@ -510,6 +537,13 @@ onUnmounted(() => {
 .mobile-component-meta { display: flex; flex-wrap: wrap; gap: 7px 14px; color: var(--m-muted); font-size: 10px; line-height: 1.6; }
 .mobile-component-meta > span { display: inline-flex; align-items: center; gap: 4px; }
 .mobile-component-actions { display: flex; align-items: center; justify-content: center; flex-direction: column; gap: 9px; flex-shrink: 0; }
+.mobile-update-anchor { display: inline-flex; max-width: 100%; flex-direction: column; align-items: center; gap: 8px; }
+.mobile-update-popover { position: relative; max-width: 16rem; padding: 8px 10px; border: 1px solid var(--m-line); border-radius: 9px; background: var(--m-accent-soft); color: var(--m-text); }
+.mobile-update-popover::after { content: ''; position: absolute; left: 50%; bottom: -4px; width: 6px; height: 6px; background: inherit; border: solid var(--m-line); border-width: 0 1px 1px 0; transform: translateX(-50%) rotate(45deg); }
+.mobile-update-heading { display: flex; align-items: flex-start; gap: 8px; font-size: 12px; line-height: 1.6; overflow-wrap: anywhere; }
+.mobile-update-heading button { flex: none; }
+.mobile-update-popover p { margin: 3px 0 0; font-size: 11px; line-height: 1.6; }
+.mobile-update-now { font-weight: 650 !important; }
 .mobile-component-stage, .mobile-component-ready { display: inline-flex; align-items: center; gap: 5px; color: var(--m-accent); font-size: 11px; }
 .mobile-component-ready { color: #22aa81; }
 .mobile-component-progress { display: grid; gap: 9px; margin-top: 16px; padding-top: 14px; border-top: 1px solid var(--m-line); }

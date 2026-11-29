@@ -1,6 +1,6 @@
 [package]
 name = "gaoge-free"
-version = "1.7.2"
+version = "1.7.3"
 description = "Gaoge Free desktop client"
 authors = ["GaogeAI"]
 license = "AGPL-3.0-only"

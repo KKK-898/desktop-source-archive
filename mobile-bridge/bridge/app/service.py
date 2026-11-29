@@ -19,7 +19,8 @@ from bridge.resources import source_text
 from bridge.features.terminals.manager import TerminalManager
 from bridge.features.sessions.side_chat import SideChats
 from bridge.features.sessions import linux_permissions
-from bridge.clients.codex.ipc import DesktopIPC, IPCError
+from bridge.clients.codex.ipc import DesktopIPC, IPCError, IPCConnectionError, validate_stream_version
+from bridge.clients.codex.desktop_connection import DesktopConnection
 from bridge.clients.codex.app_server import AppServerError, AppServerUnavailable
 from bridge.clients.codex.cli_session import CliSessions
 from bridge.clients.codex.transport import ipc_endpoint
@@ -40,6 +41,11 @@ from bridge.features.accounts.cli_access import CliAccess
 from bridge.features.sessions.goal import GoalRPC, GoalError, GoalUnavailable, GoalUnsupported, goal_activation, goal_identity, normalize_goal_result, normalize_ui_locale, goal_command_fingerprint, goal_state_confirms_command, native_goal_absent, normalize_goal, plan_goal_command, read_native_goal
 from bridge.features.workspace.uploads import Uploads, image_type
 from bridge.clients.codex.remote import upload_file
+
+
+OWNER_PROBE_TIMEOUT = 20
+DESKTOP_ACTIVATION_TIMEOUT = 20
+OWNER_PROBE_TIMEOUT_ERROR = '等待 Codex 桌面会话连接超时；操作未发送，请检查电脑端后重新连接。'
 
 
 class LiveSession:
@@ -71,6 +77,8 @@ class LiveSession:
         self.history_retry_at = 0
         self.history_refreshing = False
         self.error = None
+        self.protocol_error = None
+        self.transport_error = None
         self.viewers = 0
         self.watched = False
         self.notification_probe_until = 0
@@ -126,6 +134,9 @@ class LiveSession:
             result["savedHistoryMore"] = bool(self.saved_view and not result["historyComplete"] and not self.saved_view["historyComplete"])
             result["sequence"] = self.sequence
             result["connectionError"] = self.error
+            if self.transport_error is not None:
+                result["connectionErrorCode"] = self.transport_error.code
+                result["connectionRetryable"] = self.transport_error.retryable
             result["connecting"] = self.connecting
             result["activating"] = self.activating
             result["loadingHistory"] = self.state is None
@@ -183,7 +194,9 @@ class Bridge:
         self.origins = {}
         self.cli_sessions = cli_sessions or CliSessions(self.codex_home, self._cli_state, self._cli_disconnected, alias=alias)
         self.lock = threading.RLock()
-        self.ipc = DesktopIPC(ipc_path or ipc_endpoint(codex_home), self._event, self._disconnected)
+        self.ipc = DesktopConnection(ipc_path or ipc_endpoint(codex_home), self._event,
+                                     self._disconnected,
+                                     modern_allowed=host == 'local' and ipc_path is None)
         self.side_chats = SideChats(codex_bin, self.codex_home, self.data_dir, host,
                                    executable_getter=executable_getter)
         self.closed = threading.Event()
@@ -537,6 +550,7 @@ class Bridge:
                     raise CreationError('上次创建结果尚不确定，请先刷新聊天列表并检查电脑 App，避免重复创建')
             else:
                 if kind == 'desktop':
+                    self.ipc.allow_retry()
                     self.ipc.connect()
                 entry = {'project': project_key, 'title': title, 'kind': kind,
                          'cwd': project['cwd'], 'host': project['host'], 'at': time.time()}
@@ -764,6 +778,10 @@ class Bridge:
         deadline = time.monotonic() + timeout
         unknown = '无法确认 Codex 桌面任务状态，请检查桌面后重试'
         busy = 'Codex 有任务运行或等待确认，请先结束任务再关闭'
+        if isinstance(self.ipc, DesktopConnection) and self.ipc.is_modern:
+            # The renderer adapter covers local observed conversations only.
+            # It cannot prove that every window/remote host is idle.
+            raise ValueError('当前桌面连接不能完整检查所有窗口的任务；请在电脑端确认并操作退出或切换账号。')
 
         def remaining():
             value = deadline - time.monotonic()
@@ -841,8 +859,9 @@ class Bridge:
                 if record is None:
                     return
                 try:
-                    if message.get('version') != 11 or message.get('sourceClientId') != record['owner']:
+                    if message.get('sourceClientId') != record['owner']:
                         raise ValueError('Desktop owner changed')
+                    validate_stream_version(message.get('version'))
                     change = params['change']
                     if type(change.get('revision')) is not int:
                         raise ValueError('Missing revision')
@@ -853,17 +872,22 @@ class Bridge:
                     elif change.get('type') == 'patches' and record['revision'] is not None:
                         if change.get('baseRevision') != record['revision']:
                             raise ValueError('Revision mismatch')
-                        state = apply_patches(record['state'], change['patches'])
+                        state = apply_patches(copy.deepcopy(record['state']), change['patches'])
                     else:
                         raise ValueError('Missing snapshot')
                     if not isinstance(state, dict) or state.get('id') != key[1]:
                         raise ValueError('Session mismatch')
                     record.update(state=state, revision=change['revision'])
+                except IPCError as exc:
+                    record['invalid'] = True
+                    record['error'] = str(exc)
                 except (ValueError, KeyError, IndexError, TypeError, AttributeError):
                     record['invalid'] = True
                 condition.notify_all()
 
         def check_state(record):
+            if record.get('error'):
+                raise ValueError(record['error'])
             if disconnected or record['invalid'] or record['state'] is None:
                 raise ValueError(unknown)
             state = record['state']
@@ -1263,7 +1287,10 @@ class Bridge:
 
     def _refresh_async(self, session, force=False):
         with session.condition:
-            if (session.connected and not session.activity_only) or session.connecting or self.closed.is_set():
+            if ((session.connected and not session.activity_only) or session.connecting or
+                    session.owner_probe_inflight or self.closed.is_set()):
+                return
+            if session.transport_error is not None and not session.transport_error.retryable:
                 return
             if not force and time.monotonic() < session.retry_at and not session.activity_only:
                 return
@@ -1302,8 +1329,10 @@ class Bridge:
                 with session.condition:
                     session.error = "读取会话失败，请重新连接或查看网关日志。"
             finally:
-                attachment.join()
+                attachment.join(timeout=OWNER_PROBE_TIMEOUT)
                 with session.condition:
+                    if attachment.is_alive() and not session.connected:
+                        session.error = str(session.transport_error) if session.transport_error else OWNER_PROBE_TIMEOUT_ERROR
                     session.connecting = False
                     session.retry_at = time.monotonic() + 15
                     session.changed()
@@ -1313,12 +1342,18 @@ class Bridge:
         with session.attach_lock:
             if session.connected or self.closed.is_set():
                 return
+            if session.transport_error is not None and not session.transport_error.retryable:
+                return
             self._load_session_origin(session)
+            with session.condition:
+                session.protocol_error = None
             if session.origin == "cli":
                 ipc_connected = False
                 try:
                     self.ipc.connect()
                     ipc_connected = True
+                    with session.condition:
+                        session.transport_error = None
                     owner = self.ipc.owner(session.id, host=self.host)
                     if not isinstance(owner, str) or not owner:
                         raise IPCError('现有 Codex App 连接与此会话不匹配，未连接')
@@ -1330,10 +1365,12 @@ class Bridge:
                         session.access = self._access(session.origin, session)
                     self.ipc.follow(session.id, owner, host=self.host)
                     with session.condition:
-                        session.condition.wait_for(lambda: session.connected or self.closed.is_set(), timeout=timeout)
+                        session.condition.wait_for(
+                            lambda: session.connected or session.protocol_error or self.closed.is_set(), timeout=timeout)
                 except IPCError as exc:
                     with session.condition:
                         session.discovering = False
+                        session.transport_error = exc if isinstance(exc, IPCConnectionError) else None
                         if (not ipc_connected or str(exc) in
                                 ('no-client-found', '桌面读取超时；尚未取得实时会话状态。')):
                             session.owner = None
@@ -1350,12 +1387,14 @@ class Bridge:
                 # for remote/background owners absent from owner-discovery.
                 self.ipc.connect()
                 with session.condition:
+                    session.transport_error = None
                     session.owner = None
                     session.revision = None
                     session.discovering = True
                 self.ipc.follow(session.id, None, host=self.host)
                 with session.condition:
-                    session.condition.wait_for(lambda: session.connected or self.closed.is_set(), timeout=timeout)
+                    session.condition.wait_for(
+                        lambda: session.connected or session.protocol_error or self.closed.is_set(), timeout=timeout)
                     # Keep following: a cold chat can publish after this short
                     # wait. Missing live state does not make saved history fail.
             except IPCError as exc:
@@ -1363,30 +1402,37 @@ class Bridge:
                     session.discovering = False
                     session.connected = False
                     session.error = None if session.origin == "cli" else str(exc)
+                    session.transport_error = exc if isinstance(exc, IPCConnectionError) else None
                     session.access = self._access(session.origin, session)
                     session.changed()
 
     @operation
     def activate(self, thread_id):
         """Explicit phone operation only; reads and notification watches never navigate."""
-        session = self.session(thread_id, background=True)
+        session = self.session(thread_id, attach=False, background=True)
         with session.activation_lock:
             if session.connected:
                 return session
             with session.condition:
+                session.transport_error = None
                 session.activating = True
                 session.changed()
             try:
+                self.ipc.allow_retry()
                 # Reuse this in-flight passive owner probe once. If none is
                 # running, the explicit action performs its own fresh probe.
+                self._refresh_async(session, force=True)
                 with session.condition:
-                    probe_inflight = session.owner_probe_inflight
-                if probe_inflight:
-                    with session.condition:
-                        session.condition.wait_for(
-                            lambda: not session.owner_probe_inflight or session.connected or self.closed.is_set())
-                else:
-                    self._attach(session)
+                    completed = session.condition.wait_for(
+                        lambda: not session.owner_probe_inflight or session.connected or
+                        session.protocol_error or session.transport_error or self.closed.is_set(),
+                        timeout=OWNER_PROBE_TIMEOUT)
+                    if not completed:
+                        raise IPCError(OWNER_PROBE_TIMEOUT_ERROR)
+                    if session.protocol_error:
+                        raise IPCError(session.protocol_error)
+                    if session.transport_error is not None and session.origin != 'cli':
+                        raise session.transport_error
                 if session.connected:
                     return session
                 if session.origin == 'cli' and session.desktop_owner_probe != 'absent':
@@ -1413,18 +1459,24 @@ class Bridge:
                         finally:
                             with session.condition:
                                 session.native_attaching = False
-                if session.last_activation is not None and time.monotonic() - session.last_activation < 20:
+                if session.last_activation is not None and time.monotonic() - session.last_activation < DESKTOP_ACTIVATION_TIMEOUT:
                     raise IPCError(session.error or '桌面仍在加载此聊天；操作未发送，请稍后重试。')
                 session.last_activation = time.monotonic()
                 try:
                     open_in_desktop(session.id, self.host)
                 except (OSError, CreationError, subprocess.SubprocessError) as exc:
                     raise IPCError('无法在电脑 Codex 中加载此聊天；操作未发送，请检查 Codex 是否已安装并运行。') from exc
-                deadline = time.monotonic() + 20
+                deadline = time.monotonic() + DESKTOP_ACTIVATION_TIMEOUT
                 while not session.connected and not self.closed.is_set() and time.monotonic() < deadline:
-                    self._attach(session, timeout=.75)
-                    if not session.connected:
-                        self.closed.wait(.25)
+                    self._refresh_async(session, force=True)
+                    with session.condition:
+                        session.condition.wait_for(
+                            lambda: session.connected or session.protocol_error or session.transport_error or self.closed.is_set(),
+                            timeout=min(.25, max(0, deadline - time.monotonic())))
+                        if session.protocol_error:
+                            raise IPCError(session.protocol_error)
+                        if session.transport_error is not None:
+                            raise session.transport_error
                 if not session.connected:
                     raise IPCError('桌面仍在加载此聊天；操作未发送，请稍后重试。')
                 return session
@@ -1452,12 +1504,16 @@ class Bridge:
             self.notification_boundary.clear()
             self.notification_event.set()
             return
-        if message.get("method") != "thread-stream-state-changed":
-            return
-        if message.get("version") != 11:
-            self._disconnected()
+        modern_snapshot = message.get("method") == "gaoge-desktop-state-changed"
+        if modern_snapshot:
+            if (not isinstance(self.ipc, DesktopConnection) or not self.ipc.is_modern or
+                    message.get("sourceClientId") != self.ipc.client_id):
+                return
+        elif message.get("method") != "thread-stream-state-changed":
             return
         params = message.get("params", {})
+        if not isinstance(params, dict):
+            return
         if params.get("hostId") != self.host:
             return
         with self.lock:
@@ -1470,25 +1526,55 @@ class Bridge:
                 return
             if session.origin == 'cli' and session.desktop_owner_probe != 'found':
                 return
-            if session.discovering and session.origin != 'cli' and change.get("type") == "snapshot" and (change.get("conversationState") or {}).get("id") == session.id:
-                session.owner = message.get("sourceClientId")
-                session.discovering = False
-            if not session.owner or message.get("sourceClientId") != session.owner:
+            source = message.get("sourceClientId")
+            if not isinstance(source, str) or not source:
+                return
+            if session.owner and source != session.owner:
+                return
+            if not session.owner and not session.discovering:
+                return
+            try:
+                if modern_snapshot:
+                    if (type(message.get("version")) is not int or message["version"] != 1 or
+                            not isinstance(change, dict) or change.get("type") != "snapshot"):
+                        raise IPCError('新版桌面会话状态格式不兼容，请更新手机连接组件后重试。')
+                else:
+                    validate_stream_version(message.get("version"))
+            except IPCError as exc:
+                session.connected = False
+                session.revision = None
+                session.protocol_error = session.error = str(exc)
+                session.access = self._access(session.origin, session)
+                session.changed()
                 return
             reason = 'snapshot_invalid'
             try:
+                if not isinstance(change, dict):
+                    raise ValueError("Invalid change")
+                if type(change.get('revision')) is not int or change['revision'] < 0:
+                    raise ValueError("Missing revision")
+                if session.revision is not None and change['revision'] < session.revision:
+                    reason = 'revision_mismatch'
+                    raise ValueError("Stale revision")
                 if change.get("type") == "snapshot":
                     state = change["conversationState"]
                 elif change.get("type") == "patches":
+                    if not session.owner:
+                        return
                     if session.revision is None or change.get("baseRevision") != session.revision:
                         reason = 'revision_mismatch'
                         raise ValueError("Revision mismatch")
-                    state = apply_patches(session.state, change["patches"])
+                    state = apply_patches(copy.deepcopy(session.state), change["patches"])
                 else:
                     return
-                if state.get('id') != session.id:
+                if not isinstance(state, dict) or state.get('id') != session.id:
                     reason = 'thread_id_mismatch'
                     raise ValueError("Session mismatch")
+                if session.discovering and session.origin != 'cli':
+                    session.owner = source
+                    session.discovering = False
+                if not session.owner:
+                    return
                 if session.origin == 'cli' and (state.get('hostId', self.host) != self.host or
                         not session.saved_cwd or not session.saved_provider or
                         state.get('cwd') != session.saved_cwd or
@@ -1502,6 +1588,8 @@ class Bridge:
                 session.discovering = False
                 session.connected = True
                 session.error = None
+                session.protocol_error = None
+                session.transport_error = None
                 session.access = self._access(session.origin, session)
                 session.changed()
                 if newly_connected:
@@ -1510,7 +1598,7 @@ class Bridge:
                 with self.lock:
                     self.notification_dirty.add(session.id)
                 self.notification_event.set()
-            except (ValueError, KeyError, IndexError, TypeError):
+            except (ValueError, KeyError, IndexError, TypeError, AttributeError):
                 logging.getLogger(__name__).info(
                     "Codex connection transition thread=%s cause=%s", session.id, reason)
                 session.connected = False
@@ -1530,7 +1618,7 @@ class Bridge:
             if session.origin == 'cli' and session.runtime == 'desktop':
                 session.owner = None
                 session.desktop_owner_probe = None
-            session.error = message
+            session.error = str(session.transport_error) if session.transport_error is not None else message
             session.access = self._access(session.origin, session)
             session.changed()
 

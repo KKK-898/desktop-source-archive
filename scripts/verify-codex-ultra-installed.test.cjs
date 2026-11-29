@@ -156,7 +156,7 @@ function Command-Entries($Root) {
   assert.equal(result.status, 0, result.stderr || result.stdout)
   const parsed = JSON.parse(result.stdout.trim())
   const select = (commands, elements) => commands.filter(command => command.elements.slice(0, elements.length).join('\0') === elements.join('\0'))
-  const nativeChecks = select(parsed.all, ['Invoke-Checked', 'npm', 'run', 'verify:codex-ultra-installed'])
+  const nativeChecks = select(parsed.all, ['Invoke-InstalledCodexReleaseCheck', 'verify:codex-ultra-installed'])
   assert.equal(nativeChecks.length, 1, 'a single fresh installed Ultra check is required on every release')
   const nativeCheck = nativeChecks[0]
   assert.equal(nativeCheck.direct, true, 'installed Ultra verification must be unconditional, not hidden in either release branch')

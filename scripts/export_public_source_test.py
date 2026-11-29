@@ -347,7 +347,7 @@ class PublicSourceExportTests(unittest.TestCase):
             self.assertEqual(report["rightsDisclosures"][0]["path"], target)
             self.assertNotIn("acknowledgesUnverifiedRights", report["rightsDisclosures"][0]["releaseDecision"])
 
-    def test_real_current_direction_is_pinned_and_preserves_exact_previous_unresolved_scope(self):
+    def test_real_172_direction_remains_pinned_to_exact_historical_scope(self):
         root = Path(__file__).resolve().parent.parent
         old_doc = (root / mod.OWNER_RELEASE_EVIDENCE_PATH).read_bytes()
         new_doc = (root / mod.OWNER_RELEASE_172_EVIDENCE_PATH).read_bytes()
@@ -357,14 +357,100 @@ class PublicSourceExportTests(unittest.TestCase):
         self.assertEqual(old_issues + issues, [])
         self.assertEqual(scope, old_scope)
         audit = json.loads((root / "scripts/public-source-audit.json").read_bytes())
-        self.assertEqual(set(scope), {item["path"] for item in audit["items"]})
-        for item in audit["items"]:
+        historical = [item for item in audit["items"] if item["path"] in scope]
+        self.assertEqual(set(scope), {item["path"] for item in historical})
+        for item in historical:
             self.assertEqual({k: v for k, v in item.items() if k != "releaseDecision"}, scope[item["path"]])
             self.assertEqual(mod.sha((root / item["path"]).read_bytes()), item["sha256"])
-            self.assertEqual(item["releaseDecision"]["version"], "1.7.2")
-            self.assertNotIn("acknowledgesUnverifiedRights", item["releaseDecision"])
-        self.assertIsNone(mod.owner_release_record("1.7.3"))
+        self.assertEqual(mod.owner_release_record("1.7.2")["scopeCount"], 50)
+        self.assertIsNone(mod.owner_release_record("1.7.4"))
         self.assertIsNone(mod.owner_release_record("2.0.0"))
+
+    def latest_owner_decision_fixture(self):
+        paths, target, _ = self.current_owner_decision_fixture()
+        for name in ["package.json", "package-lock.json", "src-tauri/Cargo.toml", "src-tauri/tauri.conf.json"]:
+            paths[name] = paths[name].replace(b"1.7.2", b"1.7.3")
+        audit = json.loads(paths["scripts/public-source-audit.json"])
+        item = audit["items"][0]
+        original = {k: v for k, v in item.items() if k != "releaseDecision"}
+        scope = {"decisionId": mod.OWNER_RELEASE_173_DECISION_ID, "version": "1.7.3", "items": [original]}
+        evidence = b"Synthetic 1.7.3 publication direction, not rights clearance.\n```json\n" + mod.json_bytes(scope) + b"```\n"
+        evidence_hash = mod.sha(evidence)
+        paths[mod.OWNER_RELEASE_173_EVIDENCE_PATH] = evidence
+        item["releaseDecision"] = {"type": "owner-directed-publication", "decisionId": mod.OWNER_RELEASE_173_DECISION_ID,
+            "version": "1.7.3", "sha256": item["sha256"],
+            "evidence": [{"path": mod.OWNER_RELEASE_173_EVIDENCE_PATH, "sha256": evidence_hash}],
+            "retainsUnverifiedDisclosures": True}
+        paths["scripts/public-source-audit.json"] = mod.json_bytes(audit)
+        return paths, target, evidence_hash
+
+    def test_173_direction_rejects_changed_scope_evidence_or_invented_clearance(self):
+        cases = ["valid", "changed-asset", "substituted-asset", "missing-evidence", "changed-evidence",
+                 "missing-disclosure-flag", "false-disclosure-flag", "invented-acknowledgement",
+                 "missing-asset", "missing-audit", "new-asset", "changed-reason", "cleared-status",
+                 "old-decision", "future-version", "wrong-scope-count"]
+        for case in cases:
+            with self.subTest(case=case):
+                paths, target, evidence_hash = self.latest_owner_decision_fixture()
+                audit = json.loads(paths["scripts/public-source-audit.json"])
+                item = audit["items"][0]
+                if case == "changed-asset": paths[target] += b"changed"
+                elif case == "substituted-asset":
+                    paths[target] += b"changed"
+                    item["sha256"] = item["releaseDecision"]["sha256"] = mod.sha(paths[target])
+                elif case == "missing-evidence": del paths[mod.OWNER_RELEASE_173_EVIDENCE_PATH]
+                elif case == "changed-evidence": paths[mod.OWNER_RELEASE_173_EVIDENCE_PATH] += b"changed"
+                elif case == "missing-disclosure-flag": del item["releaseDecision"]["retainsUnverifiedDisclosures"]
+                elif case == "false-disclosure-flag": item["releaseDecision"]["retainsUnverifiedDisclosures"] = False
+                elif case == "invented-acknowledgement": item["releaseDecision"]["acknowledgesUnverifiedRights"] = True
+                elif case == "missing-asset": del paths[target]
+                elif case == "missing-audit": audit["items"] = []
+                elif case == "new-asset": paths["src/assets/provider-logos/unbound.svg"] = b"out of scope"
+                elif case == "changed-reason": item["reason"] = "invented permission"
+                elif case == "cleared-status": item["status"] = "cleared"
+                elif case == "old-decision": item["releaseDecision"]["version"] = "1.7.2"
+                elif case == "future-version":
+                    for name in ["package.json", "package-lock.json", "src-tauri/Cargo.toml", "src-tauri/tauri.conf.json"]:
+                        paths[name] = paths[name].replace(b"1.7.3", b"1.7.4")
+                paths["scripts/public-source-audit.json"] = mod.json_bytes(audit)
+                count = 2 if case == "wrong-scope-count" else 1
+                with mock.patch.object(mod, "OWNER_RELEASE_173_SCOPE_COUNT", count), mock.patch.object(mod, "OWNER_RELEASE_173_EVIDENCE_SHA256", evidence_hash):
+                    version, checks, findings, disclosures = mod.inspect(paths, [])
+                if case == "valid":
+                    self.assertEqual(version, "1.7.3")
+                    self.assertTrue(all(check["ok"] for check in checks))
+                    self.assertEqual(findings, [])
+                    self.assertEqual(len(disclosures), 1)
+                    self.assertTrue(disclosures[0]["releaseDecision"]["retainsUnverifiedDisclosures"])
+                    self.assertNotIn("acknowledgesUnverifiedRights", disclosures[0]["releaseDecision"])
+                else:
+                    self.assertTrue(any(not check["ok"] for check in checks))
+
+    def test_real_173_direction_pins_51_assets_without_changing_50_historical_findings(self):
+        root = Path(__file__).resolve().parent.parent
+        evidence = (root / mod.OWNER_RELEASE_173_EVIDENCE_PATH).read_bytes()
+        self.assertEqual(mod.sha(evidence), mod.OWNER_RELEASE_173_EVIDENCE_SHA256)
+        scope, issues = mod.owner_release_scope({mod.OWNER_RELEASE_173_EVIDENCE_PATH: evidence}, "1.7.3")
+        old_scope, old_issues = mod.owner_release_scope({
+            mod.OWNER_RELEASE_172_EVIDENCE_PATH: (root / mod.OWNER_RELEASE_172_EVIDENCE_PATH).read_bytes()}, "1.7.2")
+        self.assertEqual(issues + old_issues, [])
+        self.assertEqual(len(scope), 51)
+        self.assertEqual({name: scope[name] for name in old_scope}, old_scope)
+        self.assertEqual(set(scope) - set(old_scope), {"src/assets/provider-logos/gemini.svg"})
+        self.assertEqual(scope["src/assets/provider-logos/gemini.svg"]["status"], "provider-logo-review-pending")
+        self.assertEqual(scope["src/assets/provider-logos/gemini.svg"]["evidence"], [])
+        audit = json.loads((root / "scripts/public-source-audit.json").read_bytes())
+        self.assertEqual(set(scope), {item["path"] for item in audit["items"]})
+        evidence_paths = {mod.OWNER_RELEASE_173_EVIDENCE_PATH: evidence}
+        for item in audit["items"]:
+            evidence_paths[item["path"]] = (root / item["path"]).read_bytes()
+            for name in item["evidence"]: evidence_paths[name] = (root / name).read_bytes()
+            self.assertEqual({k: v for k, v in item.items() if k != "releaseDecision"}, scope[item["path"]])
+            self.assertEqual(mod.sha(evidence_paths[item["path"]]), item["sha256"])
+            self.assertEqual(item["releaseDecision"]["version"], "1.7.3")
+            self.assertNotIn("acknowledgesUnverifiedRights", item["releaseDecision"])
+            self.assertNotIn(item["status"], {"verified", "cleared", "replaced-original"})
+            self.assertEqual(mod.owner_release_decision_issues(item["path"], item, evidence_paths, "1.7.3", scope), [])
 
     def test_real_owner_document_preserves_all_original_audit_fields(self):
         root = Path(__file__).resolve().parent.parent
@@ -374,8 +460,9 @@ class PublicSourceExportTests(unittest.TestCase):
         self.assertEqual(issues, [])
         self.assertEqual(len(scope), 50)
         audit = json.loads((root / "scripts/public-source-audit.json").read_bytes())
-        self.assertEqual(set(scope), {i["path"] for i in audit["items"]})
-        for item in audit["items"]:
+        historical = [item for item in audit["items"] if item["path"] in scope]
+        self.assertEqual(set(scope), {i["path"] for i in historical})
+        for item in historical:
             self.assertEqual({k: v for k, v in item.items() if k != "releaseDecision"}, scope[item["path"]])
             self.assertNotIn(item["status"], {"verified", "cleared", "replaced-original"})
 

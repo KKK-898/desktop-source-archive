@@ -49,10 +49,17 @@ async function pageFor(options = {}) {
       modelCatalog: [{ slug: 'gpt-6-sol', provider: 'openai', contextWindow: 272000, maxContextWindow: 872000, source: 'OpenAI', metadata: { service_tiers: [{ id: 'priority', name: 'Fast' }], additional_speed_tiers: ['fast'] } }, { slug: 'deepseek-v4-pro', provider: 'deepseek', contextWindow: 1048576, maxContextWindow: 1048576, source: 'DeepSeek', metadata: { service_tiers: [] } }],
     }
     if (options.providers) snapshot.providers = options.providers
+    if (options.modelCatalog) snapshot.modelCatalog.push(...options.modelCatalog)
     const state = window.__settings = { snapshot, groups: [{ providerId: 'relay', providerName: '测试中转', groupId: 'primary', groupName: '主要分组', models: ['gpt-6-sol', 'deepseek-v4-pro', 'custom-unknown'] }], calls: [], emitted: [], options }
     if (options.noBuiltin) state.groups = []
+    if (options.models) state.groups[0].models = options.models
     window.gaogeDesktop = {
       getAggregateModelSettings: async () => { state.calls.push({ method: 'read' }); return structuredClone(state.snapshot) },
+      getAggregateModelMetadata: async model => {
+        state.calls.push({ method: 'metadata', model })
+        if (model === options.deferLookup) await new Promise(resolve => { window.__finishLookup = resolve })
+        return structuredClone(options.metadata?.[model] || { slug: model, source: '', contextWindow: null, metadata: {} })
+      },
       saveAggregateModelSettings: async payload => {
         state.calls.push({ method: 'save', payload: structuredClone(payload) })
         if (options.deferSave) await new Promise(resolve => { window.__finishSettingsSave = resolve })
@@ -70,6 +77,64 @@ async function custom(page) { await page.getByRole('tab', { name: /^自有聚合
 async function builtin(page) { await page.getByRole('tab', { name: /^内置聚合/ }).click() }
 async function saved(page, count = 1) { await page.waitForFunction(count => window.__settings.calls.filter(call => call.method === 'save').length === count && window.__settings.emitted.length === count + 1, count) }
 async function lastPayload(page) { return page.evaluate(() => window.__settings.calls.filter(call => call.method === 'save').at(-1).payload) }
+
+test('shows automatic Claude windows, native aliases and per-model manual values with their own source', async () => {
+  const model = (slug, contextWindow, source) => ({ slug, contextWindow, source, metadata: {} })
+  const page = await pageFor({
+    models: ['claude-fable-5', 'claude-haiku-4-5-20260101', 'k3', 'private-unknown'],
+    modelCatalog: [model('claude-fable-5', 1000000, 'Anthropic 型号规格')],
+    metadata: {
+      'claude-haiku-4-5-20260101': model('claude-haiku-4-5-20260101', 200000, 'Anthropic 型号规格'),
+      k3: model('k3', 64000, 'Codex 原生模型缓存'),
+    },
+  })
+  await open(page)
+  const heading = page.locator('.aggregate-model-source strong')
+  assert.equal(await heading.innerText(), '自动资料 · 1,000,000 tokens')
+  assert.equal(await page.locator('.aggregate-model-source').innerText().then(text => text.includes('CodexPlusPlus')), false)
+  await page.getByLabel('模型', { exact: true }).selectOption('claude-haiku-4-5-20260101')
+  await heading.filter({ hasText: '200,000 tokens' }).waitFor()
+  await page.getByLabel('上下文窗口', { exact: true }).fill('80000')
+  assert.equal(await heading.innerText(), '手动窗口 · 80,000 tokens')
+  await page.getByLabel('模型', { exact: true }).selectOption('k3')
+  await heading.filter({ hasText: '64,000 tokens' }).waitFor()
+  await page.getByLabel('模型', { exact: true }).selectOption('private-unknown')
+  await heading.filter({ hasText: '待配置' }).waitFor()
+  await page.getByLabel('上下文窗口', { exact: true }).fill('4096')
+  await page.getByRole('button', { name: '保存设置', exact: true }).click()
+  await saved(page)
+  assert.deepEqual((await lastPayload(page)).groups[0].modelSettings, {
+    'claude-haiku-4-5-20260101': { contextWindow: 80000 },
+    'private-unknown': { contextWindow: 4096 },
+  })
+  await page.close()
+})
+
+test('switching models ignores late responses and reuses completed lookups', async () => {
+  const slow = 'claude-opus-4-6[1m]'
+  const quick = 'claude-haiku-4-5-20260101'
+  const page = await pageFor({
+    models: [slow, quick], deferLookup: slow,
+    metadata: {
+      [slow]: { slug: slow, source: 'Anthropic 型号规格', contextWindow: 1000000, metadata: {} },
+      [quick]: { slug: quick, source: 'Anthropic 型号规格', contextWindow: 200000, metadata: {} },
+    },
+  })
+  await open(page)
+  await page.waitForFunction(() => Boolean(window.__finishLookup))
+  const heading = page.locator('.aggregate-model-source strong')
+  const select = page.getByLabel('模型', { exact: true })
+  await select.selectOption(quick)
+  await heading.filter({ hasText: '200,000 tokens' }).waitFor()
+  await page.evaluate(() => window.__finishLookup())
+  assert.equal(await heading.innerText(), '自动资料 · 200,000 tokens')
+  await select.selectOption(slow)
+  await heading.filter({ hasText: '1,000,000 tokens' }).waitFor()
+  await select.selectOption(quick)
+  await heading.filter({ hasText: '200,000 tokens' }).waitFor()
+  assert.equal(await page.evaluate(() => window.__settings.calls.filter(c => c.method === 'metadata').length), 2)
+  await page.close()
+})
 
 test('read-only mount emits its snapshot and model fields remain independent', async () => {
   const page = await pageFor()
@@ -127,14 +192,14 @@ test('saved passwords stay blank; changing URL or protocol requires a newly ente
   await page.close()
 })
 
-test('Anthropic disables Fast support and clears supported declarations on protocol changes', async () => {
+for (const protocol of ['anthropicMessages', 'geminiGenerateContent']) test(`${protocol} disables Fast support and clears supported declarations on protocol changes`, async () => {
   const page = await pageFor(); await open(page)
   await page.getByLabel('原生 Fast', { exact: true }).selectOption('supported')
-  await page.getByLabel('接口协议', { exact: true }).selectOption('anthropicMessages')
+  await page.getByLabel('接口协议', { exact: true }).selectOption(protocol)
   assert.equal(await page.getByLabel('原生 Fast', { exact: true }).inputValue(), 'unsupported')
   assert.equal(await page.getByLabel('原生 Fast', { exact: true }).locator('option[value="supported"]').evaluate(option => option.disabled), true)
   await page.getByRole('button', { name: '保存设置', exact: true }).click(); await saved(page)
-  assert.equal((await lastPayload(page)).groups[0].protocol, 'anthropicMessages')
+  assert.equal((await lastPayload(page)).groups[0].protocol, protocol)
   assert.equal((await lastPayload(page)).groups[0].modelSettings['gpt-6-sol'].fast, 'unsupported')
   await page.close()
 })
@@ -303,4 +368,59 @@ test('all source and provider mutations are disabled during an in-flight save', 
   await page.evaluate(() => window.__finishSettingsSave()); await saved(page)
   assert.equal(await page.getByRole('switch', { name: '接口启用状态', exact: true }).isEnabled(), true)
   await page.close()
+})
+
+test('theme changes update the launcher and the already-open teleported settings', async () => {
+  const page = await pageFor()
+  try {
+    await open(page)
+    const dialog = page.getByRole('dialog')
+    assert.ok(await dialog.evaluate(el => document.body.contains(el) && !document.querySelector('#app').contains(el)))
+    const colorsFor = theme => page.evaluate(async theme => {
+      document.documentElement.dataset.theme = theme
+      // Finish theme transitions before comparing the actual rendered colors.
+      document.documentElement.getBoundingClientRect()
+      await Promise.all(document.getAnimations().filter(animation => animation instanceof CSSTransition).map(animation => animation.finished))
+      const color = (selector, property) => getComputedStyle(document.querySelector(selector))[property]
+      return {
+        cardSurface: color('.aggregate-settings-card', 'backgroundColor'),
+        launcherText: color('.aggregate-settings-open', 'color'),
+        dialogSurface: color('[role="dialog"]', 'backgroundColor'),
+        footerButtonText: color('[role="dialog"] footer .aggregate-subtle-button', 'color'),
+        selectedTab: color('[role="tab"][aria-selected="true"]', 'backgroundColor'),
+        inputSurface: color('input[aria-label="上下文窗口"]', 'backgroundColor'),
+        inputText: color('input[aria-label="上下文窗口"]', 'color'),
+        fieldLabel: color('label:has(input[aria-label="上下文窗口"]) > span', 'color'),
+      }
+    }, theme)
+    const light = await colorsFor('light')
+    const dark = await colorsFor('dark')
+    for (const key of Object.keys(light)) assert.notEqual(dark[key], light[key], `${key} did not follow dark mode`)
+    assert.deepEqual(await colorsFor('light'), light)
+  } finally {
+    await page.close()
+  }
+})
+
+test('the named settings dialog has one visible close action in its footer', async () => {
+  const page = await pageFor()
+  try {
+    await open(page)
+    const dialog = page.getByRole('dialog', { name: /聚合模型/ })
+    await dialog.waitFor()
+    await custom(page)
+    const customTab = dialog.getByRole('tab', { name: /^自有聚合/ })
+    const save = dialog.getByRole('button', { name: '保存设置', exact: true })
+    await save.press('Tab')
+    assert.equal(await customTab.evaluate(el => el === document.activeElement), true)
+    await customTab.press('Shift+Tab')
+    assert.equal(await save.evaluate(el => el === document.activeElement), true)
+    assert.equal(await dialog.getByRole('button', { name: /关闭/ }).count(), 1)
+    const close = dialog.locator('footer').getByRole('button', { name: /关闭/ })
+    await close.click()
+    await dialog.waitFor({ state: 'hidden' })
+    assert.equal(await page.getByRole('button', { name: '模型设置', exact: true }).evaluate(el => el === document.activeElement), true)
+  } finally {
+    await page.close()
+  }
 })
