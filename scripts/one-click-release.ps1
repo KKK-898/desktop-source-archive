@@ -77,8 +77,8 @@ function Invoke-Captured {
 }
 
 function Assert-KnownCodexCompatibility173 {
-  if ($AcceptKnownCodexCompatibility173 -and ($Version -cne "1.7.3" -or $ReleaseTag -cnotin @("v1.7.3", "v1.7.3-build.1"))) {
-    throw "AcceptKnownCodexCompatibility173 applies only to Version 1.7.3 and ReleaseTag v1.7.3 or v1.7.3-build.1."
+  if ($AcceptKnownCodexCompatibility173 -and ($Version -cne "1.7.3" -or $ReleaseTag -cnotin @("v1.7.3", "v1.7.3-build.2"))) {
+    throw "AcceptKnownCodexCompatibility173 applies only to Version 1.7.3 and ReleaseTag v1.7.3 or v1.7.3-build.2."
   }
 }
 

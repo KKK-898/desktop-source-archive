@@ -2,8 +2,8 @@
   "schemaVersion": 1,
   "publicationKind": "release-source",
   "version": "1.7.3",
-  "sourceCommit": "17fa7c6bef1c4ea253d1bbec1a6cebf0dcaf954e",
-  "sourceTree": "3e77a1816dc8ed317bb23acd540e07f9a9d67366",
+  "sourceCommit": "a18e9d6a81ae9a19de00a89c917b4d8fcef6bc1e",
+  "sourceTree": "a7d11fb53d73ab75b1c9988f531fba0a5c45ea94",
   "files": [
     {
       "path": ".gitattributes",
@@ -2757,8 +2757,8 @@
     },
     {
       "path": "package.json",
-      "sha256": "1ba7136c41b466f582ca4b968c5b91dc07a076b1c5712a0ecd1b543c47fded2a",
-      "size": 9227
+      "sha256": "f318bd21ab1a432d9538e4bba8838f4edde6ada445610ad1ace9454f91b9bd95",
+      "size": 9235
     },
     {
       "path": "public/favicon.png",
@@ -3482,7 +3482,7 @@
     },
     {
       "path": "scripts/one-click-release.ps1",
-      "sha256": "c06452ef462b41a82a6aeb0f75ce46764952918ba6f5dace470a171304d769a2",
+      "sha256": "747126caf784222d1385362f1327f136f47b1dfc14e28044b6e1cc15850dbff7",
       "size": 43024
     },
     {
@@ -3552,8 +3552,8 @@
     },
     {
       "path": "scripts/public-source-docs/known-codex-compatibility-1.7.3.md",
-      "sha256": "10f0373cd262d79dcf6981729ccadb34dd407f6080d05e91831d23bf4e4c84bf",
-      "size": 3437
+      "sha256": "2553ebd5c05c074162aab202f4dbebaad51891f118a77633a043ff2915607920",
+      "size": 3668
     },
     {
       "path": "scripts/public-source-docs/owner-release-decision-1.7.1.md",
@@ -3617,7 +3617,7 @@
     },
     {
       "path": "scripts/release-tooling.test.mjs",
-      "sha256": "d0aafe89031cf819bf0b901407051c5cf7847d2d848664f11fb5c562ef00f463",
+      "sha256": "cc894ef5de30b1dc37649f6f5bdf942336a67aac924661e6a6d265ddb338e434",
       "size": 32679
     },
     {

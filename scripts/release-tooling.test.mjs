@@ -455,14 +455,14 @@ Run-AllInstalledChecks
 test('explicit 1.7.3-build.1 exception keeps the immutable revision and genuine failed results', () => {
   const result = installedCompatibilityScenario(`
 $script:AcceptKnownCodexCompatibility173 = $true
-$script:ReleaseTag = 'v1.7.3-build.1'
+$script:ReleaseTag = 'v1.7.3-build.2'
 $script:FailChecks = @('verify:codex-native-fast-installed', 'verify:codex-ultra-installed', 'verify:codex-api-mode-installed')
 Run-AllInstalledChecks
 `)
   assert.equal(result.failure, '')
   assert.deepEqual(result.calls, installedCheckNames)
   assert.equal(result.report.version, '1.7.3')
-  assert.equal(result.report.tag, 'v1.7.3-build.1')
+  assert.equal(result.report.tag, 'v1.7.3-build.2')
   assert.equal(result.report.exceptionEnabled, true)
   assert.equal(result.warnings.length, 3)
   assert.ok(result.report.checks.every(check => check.status === 'failed'
@@ -470,7 +470,7 @@ Run-AllInstalledChecks
   assert.deepEqual(result.persisted, result.report)
 })
 
-for (const [version, tag] of [['1.7.2', 'v1.7.2'], ['1.7.4', 'v1.7.4'], ['1.7.3', 'v1.7.3-build.2'], ['1.7.3', 'V1.7.3']]) {
+for (const [version, tag] of [['1.7.2', 'v1.7.2'], ['1.7.4', 'v1.7.4'], ['1.7.3', 'v1.7.3-build.3'], ['1.7.3', 'V1.7.3']]) {
   test(`compatibility exception refuses ${version}/${tag} before executing checks or recording acceptance`, () => {
     const result = installedCompatibilityScenario(`
 $script:AcceptKnownCodexCompatibility173 = $true
@@ -561,7 +561,7 @@ test('saved compatibility evidence preserves exact timestamp offsets and fractio
   const startedAt = '2026-11-29T09:15:02.1234000+00:00'
   const completedAt = '2026-11-29T17:15:03.0000000+08:00'
   const result = installedCompatibilityScenario(prepareInstalledCompatibility + `
-$script:ReleaseTag = 'v1.7.3-build.1'
+$script:ReleaseTag = 'v1.7.3-build.2'
 foreach ($check in $script:InstalledCodexChecks) {
   $check.startedAt = '${startedAt}'
   $check.completedAt = '${completedAt}'
@@ -571,7 +571,7 @@ Invoke-LocalReleaseVerification
 `)
   assert.equal(result.failure, '')
   assert.ok(result.commands.length > 0)
-  assert.equal(result.report.tag, 'v1.7.3-build.1')
+  assert.equal(result.report.tag, 'v1.7.3-build.2')
   for (const check of result.report.checks) {
     assert.equal(check.startedAt, startedAt)
     assert.equal(check.completedAt, completedAt)
