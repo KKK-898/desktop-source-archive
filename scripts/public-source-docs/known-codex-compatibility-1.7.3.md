@@ -11,9 +11,18 @@ The tested application source and asset bytes remain unchanged.
 
 The one-click release script requires the explicit
 `-AcceptKnownCodexCompatibility173` switch together with exactly
-`-Version 1.7.3 -ReleaseTag v1.7.3`. Without that switch, failed installed-Codex
+`-Version 1.7.3` and either `-ReleaseTag v1.7.3` or
+`-ReleaseTag v1.7.3-build.1`. Without that switch, failed installed-Codex
 checks still stop publication. Other versions and build-revision tags cannot
 use this exception.
+
+The first cloud build of `v1.7.3` failed in release tooling: PowerShell JSON
+timestamp conversion changed report strings on macOS/Linux, and Windows
+PowerShell's archive module failed to extract the verified NSIS tools.
+The `v1.7.3-build.1` revision corrects only release tooling, its tests and
+documentation. It preserves the tested product code and assets, and keeps the
+original `v1.7.3` tags unchanged. This is the same 1.7.3 release direction and
+accepted compatibility scope, not a new claim of installed compatibility.
 
 The following commands still execute on every release attempt and resume:
 

@@ -2,8 +2,8 @@
   "schemaVersion": 1,
   "publicationKind": "release-source",
   "version": "1.7.3",
-  "sourceCommit": "e297601f5f9947beabb926b409ebe219f066f6ce",
-  "sourceTree": "fad758c2d62366bfcb8cb17cda41401f583f1255",
+  "sourceCommit": "17fa7c6bef1c4ea253d1bbec1a6cebf0dcaf954e",
+  "sourceTree": "3e77a1816dc8ed317bb23acd540e07f9a9d67366",
   "files": [
     {
       "path": ".gitattributes",
@@ -3482,8 +3482,8 @@
     },
     {
       "path": "scripts/one-click-release.ps1",
-      "sha256": "4f676d4775af9b125eac84dadb773a2eb2754b36f8e8e4cb42f3d476aa51cc2d",
-      "size": 42584
+      "sha256": "c06452ef462b41a82a6aeb0f75ce46764952918ba6f5dace470a171304d769a2",
+      "size": 43024
     },
     {
       "path": "scripts/online-payment-config.test.mjs",
@@ -3512,13 +3512,13 @@
     },
     {
       "path": "scripts/prepare-release-tools.mjs",
-      "sha256": "84f469d3ca5374b8e8bb38f6cd8647a82a386fefa617be144fbbb81f025edd0c",
-      "size": 17192
+      "sha256": "898e8fd1c1b28713b889a24364b6b988a9565aaaf163662c9915a81e230346c8",
+      "size": 17561
     },
     {
       "path": "scripts/prepare-release-tools.test.mjs",
-      "sha256": "1d0c2f128e4fe6010e63fa96c93f3c196bf59558d3dc36ca47a1dd22d60fe385",
-      "size": 15348
+      "sha256": "2975e9651cfccf188bb238440d78129ba12b43f649dc54640442e4ba79ec9742",
+      "size": 18764
     },
     {
       "path": "scripts/probe-codex-page.mjs",
@@ -3552,8 +3552,8 @@
     },
     {
       "path": "scripts/public-source-docs/known-codex-compatibility-1.7.3.md",
-      "sha256": "b2a50e67edb002856207e828e06429735f84040e882894b2226caef3e045c888",
-      "size": 2865
+      "sha256": "10f0373cd262d79dcf6981729ccadb34dd407f6080d05e91831d23bf4e4c84bf",
+      "size": 3437
     },
     {
       "path": "scripts/public-source-docs/owner-release-decision-1.7.1.md",
@@ -3617,8 +3617,8 @@
     },
     {
       "path": "scripts/release-tooling.test.mjs",
-      "sha256": "ab3f359e1123f432abef37a677698392a7a3d211d73c40268771d4bbccfdaeb8",
-      "size": 30614
+      "sha256": "d0aafe89031cf819bf0b901407051c5cf7847d2d848664f11fb5c562ef00f463",
+      "size": 32679
     },
     {
       "path": "scripts/release-via-public-build-repo.ps1",

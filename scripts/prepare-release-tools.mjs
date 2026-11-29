@@ -139,12 +139,21 @@ export async function verifyNsisTree(root, pluginAsset) {
   }
   verifyBytes(pluginAsset, await fs.readFile(path.join(root, NSIS_REQUIRED[4])));
 }
-export async function expandZip(archive, destination) {
-  await execFileAsync('powershell.exe', ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command',
-    "$ErrorActionPreference='Stop'; Expand-Archive -LiteralPath $env:GAOGE_TOOLS_ARCHIVE -DestinationPath $env:GAOGE_TOOLS_DESTINATION -Force"], {
+export async function expandZip(archive, destination, { run = execFileAsync } = {}) {
+  const args = ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command',
+    "$ErrorActionPreference='Stop'; Expand-Archive -LiteralPath $env:GAOGE_TOOLS_ARCHIVE -DestinationPath $env:GAOGE_TOOLS_DESTINATION -Force"];
+  const options = {
     windowsHide: true, timeout: 60000, maxBuffer: 1024 * 1024,
     env: { ...process.env, GAOGE_TOOLS_ARCHIVE: archive, GAOGE_TOOLS_DESTINATION: destination },
-  });
+  };
+  try {
+    await run('pwsh.exe', args, options);
+  } catch (error) {
+    // Hosted Windows supplies PowerShell 7; use Windows PowerShell only when it is absent.
+    // An extraction failure must propagate without retrying with a different runtime.
+    if (error.code !== 'ENOENT') throw error;
+    await run('powershell.exe', args, options);
+  }
 }
 export async function defaultCacheRoot(platform = process.platform) {
   if (platform === 'win32') {

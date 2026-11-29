@@ -77,8 +77,8 @@ function Invoke-Captured {
 }
 
 function Assert-KnownCodexCompatibility173 {
-  if ($AcceptKnownCodexCompatibility173 -and ($Version -cne "1.7.3" -or $ReleaseTag -cne "v1.7.3")) {
-    throw "AcceptKnownCodexCompatibility173 applies only to Version 1.7.3 and ReleaseTag v1.7.3."
+  if ($AcceptKnownCodexCompatibility173 -and ($Version -cne "1.7.3" -or $ReleaseTag -cnotin @("v1.7.3", "v1.7.3-build.1"))) {
+    throw "AcceptKnownCodexCompatibility173 applies only to Version 1.7.3 and ReleaseTag v1.7.3 or v1.7.3-build.1."
   }
 }
 
@@ -156,7 +156,14 @@ function Invoke-LocalReleaseVerification {
       -not (Test-Path -LiteralPath $script:InstalledCodexReportPath -PathType Leaf)) {
     throw "Installed-Codex compatibility evidence must be saved before local verification."
   }
-  $saved = Get-Content -LiteralPath $script:InstalledCodexReportPath -Raw | ConvertFrom-Json
+  # PowerShell 7 otherwise coerces ISO strings to DateTime, changing offsets and
+  # fractional precision on the evidence roundtrip. Windows PowerShell 5 keeps
+  # these values as strings and does not expose the DateKind parameter.
+  $jsonParameters = @{}
+  if ((Get-Command ConvertFrom-Json).Parameters.ContainsKey("DateKind")) {
+    $jsonParameters.DateKind = "String"
+  }
+  $saved = Get-Content -LiteralPath $script:InstalledCodexReportPath -Raw | ConvertFrom-Json @jsonParameters
   $savedChecks = ConvertTo-Json -InputObject @($saved.checks) -Depth 10 -Compress
   $currentChecks = ConvertTo-Json -InputObject @($script:InstalledCodexChecks) -Depth 10 -Compress
   if ($saved.version -cne $Version -or $saved.tag -cne $ReleaseTag -or

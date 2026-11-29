@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { fetchVerified, IntegrityError, NSIS_REQUIRED, prepareTools, assertChild, verifyProject, exportRuntimeEnvironment } from './prepare-release-tools.mjs';
+import { fetchVerified, IntegrityError, NSIS_REQUIRED, prepareTools, assertChild, verifyProject, exportRuntimeEnvironment, expandZip } from './prepare-release-tools.mjs';
 
 const quiet = () => {};
 const immediate = async () => {};
@@ -114,6 +114,63 @@ test('a short response is rejected before it can be installed', async () => {
   }), /unexpected byte count/);
 });
 
+test('Windows ZIP extraction prefers PowerShell 7 and passes paths through the environment', async () => {
+  const archive = String.raw`C:\offline fixtures\[archive] 'quoted' $value.zip`;
+  const destination = String.raw`C:\offline fixtures\[destination] 'quoted' $value`;
+  const calls = [];
+  await expandZip(archive, destination, {
+    run: async (program, args, options) => { calls.push({ program, args, options }); },
+  });
+  assert.equal(calls.length, 1);
+  const { program, args, options } = calls[0];
+  assert.equal(program, 'pwsh.exe');
+  assert.equal(options.env.GAOGE_TOOLS_ARCHIVE, archive);
+  assert.equal(options.env.GAOGE_TOOLS_DESTINATION, destination);
+  assert.equal(options.windowsHide, true);
+  assert.equal(options.timeout, 60000);
+  assert.equal(args.includes('-NonInteractive'), true);
+  assert.match(args.at(-1), /Expand-Archive -LiteralPath \$env:GAOGE_TOOLS_ARCHIVE -DestinationPath \$env:GAOGE_TOOLS_DESTINATION/);
+  assert.equal(args.join(' ').includes(archive), false);
+  assert.equal(args.join(' ').includes(destination), false);
+});
+
+test('Windows ZIP extraction falls back to Windows PowerShell only when pwsh is unavailable', async () => {
+  const calls = [];
+  await expandZip('offline.zip', 'extracted', {
+    run: async (program, args, options) => {
+      calls.push({ program, args, options });
+      if (program === 'pwsh.exe') throw Object.assign(new Error('spawn pwsh.exe ENOENT'), { code: 'ENOENT' });
+    },
+  });
+  assert.deepEqual(calls.map(call => call.program), ['pwsh.exe', 'powershell.exe']);
+  assert.deepEqual(calls[1].args, calls[0].args);
+  assert.deepEqual(calls[1].options, calls[0].options);
+});
+
+test('Windows ZIP extraction propagates extraction, timeout, and permission failures without fallback', async () => {
+  for (const code of [1, 'ETIMEDOUT', 'EACCES']) {
+    const failure = Object.assign(new Error(`simulated extraction failure: ${code}`), { code });
+    const calls = [];
+    await assert.rejects(expandZip('offline.zip', 'extracted', {
+      run: async program => { calls.push(program); throw failure; },
+    }), error => error === failure);
+    assert.deepEqual(calls, ['pwsh.exe']);
+  }
+});
+
+test('a Windows PowerShell fallback failure is not suppressed', async () => {
+  const failure = Object.assign(new Error('invalid ZIP archive'), { code: 1 });
+  const calls = [];
+  await assert.rejects(expandZip('offline.zip', 'extracted', {
+    run: async program => {
+      calls.push(program);
+      if (program === 'pwsh.exe') throw Object.assign(new Error('spawn pwsh.exe ENOENT'), { code: 'ENOENT' });
+      throw failure;
+    },
+  }), error => error === failure);
+  assert.deepEqual(calls, ['pwsh.exe', 'powershell.exe']);
+});
+
 test('Windows installs a complete NSIS tree and the exact plugin without executing fixtures', async t => {
   const cacheRoot = await temporary(t);
   await seedOldCache(cacheRoot);
@@ -123,6 +180,22 @@ test('Windows installs a complete NSIS tree and the exact plugin without executi
   for (const relative of NSIS_REQUIRED) assert((await fs.stat(path.join(cacheRoot, 'NSIS', relative))).isFile());
   assert.deepEqual(await fs.readFile(path.join(cacheRoot, 'NSIS', NSIS_REQUIRED[4])), options.assets[1].bytes);
   assert.deepEqual(await fs.readdir(cacheRoot), ['NSIS']);
+});
+
+test('a failed Windows ZIP extraction removes partial staging and preserves the existing cache', async t => {
+  const cacheRoot = await temporary(t);
+  await seedOldCache(cacheRoot);
+  const failure = Object.assign(new Error('simulated ZIP extraction failure'), { code: 1 });
+  await assert.rejects(prepareTools(windowsOptions(cacheRoot, {
+    extractArchive: (archive, destination) => expandZip(archive, destination, {
+      run: async () => {
+        await fs.mkdir(destination, { recursive: true });
+        await fs.writeFile(path.join(destination, 'partial.txt'), 'partial extraction');
+        throw failure;
+      },
+    }),
+  })), error => error === failure);
+  await assertOldCache(cacheRoot);
 });
 
 test('a missing required NSIS path preserves the old cache', async t => {
