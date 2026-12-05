@@ -85,8 +85,8 @@ function Assert-KnownCodexCompatibility {
   if ($AcceptKnownCodexCompatibility173 -and ($Version -cne "1.7.3" -or $ReleaseTag -cnotin @("v1.7.3", "v1.7.3-build.2"))) {
     throw "AcceptKnownCodexCompatibility173 applies only to Version 1.7.3 and ReleaseTag v1.7.3 or v1.7.3-build.2."
   }
-  if ($AcceptKnownCodexCompatibility174 -and ($Version -cne "1.7.4" -or $ReleaseTag -cne "v1.7.4")) {
-    throw "AcceptKnownCodexCompatibility174 applies only to Version 1.7.4 and ReleaseTag v1.7.4."
+  if ($AcceptKnownCodexCompatibility174 -and ($Version -cne "1.7.4" -or $ReleaseTag -cnotin @("v1.7.4", "v1.7.4-build.1"))) {
+    throw "AcceptKnownCodexCompatibility174 applies only to Version 1.7.4 and ReleaseTag v1.7.4 or v1.7.4-build.1."
   }
 }
 

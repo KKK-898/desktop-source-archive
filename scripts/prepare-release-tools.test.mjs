@@ -95,16 +95,21 @@ test('the Tauri SHA1 is checked even when SHA256 matches', async () => {
   }), /sha1 mismatch/);
 });
 
-test('oversized responses are cancelled and are not accepted as fallback candidates', async () => {
+test('a larger rolling release response is cancelled without trying the pinned API', async () => {
   const asset = fixture('tiny');
   let cancelled = false;
+  const requests = [];
   await assert.rejects(fetchVerified(asset, {
-    fetchImpl: async () => new Response(new ReadableStream({
-      start(controller) { controller.enqueue(Buffer.alloc(asset.size + 1)); },
-      cancel() { cancelled = true; },
-    })), log: quiet,
+    fetchImpl: async url => {
+      requests.push(url);
+      return new Response(new ReadableStream({
+        start(controller) { controller.enqueue(Buffer.alloc(asset.size + 1)); },
+        cancel() { cancelled = true; },
+      }));
+    }, log: quiet,
   }), IntegrityError);
   assert.equal(cancelled, true);
+  assert.deepEqual(requests, [asset.url]);
 });
 
 test('a short response is rejected before it can be installed', async () => {

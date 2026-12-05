@@ -3,8 +3,8 @@
   "publicationKind": "release-source",
   "sourceStatus": "Release-source candidate; separate public-source verification is mandatory before binary publication.",
   "version": "1.7.4",
-  "sourceCommit": "11cfb8b6a15c43fbd5884056f66e9582e6563568",
-  "sourceTree": "33c90b5d545429b4719dcf2beb84dde0ceb01e46",
+  "sourceCommit": "59f168980e0f1003b56463d46b19ee111a471bc8",
+  "sourceTree": "c77889b6469063578ba1ceda1d7cc667b8e14995",
   "sourceMode": "git-ref",
   "releaseReady": true,
   "exclusions": [
@@ -1389,5 +1389,5 @@
       }
     }
   ],
-  "filesDigest": "fa8e9c3e03f66f7edd0a44aeacf3e8654ab60df4acd1145d844476973e307e38"
+  "filesDigest": "87f9f6db455afd1e2c509d81f140d796942af890f70d2ba7481f0c748e09266a"
 }

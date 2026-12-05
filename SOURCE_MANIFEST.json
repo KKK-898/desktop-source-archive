@@ -2,8 +2,8 @@
   "schemaVersion": 1,
   "publicationKind": "release-source",
   "version": "1.7.4",
-  "sourceCommit": "11cfb8b6a15c43fbd5884056f66e9582e6563568",
-  "sourceTree": "33c90b5d545429b4719dcf2beb84dde0ceb01e46",
+  "sourceCommit": "59f168980e0f1003b56463d46b19ee111a471bc8",
+  "sourceTree": "c77889b6469063578ba1ceda1d7cc667b8e14995",
   "files": [
     {
       "path": ".gitattributes",
@@ -2757,8 +2757,8 @@
     },
     {
       "path": "package.json",
-      "sha256": "3af86c500e09f480bd04ee3185c56816cc2b0e0cd4b9e5ac36bdf947c0a031e6",
-      "size": 9447
+      "sha256": "e18a6d555b8c481c8ca5d25ef641be0c7e7d5adae326030ee06a560f407ce586",
+      "size": 9455
     },
     {
       "path": "public/favicon.png",
@@ -3487,8 +3487,8 @@
     },
     {
       "path": "scripts/one-click-release.ps1",
-      "sha256": "4f0c5b6d6564c11f8f6c89a195bf20d853786f9000738b8264c96176dcdb8704",
-      "size": 43743
+      "sha256": "3da4552b872fb7a07a3eb98141e3258dce8ec3bf1161b8e0be07cb6600887ed6",
+      "size": 43785
     },
     {
       "path": "scripts/online-payment-config.test.mjs",
@@ -3517,13 +3517,13 @@
     },
     {
       "path": "scripts/prepare-release-tools.mjs",
-      "sha256": "898e8fd1c1b28713b889a24364b6b988a9565aaaf163662c9915a81e230346c8",
-      "size": 17561
+      "sha256": "bc17b2fa02fefb0f1dcaf41cbb656ec75f7e56d2559b41025a91e3a71c5d624a",
+      "size": 17660
     },
     {
       "path": "scripts/prepare-release-tools.test.mjs",
-      "sha256": "2975e9651cfccf188bb238440d78129ba12b43f649dc54640442e4ba79ec9742",
-      "size": 18764
+      "sha256": "58cc014610c141313e1cb16a5900c992fdbbee64fe4e404228042e228fc503a5",
+      "size": 18884
     },
     {
       "path": "scripts/probe-codex-page.mjs",
@@ -3562,8 +3562,8 @@
     },
     {
       "path": "scripts/public-source-docs/known-codex-compatibility-1.7.4.md",
-      "sha256": "cad8c5c6d46b7440a4b1d919ee3e51877deecd566feba879c794758049555205",
-      "size": 2828
+      "sha256": "0fc7b19f5ea1621003da3eea802d95ab5e8fb60ad0b47c33b4a674fd335cb284",
+      "size": 3584
     },
     {
       "path": "scripts/public-source-docs/owner-release-decision-1.7.1.md",
@@ -3632,8 +3632,8 @@
     },
     {
       "path": "scripts/release-tooling.test.mjs",
-      "sha256": "66cca194787346163a743aac147baabb553973e8a0ea8551054b670f9446ff12",
-      "size": 35182
+      "sha256": "a8eadb060393879956ddeceffba2609f23ed475df9d1f3c594c5ee79941bd770",
+      "size": 35321
     },
     {
       "path": "scripts/release-via-public-build-repo.ps1",

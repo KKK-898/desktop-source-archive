@@ -295,10 +295,11 @@ export const LINUX_ASSETS = Object.freeze([
     sha256: 'c107b49d84edbffc6ab226ed1007e0626a4f7aa2c3a36b7782bef62351d49e94',
   }),
   Object.freeze({
-    name: 'linuxdeploy-plugin-appimage-x86_64.AppImage', cacheName: 'linuxdeploy-plugin-appimage.AppImage', size: 16488952,
+    name: 'linuxdeploy-plugin-appimage-x86_64.AppImage', cacheName: 'linuxdeploy-plugin-appimage.AppImage', size: 16529912,
     url: 'https://github.com/linuxdeploy/linuxdeploy-plugin-appimage/releases/download/continuous/linuxdeploy-plugin-appimage-x86_64.AppImage',
-    api: 'https://api.github.com/repos/linuxdeploy/linuxdeploy-plugin-appimage/releases/assets/602435573',
-    sha256: '49d6a17160675a6bd1781699aae6bdf7692d98552e02a3671d2183d10547842e',
+    api: 'https://api.github.com/repos/linuxdeploy/linuxdeploy-plugin-appimage/releases/assets/817812036',
+    // Official 2026-12-01 asset; downloaded bytes matched the GitHub SHA256 digest on 2026-12-05.
+    sha256: '31e9f25d8f6169cd27cf443facf36232f95a47dd890b007adcda375cacc1b098',
   }),
   Object.freeze({
     name: 'runtime-x86_64', cacheName: 'runtime-x86_64', size: 944632, mode: 0o644,

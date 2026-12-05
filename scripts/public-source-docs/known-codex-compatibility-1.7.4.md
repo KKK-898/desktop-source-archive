@@ -13,10 +13,21 @@ installed-Codex compatibility problem has been fixed.
 
 The one-click release script requires the explicit
 `-AcceptKnownCodexCompatibility174` switch with exactly `-Version 1.7.4` and
-`-ReleaseTag v1.7.4`. The switch is off by default. Other versions, case variants
-and build-revision tags are rejected before configuration is read. Enabling both
+either `-ReleaseTag v1.7.4` or `-ReleaseTag v1.7.4-build.1`. The switch is off by
+default. Other versions, case variants and unlisted build-revision tags are
+rejected before configuration is read. Enabling both
 the 1.7.3 and 1.7.4 switches is also rejected. The existing 1.7.3 switch, its
 permitted tags and its historical records remain unchanged.
+
+The original `v1.7.4` Linux build stopped because the upstream `continuous`
+linuxdeploy AppImage plugin had been replaced and no longer matched the pinned
+size and hash. The integrity check correctly rejected that changed download.
+The `v1.7.4-build.1` revision updates the reviewed official tool pin and release
+metadata, with the corresponding release guard, tests and documentation. Product
+implementation and asset bytes are unchanged, the application version remains
+1.7.4, and the original `v1.7.4` tag is retained. The new revision uses the same
+version-bound compatibility authorization; it must run fresh installed checks
+and does not inherit a claim of passing or failing from an earlier attempt.
 
 The following commands still execute on every release attempt and resume:
 
