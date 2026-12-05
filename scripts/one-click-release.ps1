@@ -14,7 +14,9 @@ param(
   [ValidateNotNullOrEmpty()]
   [string] $ReleaseTag = "v$Version",
 
-  [switch] $AcceptKnownCodexCompatibility173
+  [switch] $AcceptKnownCodexCompatibility173,
+
+  [switch] $AcceptKnownCodexCompatibility174
 )
 
 $ErrorActionPreference = "Stop"
@@ -76,9 +78,15 @@ function Invoke-Captured {
   return ($output -join "`n").Trim()
 }
 
-function Assert-KnownCodexCompatibility173 {
+function Assert-KnownCodexCompatibility {
+  if ($AcceptKnownCodexCompatibility173 -and $AcceptKnownCodexCompatibility174) {
+    throw "Only one version-specific installed-Codex compatibility exception may be enabled."
+  }
   if ($AcceptKnownCodexCompatibility173 -and ($Version -cne "1.7.3" -or $ReleaseTag -cnotin @("v1.7.3", "v1.7.3-build.2"))) {
     throw "AcceptKnownCodexCompatibility173 applies only to Version 1.7.3 and ReleaseTag v1.7.3 or v1.7.3-build.2."
+  }
+  if ($AcceptKnownCodexCompatibility174 -and ($Version -cne "1.7.4" -or $ReleaseTag -cne "v1.7.4")) {
+    throw "AcceptKnownCodexCompatibility174 applies only to Version 1.7.4 and ReleaseTag v1.7.4."
   }
 }
 
@@ -86,8 +94,8 @@ function Get-InstalledCodexCompatibilityReport {
   return [ordered]@{
     version = $Version
     tag = $ReleaseTag
-    exceptionEnabled = [bool]$AcceptKnownCodexCompatibility173
-    authorization = if ($AcceptKnownCodexCompatibility173) { "scripts/public-source-docs/known-codex-compatibility-1.7.3.md" } else { $null }
+    exceptionEnabled = [bool]($AcceptKnownCodexCompatibility173 -or $AcceptKnownCodexCompatibility174)
+    authorization = if ($AcceptKnownCodexCompatibility173) { "scripts/public-source-docs/known-codex-compatibility-1.7.3.md" } elseif ($AcceptKnownCodexCompatibility174) { "scripts/public-source-docs/known-codex-compatibility-1.7.4.md" } else { $null }
     checks = @($script:InstalledCodexChecks)
     reportPath = $script:InstalledCodexReportPath
   }
@@ -109,7 +117,8 @@ function Invoke-InstalledCodexReleaseCheck {
     [ValidateSet("verify:codex-native-fast-installed", "verify:codex-ultra-installed", "verify:codex-api-mode-installed")]
     [string] $CheckName
   )
-  Assert-KnownCodexCompatibility173
+  Assert-KnownCodexCompatibility
+  $acceptKnownCompatibility = [bool]($AcceptKnownCodexCompatibility173 -or $AcceptKnownCodexCompatibility174)
   $failure = $null
   $startedAt = [DateTimeOffset]::UtcNow.ToString("o")
   try {
@@ -123,27 +132,27 @@ function Invoke-InstalledCodexReleaseCheck {
     status = if ($null -eq $failure) { "passed" } else { "failed" }
     startedAt = $startedAt
     completedAt = [DateTimeOffset]::UtcNow.ToString("o")
-    exceptionAccepted = ($null -ne $failure -and [bool]$AcceptKnownCodexCompatibility173)
+    exceptionAccepted = ($null -ne $failure -and $acceptKnownCompatibility)
     error = if ($null -eq $failure) { $null } else { $failure.Exception.Message }
     exceptionType = if ($null -eq $failure) { $null } else { $failure.Exception.GetType().FullName }
   }
   # Recording failures is mandatory; an evidence-write error remains fatal.
   Save-InstalledCodexCompatibilityReport
   if ($null -ne $failure) {
-    if (-not $AcceptKnownCodexCompatibility173) { throw $failure }
-    Write-Warning "Known 1.7.3 compatibility failure accepted for $CheckName; result remains failed: $($failure.Exception.Message)"
+    if (-not $acceptKnownCompatibility) { throw $failure }
+    Write-Warning "Known $Version compatibility failure accepted for $CheckName; result remains failed: $($failure.Exception.Message)"
   }
 }
 
 function Invoke-LocalReleaseVerification {
-  Assert-KnownCodexCompatibility173
-  if (-not $AcceptKnownCodexCompatibility173) {
+  Assert-KnownCodexCompatibility
+  if (-not ($AcceptKnownCodexCompatibility173 -or $AcceptKnownCodexCompatibility174)) {
     Invoke-Checked npm run verify:local
     return
   }
   $requiredChecks = @("verify:codex-native-fast-installed", "verify:codex-ultra-installed", "verify:codex-api-mode-installed")
   if (@($script:InstalledCodexChecks).Count -ne $requiredChecks.Count) {
-    throw "The 1.7.3 local verification path requires all three fresh installed-Codex results."
+    throw "The $Version local verification path requires all three fresh installed-Codex results."
   }
   foreach ($name in $requiredChecks) {
     $matchingChecks = @($script:InstalledCodexChecks | Where-Object { $_.check -ceq $name })
@@ -190,7 +199,7 @@ function Invoke-LocalReleaseVerification {
     }
   }
   if ($apiCount -ne 1 -or $commands.Count -eq 0 -or $commands[-1].kind -cne "cargo") {
-    throw "The 1.7.3 verify:local chain requires one API regression step and the final Cargo check."
+    throw "The $Version verify:local chain requires one API regression step and the final Cargo check."
   }
   $apiUnitFiles = @("scripts/codex-api-mode-runtime.test.cjs", "scripts/codex-api-mode-bindings.test.cjs",
     "scripts/codex-api-mode-feedback.test.mjs", "scripts/codex-login-lifecycle.test.mjs")
@@ -200,7 +209,7 @@ function Invoke-LocalReleaseVerification {
     "scripts/codex-api-project-owner-key.test.cjs", "scripts/codex-api-project-scope.test.cjs")
   $expectedApiCommand = "node --test " + (($apiUnitFiles + $apiNativeFiles) -join " ")
   if ([string]$package.scripts.'test:codex-api-mode' -cne $expectedApiCommand) {
-    throw "API regression command changed; the 1.7.3 duplicate-installed-check exception must be reviewed again."
+    throw "API regression command changed; the $Version duplicate-installed-check exception must be reviewed again."
   }
   foreach ($command in $commands) {
     if ($command.kind -ceq "cargo") {
@@ -757,7 +766,7 @@ trap {
 }
 
 Set-Location $script:Root
-Assert-KnownCodexCompatibility173
+Assert-KnownCodexCompatibility
 Assert-VersionOrder
 Assert-ReleaseTag
 Write-Info "release version: $Version; immutable tag: $ReleaseTag"

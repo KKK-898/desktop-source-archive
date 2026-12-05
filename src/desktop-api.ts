@@ -356,6 +356,8 @@ export function installTauriDesktopApi() {
     },
     generateLocalImage: (request) => callDesktop('gaoge_generate_local_image', request),
     configureCodex: (request) => callDesktop('gaoge_configure_codex', request),
+    checkCodexConfiguration: () => callDesktop('gaoge_check_codex_configuration'),
+    recoverCodexConfiguration: (request) => callDesktop('gaoge_recover_codex_configuration', request),
     getAggregateModelSettings: () => callDesktop('gaoge_get_aggregate_model_settings'),
     getAggregateModelMetadata: model => callDesktop('gaoge_get_aggregate_model_metadata', model),
     saveAggregateModelSettings: (request) => callDesktop('gaoge_save_aggregate_model_settings', request),

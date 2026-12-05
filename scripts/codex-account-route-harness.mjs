@@ -7,6 +7,7 @@ import { computed, ref, watch } from 'vue'
 const text = readFileSync(new URL('../src/components/新版主题.vue', import.meta.url), 'utf8')
 const script = text.match(/<script setup lang="ts">([\s\S]*?)<\/script>/)[1]
 const source = ts.createSourceFile('account-route.vue.ts', script, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS)
+const recoverySource = readFileSync(new URL('../src/codex-config-recovery.ts', import.meta.url), 'utf8').replace(/^export /gm, '')
 const noop = () => {}
 export const tick = () => new Promise((resolve) => setImmediate(resolve))
 export const deferred = () => {
@@ -43,6 +44,7 @@ export const accountRouteNames = [
     'codexLoginNotificationDepth', 'codexLoginDiagnostics', 'beginCodexLoginFeedback',
     'watchFeedback', 'watchFeedbackGetter',
     'recordCodexLoginDiagnostics', 'codexLoginFailureDetails', 'showCodexLoginFailure',
+    'prepareCodexConfiguration',
     'rawErrorText', 'isCodexConfigurationBusyError', 'restartCodexForActivePage',
     'handleCodexConfigUpgradeBusy', 'finishCodexConfigUpgradeMutation',
     'isCodexFuelAccountChecking', 'isCodexFuelRecoveryAvailable', 'codexFuelAccountCheckGeneration',
@@ -65,7 +67,8 @@ export function accountRouteProduction(options = {}) {
     ts.isVariableStatement(node) && node.declarationList.declarations.some((item) => names.includes(item.name.getText(source)))
   ))
   assert.equal(declarations.length, names.length, 'Every test subject must come from the production component')
-  const compiled = ts.transpileModule(`${declarations.map((node) => node.getText(source)).join('\n')}
+  const compiled = ts.transpileModule(`${recoverySource}
+${declarations.map((node) => node.getText(source)).join('\n')}
 globalThis.subject = { ${names.join(',')} };`, {
     compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
   }).outputText
@@ -101,6 +104,8 @@ export function accountRouteFixture({ computed, ref, watch }, options = {}) {
       }
     },
     configureCodex: async (request) => { calls.push(['configure', request]); return { router: router(true), codexLaunched: true } },
+    checkCodexConfiguration: async () => ({ valid: true, issues: [] }),
+    recoverCodexConfiguration: async () => { throw Error('A valid fixture must not request configuration recovery') },
     disableCodexFuelPack: async (request) => { calls.push(['disable-relay', request]); liveRouter = router(false); return { router: liveRouter, codexLaunched: true } },
     disableAggregateLogin: async () => { calls.push(['disable-aggregate']); liveRouter = router(false); return { router: liveRouter, aggregate: aggregate(false), codexLaunched: true } },
     restartCodex: async () => { calls.push(['restart']); return { codexLaunched: true } },

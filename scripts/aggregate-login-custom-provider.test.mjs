@@ -5,13 +5,14 @@ import vm from 'node:vm'
 import ts from 'typescript'
 import { computed, ref } from 'vue'
 import { listedReasoningLevels } from '../src/provider-reasoning-levels.ts'
+import { ensureCodexConfigurationReady } from '../src/codex-config-recovery.ts'
 
 // Execute the production component's button condition and complete start/rewrite
 // flow with desktop and relay boundaries mocked; no real credentials or requests.
 const text = readFileSync(new URL('../src/components/新版主题.vue', import.meta.url), 'utf8')
 const script = text.match(/<script setup lang="ts">([\s\S]*?)<\/script>/)[1]
 const source = ts.createSourceFile('aggregate-start.vue.ts', script, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS)
-const names = ['startAggregateLogin', 'aggregateLoginProviders', 'aggregateCanStart', 'codexLoginFailureDetails', 'showCodexLoginFailure', 'aggregateDefaultGroupProtocol', 'aggregateTestWireApi', 'testAggregateGroupConnection']
+const names = ['startAggregateLogin', 'aggregateLoginProviders', 'aggregateCanStart', 'codexLoginFailureDetails', 'showCodexLoginFailure', 'aggregateDefaultGroupProtocol', 'aggregateTestWireApi', 'testAggregateGroupConnection', 'prepareCodexConfiguration']
 const declarations = source.statements.filter(node =>
   ts.isFunctionDeclaration(node) && names.includes(node.name?.text) ||
   ts.isVariableStatement(node) && node.declarationList.declarations.some(item => names.includes(item.name.getText(source))),
@@ -35,11 +36,14 @@ function harness(options = {}) {
   const providers = ref(options.providers ?? (options.relay ? [relayProvider()] : []))
   const externalCount = ref(options.customCount ?? 2)
   const state = {
-    computed, codexAccountMutationDepth: 0, modelDiscoveryGeneration: 0, listedReasoningLevels,
+    computed, codexAccountMutationDepth: 0, modelDiscoveryGeneration: 0, listedReasoningLevels, ensureCodexConfigurationReady,
     beginCodexLoginFeedback: () => { calls.push(['mute-login']); return () => calls.push(['unmute-login']) },
     recordCodexLoginDiagnostics: (...args) => calls.push(['diagnostics', args]),
     stripSensitiveErrorText: value => String(value),
-    confirmAction: async (message, settings) => { calls.push(['failure-dialog', message, settings]); return true },
+    confirmAction: async (message, settings) => {
+      calls.push(['failure-dialog', message, settings])
+      return !(options.cancelRecovery && settings.confirmText === '备份并重建配置')
+    },
     authToken: ref(options.loggedOut ? '' : 'app-session'),
     aggregateLoginError: ref(''), aggregateLoginNotice: ref(''),
     aggregateAvailableProviders: providers, aggregateExternalModelCount: externalCount,
@@ -48,6 +52,8 @@ function harness(options = {}) {
     isAggregateLoginLoading: ref(false), isAggregateModelsLoading: ref(false), isAggregateLoginActive: ref(Boolean(options.active)),
     connectedTools: ref({ codex: false }), fuelPackAccountKey: ref(''), imageToolsMigrationFeedback: ref(null),
     window: { gaogeDesktop: {
+      checkCodexConfiguration: options.checkConfiguration || (async () => ({ valid: true, issues: [] })),
+      recoverCodexConfiguration: options.recoverConfiguration || (async () => { throw Error('A valid fixture must not request recovery') }),
       configureAggregateLogin: async request => {
         calls.push(['configure', structuredClone(request)])
         if (options.configureError) throw new Error(options.configureError)
@@ -88,6 +94,27 @@ function harness(options = {}) {
   return { state, calls, ...context.subject }
 }
 const called = (h, name) => h.calls.filter(([kind]) => kind === name)
+
+test('aggregate login stops before configuration when damaged configuration recovery is cancelled', async () => {
+  const h = harness({
+    cancelRecovery: true,
+    checkConfiguration: async () => ({
+      valid: false,
+      issues: [{ path: 'fixture/config.toml', fingerprint: 'fixture', line: 1, column: 3496, recoveryKind: 'rebuild' }],
+    }),
+    recoverConfiguration: async () => assert.fail('Cancelled recovery must not write'),
+  })
+  await h.startAggregateLogin()
+  assert.equal(called(h, 'configure').length, 0)
+  assert.match(h.state.aggregateLoginNotice.value, /已取消/)
+})
+
+test('aggregate configuration inspection failure blocks configuration and reports the error', async () => {
+  const h = harness({ checkConfiguration: async () => { throw Error('isolated configuration read failure') } })
+  await h.startAggregateLogin()
+  assert.equal(called(h, 'configure').length, 0)
+  assert.match(h.state.aggregateLoginError.value, /isolated configuration read failure/)
+})
 
 for (const active of [false, true]) {
   test(`${active ? 'rewrite' : 'first start'} with only saved custom interfaces skips relay synchronization`, async () => {

@@ -3,6 +3,9 @@
 mod codex_fuel_guard;
 mod claude_relay_status;
 mod codex_api_mode;
+mod codex_config_recovery;
+#[cfg(test)]
+mod codex_config_recovery_integration_tests;
 mod codex_api_local_projects;
 mod codex_api_project_bridge;
 mod codex_project_compat;
@@ -210,7 +213,7 @@ const OPENAI_CODEX_OAUTH_REDIRECT_URI: &str = "http://localhost:1455/auth/callba
 const OPENAI_CODEX_OAUTH_SCOPES: &str =
     "openid profile email offline_access api.connectors.read api.connectors.invoke";
 const OPENAI_CODEX_OAUTH_ORIGINATOR: &str = "codex_vscode";
-const GAOGE_USER_AGENT: &str = "GaogeAii/1.7.3";
+const GAOGE_USER_AGENT: &str = "GaogeAii/1.7.4";
 // This is a total budget shared by every compatible `/models` endpoint.
 const MODEL_FETCH_TIMEOUT_SECS: u64 = 6;
 const ACCOUNT_USAGE_TIMEOUT_SECS: u64 = 8;
@@ -11598,6 +11601,7 @@ fn patch_codex_model_picker_app(app_dir: &Path) -> Result<Value, String> {
 
 #[allow(dead_code)]
 fn launch_codex_app(app_dir: &Path) -> Result<(), String> {
+    codex_config_recovery::ensure_launchable()?;
     let exe = codex_exe_path(app_dir);
     if !exe.exists() {
         return Err(format!("没有找到 Codex 应用入口：{}", exe.display()));
@@ -11631,6 +11635,7 @@ fn launch_codex_app(app_dir: &Path) -> Result<(), String> {
 
 #[cfg_attr(test, allow(dead_code))]
 fn launch_codex_normally(app_dir: &Path) -> Result<(), String> {
+    codex_config_recovery::ensure_launchable()?;
     #[cfg(target_os = "windows")]
     if is_windows_apps_codex_dir(app_dir) {
         activate_windows_packaged_codex(app_dir, &[])?;
@@ -16516,6 +16521,7 @@ fn codex_runtime_healthcheck_verified(value: &Value, fuel_required: bool) -> boo
 }
 
 fn launch_codex_with_cdp(app_dir: &Path, debug_port: u16) -> Result<(), String> {
+    codex_config_recovery::ensure_launchable()?;
     #[cfg(any(target_os = "windows", target_os = "macos"))]
     let fresh_launch = !codex_app_is_running(app_dir);
     let exe = codex_exe_path(app_dir);
@@ -16542,6 +16548,7 @@ fn launch_codex_with_cdp(app_dir: &Path, debug_port: u16) -> Result<(), String> 
 }
 
 fn launch_codex_executable_with_cdp(app_dir: &Path, debug_port: u16) -> Result<(), String> {
+    codex_config_recovery::ensure_launchable()?;
     let fresh_launch = !codex_app_is_running(app_dir);
     let exe = codex_direct_launch_exe_path(app_dir);
     if !exe.exists() {
@@ -22495,6 +22502,18 @@ fn write_codex_config_atomic(
             let _ = fs::remove_file(&temp_path);
             return Err("Codex 配置已被其他程序更新，本次写入已取消，请重试。".to_string());
         }
+    }
+    // Keep one durable, parseable version before replacing the user's file.
+    // Never let an already-corrupt original overwrite the recovery copy.
+    let last_good = original_snapshot.contents.as_deref()
+        .and_then(|bytes| std::str::from_utf8(bytes).ok())
+        .filter(|text| validate_codex_config_toml(text).is_ok())
+        .unwrap_or(config);
+    if let Err(error) = codex_config_recovery::remember_valid_config(path, last_good) {
+        let _ = fs::remove_file(&temp_path);
+        return Err(error);
+    }
+    if let Some(expected) = expected {
         // Perform one final byte-for-byte check immediately before the
         // rename. A true cross-process CAS is not available through the
         // portable rename APIs, but this catches writers that run between
@@ -32447,6 +32466,9 @@ fn fallback_to_normal_codex_launch(app_dir: &Path) -> Result<(), String> {
 
 fn core_failure_with_normal_launch(preferred: Vec<PathBuf>, error: impl Into<String>) -> String {
     let error = error.into();
+    if let Err(configuration_error) = codex_config_recovery::ensure_launchable() {
+        return format!("{error}\n{configuration_error}\n已停止自动打开 Codex，请先检查并修复配置。");
+    }
     let launch_result = choose_launchable_codex_app_dir(preferred)
         .ok_or_else(|| "没有找到可启动的 Codex/ChatGPT，请在系统配置中检查启动路径。".to_string())
         .and_then(|app_dir| launch_codex_normally_and_wait(&app_dir));
@@ -32587,6 +32609,11 @@ fn launch_prepared_codex_with_target(
     mut preparation: CodexEnhancementPreparation,
     patched_app_dir: Option<PathBuf>,
 ) -> Value {
+    if let Err(error) = codex_config_recovery::ensure_launchable() {
+        return codex_launch_result(
+            &preparation, false, "blocked-invalid-configuration", None, None, vec![error], None,
+        );
+    }
     // Every launch path (including aggregate login) starts a fresh verification
     // generation. A previous process must not validate the newly launched one.
     codex_ultra_runtime::reset();
@@ -33200,6 +33227,7 @@ fn gaoge_configure_codex_inner(app: AppHandle, request: Value) -> Result<Value, 
         return Err("请先填写 Codex API Key。".to_string());
     }
     let _operation = lock_codex_foreground_operation()?;
+    codex_config_recovery::ensure_launchable()?;
     let require_current_account = json_bool(&request, "requireCurrentChatgptAccount");
     // Guard before credentials, saved-account activation or stopping Codex.
     let current_fuel_account = require_current_codex_fuel_account(&request)?;
@@ -33524,11 +33552,26 @@ fn gaoge_configure_codex_inner(app: AppHandle, request: Value) -> Result<Value, 
 }
 
 #[tauri::command]
+async fn gaoge_check_codex_configuration() -> Result<Value, String> {
+    run_blocking_task(codex_config_recovery::check).await
+}
+
+#[tauri::command]
+async fn gaoge_recover_codex_configuration(request: Value) -> Result<Value, String> {
+    run_blocking_task(move || {
+        let _operation = lock_codex_foreground_operation()?;
+        stop_codex_app_and_confirm_exit_before_config_write()?;
+        codex_config_recovery::recover(&request)
+    }).await
+}
+
+#[tauri::command]
 async fn gaoge_configure_codex(app: AppHandle, request: Value) -> Result<Value, String> {
     run_blocking_task(move || gaoge_configure_codex_inner(app, request)).await
 }
 
 fn gaoge_configure_aggregate_login_inner(app: AppHandle, request: Value) -> Result<Value, String> {
+    codex_config_recovery::ensure_launchable()?;
     let previous = aggregate_login_state_snapshot();
     let aggregate_request = aggregate_settings::apply_to_request(&request)?;
     let mut next = aggregate_login_state_from_request(&aggregate_request)?;
@@ -33816,6 +33859,7 @@ async fn gaoge_reset_codex_launch_target(app: AppHandle) -> Result<Value, String
 
 fn gaoge_restart_codex_inner(app: AppHandle, request: Option<Value>) -> Result<Value, String> {
     let _operation = lock_codex_foreground_operation()?;
+    codex_config_recovery::ensure_launchable()?;
     if let Some(request) = request {
         let router = load_router_state()?;
         if let Some(control) = request.get("modelPolicyApiBaseUrl").and_then(Value::as_str) {
@@ -53658,6 +53702,8 @@ pub fn run() {
             gaoge_fetch_claude_models,
             gaoge_test_provider_latency,
             gaoge_configure_codex,
+            gaoge_check_codex_configuration,
+            gaoge_recover_codex_configuration,
             gaoge_configure_aggregate_login,
             gaoge_get_aggregate_login_status,
             gaoge_get_aggregate_model_settings,

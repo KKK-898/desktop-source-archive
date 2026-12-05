@@ -89,6 +89,11 @@ OWNER_RELEASE_173_EVIDENCE_PATH = "scripts/public-source-docs/owner-release-deci
 OWNER_RELEASE_173_EVIDENCE_SHA256 = "9fb7b9575e4dfbfd864f0dafb54fb3e558eb182ad6f3ce676cdad77bb086faf5"
 OWNER_RELEASE_173_SCOPE_COUNT = 51
 
+OWNER_RELEASE_174_DECISION_ID = "gaoge-1.7.4-2026-12-05"
+OWNER_RELEASE_174_EVIDENCE_PATH = "scripts/public-source-docs/owner-release-decision-1.7.4.md"
+OWNER_RELEASE_174_EVIDENCE_SHA256 = "2a354e77404e4f9fa99d4071c7bb076448ae0d5ff68d337e6f1134f1a7c90545"
+OWNER_RELEASE_174_SCOPE_COUNT = 51
+
 
 def owner_release_record(version):
     if version == OWNER_RELEASE_VERSION:
@@ -103,6 +108,10 @@ def owner_release_record(version):
         return {"decisionId": OWNER_RELEASE_173_DECISION_ID, "version": "1.7.3",
                 "evidencePath": OWNER_RELEASE_173_EVIDENCE_PATH, "evidenceSha256": OWNER_RELEASE_173_EVIDENCE_SHA256,
                 "scopeCount": OWNER_RELEASE_173_SCOPE_COUNT, "disclosureField": "retainsUnverifiedDisclosures"}
+    if version == "1.7.4":
+        return {"decisionId": OWNER_RELEASE_174_DECISION_ID, "version": "1.7.4",
+                "evidencePath": OWNER_RELEASE_174_EVIDENCE_PATH, "evidenceSha256": OWNER_RELEASE_174_EVIDENCE_SHA256,
+                "scopeCount": OWNER_RELEASE_174_SCOPE_COUNT, "disclosureField": "retainsUnverifiedDisclosures"}
     return None
 
 
@@ -397,7 +406,7 @@ def inspect(paths, invalid):
             findings.append({"path": item["path"], "status": "duplicate-audit", "reason": "duplicate audit path", "sha256": item.get("sha256", "")})
         entries[item.get("path")] = item
     record = owner_release_record(version)
-    has_release_evidence = any(name in paths for name in (OWNER_RELEASE_EVIDENCE_PATH, OWNER_RELEASE_172_EVIDENCE_PATH, OWNER_RELEASE_173_EVIDENCE_PATH))
+    has_release_evidence = any(name in paths for name in (OWNER_RELEASE_EVIDENCE_PATH, OWNER_RELEASE_172_EVIDENCE_PATH, OWNER_RELEASE_173_EVIDENCE_PATH, OWNER_RELEASE_174_EVIDENCE_PATH))
     scope, scope_issues = owner_release_scope(paths, version) if has_release_evidence or any("releaseDecision" in item for item in entries.values()) else ({}, [])
     decision_active = any("releaseDecision" in item for item in entries.values()) or bool(set(scope) & set(paths))
     scope_preservation_issues = list(scope_issues) if decision_active else []

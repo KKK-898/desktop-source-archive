@@ -2,8 +2,8 @@
   "name": "gaoge-free",
   "private": true,
   "license": "AGPL-3.0-only",
-  "version": "1.7.3",
-  "sourceReleaseTag": "v1.7.3-build.2",
+  "version": "1.7.4",
+  "sourceReleaseTag": "v1.7.4",
   "type": "module",
   "scripts": {
     "dev": "vite --host 127.0.0.1 --port 5173",
@@ -48,6 +48,7 @@
     "test:codex-account-route": "node --test scripts/codex-account-route.test.mjs scripts/codex-official-close-verification.test.mjs scripts/codex-login-feedback.test.mjs",
     "test:codex-fuel-account-ui": "node --test scripts/codex-fuel-account-ui.test.mjs",
     "test:codex-config-upgrade": "node --test scripts/codex-config-upgrade-ui.test.mjs",
+    "test:codex-config-recovery": "node --experimental-strip-types --test scripts/codex-config-recovery-ui.test.mjs && cargo test --locked --manifest-path src-tauri/Cargo.toml --lib config_recovery -- --test-threads=1",
     "verify:fuel-route": "node scripts/verify-codex-fuel-route.cjs",
     "test:release-tooling": "node --test scripts/deployment-config.test.mjs scripts/release-tooling.test.mjs scripts/verify-codex-ultra-installed.test.cjs scripts/verify-codex-native-fast-installed.test.cjs scripts/verify-codex-api-mode-installed.test.cjs scripts/verify-codex-paste-installed.test.cjs scripts/prepare-release-tools.test.mjs scripts/verify-public-source.test.mjs scripts/public-source-release-guard.test.mjs && python -B -m unittest scripts/export_public_source_test.py",
     "test:release-remote": "python -m unittest scripts/remote_release_test.py",

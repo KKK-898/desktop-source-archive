@@ -12,6 +12,9 @@ import {
   validateReleaseConfig,
 } from './release-tooling.mjs'
 
+const testPowerShell = process.env.GAOGE_RELEASE_TEST_POWERSHELL
+  || (process.platform === 'win32' ? 'powershell.exe' : 'pwsh')
+
 const baseConfig = {
   bootstrapConfigUrls: ['https://oss-one.example/config.json', 'https://oss-two.example/config.json'],
   buildRepo: 'owner/build',
@@ -142,7 +145,7 @@ function Invoke-Checked {
   if (-not $script:ignoreEdit) { $script:remoteVisibility = $next.ToUpperInvariant() }
 }
 ` + scenario
-  const shell = process.platform === 'win32' ? 'powershell.exe' : 'pwsh'
+  const shell = testPowerShell
   const result = spawnSync(shell, [
     '-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
     '-EncodedCommand', Buffer.from(harness, 'utf16le').toString('base64'),
@@ -327,7 +330,7 @@ Set-StrictMode -Version Latest
 $tokens = $null; $parseErrors = $null
 $ast = [System.Management.Automation.Language.Parser]::ParseFile($env:GAOGE_RELEASE_SCRIPT_UNDER_TEST, [ref]$tokens, [ref]$parseErrors)
 if ($parseErrors.Count) { throw 'Release script must parse without errors.' }
-$names = @('Assert-KnownCodexCompatibility173', 'Get-InstalledCodexCompatibilityReport', 'Save-InstalledCodexCompatibilityReport', 'Invoke-InstalledCodexReleaseCheck', 'Invoke-LocalReleaseVerification')
+$names = @('Assert-KnownCodexCompatibility', 'Get-InstalledCodexCompatibilityReport', 'Save-InstalledCodexCompatibilityReport', 'Invoke-InstalledCodexReleaseCheck', 'Invoke-LocalReleaseVerification')
 $definitions = @($ast.FindAll({ param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst] }, $false) | Where-Object { $names -contains $_.Name })
 if ($definitions.Count -ne $names.Count) { throw 'Missing production compatibility guard.' }
 foreach ($definition in $definitions) { . ([scriptblock]::Create($definition.Extent.Text)) }
@@ -335,6 +338,7 @@ $script:Root = $env:GAOGE_RELEASE_TEST_ROOT
 $script:Version = '1.7.3'
 $script:ReleaseTag = 'v1.7.3'
 $script:AcceptKnownCodexCompatibility173 = $false
+$script:AcceptKnownCodexCompatibility174 = $false
 $script:InstalledCodexChecks = @()
 $script:InstalledCodexReportPath = ''
 $script:Calls = @()
@@ -370,7 +374,7 @@ $persisted = if ($script:InstalledCodexReportPath -and (Test-Path -LiteralPath $
 @{failure=$failure;calls=@($script:Calls);commands=@($script:CommandCalls);warnings=@($script:Warnings);report=(Get-InstalledCodexCompatibilityReport);persisted=$persisted} | ConvertTo-Json -Compress -Depth 12
 `
   try {
-    const result = spawnSync(process.platform === 'win32' ? 'powershell.exe' : 'pwsh', [
+    const result = spawnSync(testPowerShell, [
       '-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
       '-EncodedCommand', Buffer.from(harness, 'utf16le').toString('base64'),
     ], {
@@ -391,8 +395,21 @@ const installedCheckNames = [
   'verify:codex-native-fast-installed', 'verify:codex-ultra-installed', 'verify:codex-api-mode-installed',
 ]
 
-test('installed compatibility remains strict by default and persists the genuine first failure', () => {
-  const result = installedCompatibilityScenario(`
+const compatibilityVersions = [
+  { version: '1.7.3', tag: 'v1.7.3', flag: 'AcceptKnownCodexCompatibility173' },
+  { version: '1.7.4', tag: 'v1.7.4', flag: 'AcceptKnownCodexCompatibility174' },
+]
+const selectCompatibilityRelease = ({ version, tag }) => `
+$script:Version = '${version}'
+$script:ReleaseTag = '${tag}'
+`
+const enableCompatibilityRelease = release => selectCompatibilityRelease(release) + `
+$script:${release.flag} = $true
+`
+
+for (const release of compatibilityVersions) {
+test(`${release.version} installed compatibility remains strict by default and persists the genuine first failure`, () => {
+  const result = installedCompatibilityScenario(selectCompatibilityRelease(release) + `
 $script:FailChecks = @('verify:codex-native-fast-installed')
 Run-AllInstalledChecks
 `)
@@ -407,8 +424,8 @@ Run-AllInstalledChecks
   assert.deepEqual(result.warnings, [])
 })
 
-test('strict successful installed checks all execute and persist passed results', () => {
-  const result = installedCompatibilityScenario('Run-AllInstalledChecks')
+test(`${release.version} strict successful installed checks all execute and persist passed results`, () => {
+  const result = installedCompatibilityScenario(selectCompatibilityRelease(release) + 'Run-AllInstalledChecks')
   assert.equal(result.failure, '')
   assert.deepEqual(result.calls, installedCheckNames)
   assert.ok(result.report.checks.every(check => check.status === 'passed'
@@ -416,9 +433,8 @@ test('strict successful installed checks all execute and persist passed results'
   assert.deepEqual(result.persisted, result.report)
 })
 
-test('explicit 1.7.3 exception executes all three failed checks and preserves failure evidence', () => {
-  const result = installedCompatibilityScenario(`
-$script:AcceptKnownCodexCompatibility173 = $true
+test(`explicit ${release.version} exception executes all three failed checks and preserves failure evidence`, () => {
+  const result = installedCompatibilityScenario(enableCompatibilityRelease(release) + `
 $script:FailChecks = @('verify:codex-native-fast-installed', 'verify:codex-ultra-installed', 'verify:codex-api-mode-installed')
 Run-AllInstalledChecks
 `)
@@ -426,7 +442,9 @@ Run-AllInstalledChecks
   assert.deepEqual(result.calls, installedCheckNames)
   assert.equal(result.warnings.length, 3)
   assert.equal(result.report.exceptionEnabled, true)
-  assert.equal(result.report.authorization, 'scripts/public-source-docs/known-codex-compatibility-1.7.3.md')
+  assert.equal(result.report.version, release.version)
+  assert.equal(result.report.tag, release.tag)
+  assert.equal(result.report.authorization, `scripts/public-source-docs/known-codex-compatibility-${release.version}.md`)
   assert.deepEqual(result.report.checks.map(check => check.check), installedCheckNames)
   for (const check of result.report.checks) {
     assert.equal(check.status, 'failed')
@@ -437,12 +455,12 @@ Run-AllInstalledChecks
     assert.ok(Number.isFinite(Date.parse(check.startedAt)) && Number.isFinite(Date.parse(check.completedAt)))
   }
   assert.deepEqual(result.persisted, result.report)
-  assert.match(result.report.reportPath.replaceAll('\\', '/'), /\/release\/published-1\.7\.3\/installed-codex-compatibility-[a-f0-9]{32}\.json$/)
+  assert.ok(result.report.reportPath.replaceAll('\\', '/').includes(`/release/published-${release.version}/`))
+  assert.match(path.basename(result.report.reportPath), /^installed-codex-compatibility-[a-f0-9]{32}\.json$/)
 })
 
-test('explicit exception does not relabel successful checks as accepted failures', () => {
-  const result = installedCompatibilityScenario(`
-$script:AcceptKnownCodexCompatibility173 = $true
+test(`explicit ${release.version} exception does not relabel successful checks as accepted failures`, () => {
+  const result = installedCompatibilityScenario(enableCompatibilityRelease(release) + `
 $script:FailChecks = @('verify:codex-ultra-installed')
 Run-AllInstalledChecks
 `)
@@ -451,8 +469,9 @@ Run-AllInstalledChecks
   assert.deepEqual(result.report.checks.map(check => [check.status, check.exceptionAccepted]),
     [['passed', false], ['failed', true], ['passed', false]])
 })
+}
 
-test('explicit 1.7.3-build.1 exception keeps the immutable revision and genuine failed results', () => {
+test('explicit 1.7.3-build.2 exception keeps the immutable revision and genuine failed results', () => {
   const result = installedCompatibilityScenario(`
 $script:AcceptKnownCodexCompatibility173 = $true
 $script:ReleaseTag = 'v1.7.3-build.2'
@@ -485,9 +504,33 @@ Run-AllInstalledChecks
   })
 }
 
-test('the compatibility exception cannot accept an unrelated command', () => {
-  const result = installedCompatibilityScenario(`
+for (const [version, tag] of [['1.7.3', 'v1.7.3'], ['1.7.5', 'v1.7.5'], ['1.7.4', 'v1.7.4-build.1'], ['1.7.4', 'V1.7.4'], ['1.7.4', 'v1.7.3']]) {
+  test(`1.7.4 compatibility exception refuses ${version}/${tag} before executing checks or recording acceptance`, () => {
+    const result = installedCompatibilityScenario(enableCompatibilityRelease({
+      version, tag, flag: 'AcceptKnownCodexCompatibility174',
+    }) + 'Run-AllInstalledChecks')
+    assert.match(result.failure, /applies only to Version 1\.7\.4 and ReleaseTag v1\.7\.4/)
+    assert.deepEqual(result.calls, [])
+    assert.deepEqual(result.report.checks, [])
+    assert.equal(result.persisted, null)
+  })
+}
+
+for (const release of compatibilityVersions) {
+test(`${release.version} refuses simultaneous version-specific exceptions`, () => {
+  const result = installedCompatibilityScenario(selectCompatibilityRelease(release) + `
 $script:AcceptKnownCodexCompatibility173 = $true
+$script:AcceptKnownCodexCompatibility174 = $true
+Run-AllInstalledChecks
+`)
+  assert.match(result.failure, /Only one version-specific/)
+  assert.deepEqual(result.calls, [])
+  assert.deepEqual(result.report.checks, [])
+  assert.equal(result.persisted, null)
+})
+
+test(`the ${release.version} compatibility exception cannot accept an unrelated command`, () => {
+  const result = installedCompatibilityScenario(enableCompatibilityRelease(release) + `
 Invoke-InstalledCodexReleaseCheck verify:local
 `)
   assert.notEqual(result.failure, '')
@@ -495,9 +538,8 @@ Invoke-InstalledCodexReleaseCheck verify:local
   assert.equal(result.persisted, null)
 })
 
-test('accepted compatibility failure still stops when durable evidence cannot be saved', () => {
-  const result = installedCompatibilityScenario(`
-$script:AcceptKnownCodexCompatibility173 = $true
+test(`${release.version} accepted compatibility failure still stops when durable evidence cannot be saved`, () => {
+  const result = installedCompatibilityScenario(enableCompatibilityRelease(release) + `
 $script:FailChecks = @('verify:codex-native-fast-installed')
 function Save-InstalledCodexCompatibilityReport { throw 'Synthetic evidence write failure.' }
 Run-AllInstalledChecks
@@ -506,25 +548,27 @@ Run-AllInstalledChecks
   assert.deepEqual(result.calls, installedCheckNames.slice(0, 1))
   assert.deepEqual(result.warnings, [])
 })
+}
 
 test('compatibility opt-in is validated before config and final report includes its truthful results', () => {
   const source = fs.readFileSync(fileURLToPath(new URL('./one-click-release.ps1', import.meta.url)), 'utf8')
-  assert.match(source, /\[switch\]\s+\$AcceptKnownCodexCompatibility173\s*\)/)
-  assert.match(source, /Set-Location \$script:Root\s+Assert-KnownCodexCompatibility173\s+Assert-VersionOrder/)
+  assert.match(source, /\[switch\]\s+\$AcceptKnownCodexCompatibility173\s*,/)
+  assert.match(source, /\[switch\]\s+\$AcceptKnownCodexCompatibility174\s*\)/)
+  assert.match(source, /Set-Location \$script:Root\s+Assert-KnownCodexCompatibility\s+Assert-VersionOrder/)
   assert.match(source, /installedCodexCompatibility = Get-InstalledCodexCompatibilityReport/)
   for (const name of installedCheckNames) {
     assert.equal(source.split(`Invoke-InstalledCodexReleaseCheck ${name}`).length - 1, 1)
   }
 })
 
-test('default local release verification keeps the original npm command', () => {
-  const result = installedCompatibilityScenario('Invoke-LocalReleaseVerification')
+for (const release of compatibilityVersions) {
+test(`${release.version} default local release verification keeps the original npm command`, () => {
+  const result = installedCompatibilityScenario(selectCompatibilityRelease(release) + 'Invoke-LocalReleaseVerification')
   assert.equal(result.failure, '')
   assert.deepEqual(result.commands, [{ file: 'npm', arguments: ['run', 'verify:local'] }])
 })
 
-const prepareInstalledCompatibility = `
-$script:AcceptKnownCodexCompatibility173 = $true
+const prepareInstalledCompatibility = enableCompatibilityRelease(release) + `
 $script:FailChecks = @('verify:codex-native-fast-installed', 'verify:codex-ultra-installed', 'verify:codex-api-mode-installed')
 Run-AllInstalledChecks
 $script:Calls = @()
@@ -537,7 +581,7 @@ const ownerKeyPortableArguments = ['--test',
   '--test-name-pattern=^unconfirmed scopes and malformed owner receipts never touch project data$',
   'scripts/codex-api-project-owner-key.test.cjs']
 
-test('1.7.3 local verification preserves every declared step and replaces only duplicate installed API checks', () => {
+test(`${release.version} local verification preserves every declared step and replaces only duplicate installed API checks`, () => {
   const result = installedCompatibilityScenario(prepareInstalledCompatibility + 'Invoke-LocalReleaseVerification')
   assert.equal(result.failure, '')
   const chain = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8')).scripts['verify:local']
@@ -557,11 +601,11 @@ test('1.7.3 local verification preserves every declared step and replaces only d
   assert.deepEqual(result.persisted, result.report)
 })
 
-test('saved compatibility evidence preserves exact timestamp offsets and fractional trailing zeros', () => {
+test(`${release.version} saved compatibility evidence preserves exact timestamp offsets and fractional trailing zeros`, () => {
   const startedAt = '2026-11-29T09:15:02.1234000+00:00'
   const completedAt = '2026-11-29T17:15:03.0000000+08:00'
   const result = installedCompatibilityScenario(prepareInstalledCompatibility + `
-$script:ReleaseTag = 'v1.7.3-build.2'
+$script:ReleaseTag = '${release.version === '1.7.3' ? 'v1.7.3-build.2' : release.tag}'
 foreach ($check in $script:InstalledCodexChecks) {
   $check.startedAt = '${startedAt}'
   $check.completedAt = '${completedAt}'
@@ -571,7 +615,7 @@ Invoke-LocalReleaseVerification
 `)
   assert.equal(result.failure, '')
   assert.ok(result.commands.length > 0)
-  assert.equal(result.report.tag, 'v1.7.3-build.2')
+  assert.equal(result.report.tag, release.version === '1.7.3' ? 'v1.7.3-build.2' : release.tag)
   for (const check of result.report.checks) {
     assert.equal(check.startedAt, startedAt)
     assert.equal(check.completedAt, completedAt)
@@ -588,7 +632,7 @@ for (const [name, change] of [
   ['unaccepted failed check', '$script:InstalledCodexChecks[0].exceptionAccepted = $false'],
   ['duplicate check', '$script:InstalledCodexChecks[1].check = $script:InstalledCodexChecks[0].check'],
 ]) {
-  test(`duplicate API exception rejects ${name} before local verification`, () => {
+  test(`${release.version} duplicate API exception rejects ${name} before local verification`, () => {
     const result = installedCompatibilityScenario(prepareInstalledCompatibility + change + '\nInvoke-LocalReleaseVerification')
     assert.notEqual(result.failure, '')
     assert.deepEqual(result.commands, [])
@@ -604,7 +648,7 @@ for (const [name, change] of [
   ['missing final Cargo step', '$package.scripts."verify:local" = $package.scripts."verify:local".Replace(" && cargo check --manifest-path src-tauri/Cargo.toml", "")'],
   ['changed API coverage', '$package.scripts."test:codex-api-mode" += " scripts/new-api-regression.test.cjs"'],
 ]) {
-  test(`duplicate API exception rejects ${name} before executing any local step`, () => {
+  test(`${release.version} duplicate API exception rejects ${name} before executing any local step`, () => {
     const result = installedCompatibilityScenario(prepareInstalledCompatibility + `
 $packagePath = Join-Path $script:Root 'package.json'
 $package = Get-Content -LiteralPath $packagePath -Raw | ConvertFrom-Json
@@ -618,7 +662,7 @@ Invoke-LocalReleaseVerification
 }
 
 for (const failure of ['test:aggregate-login', 'test:codex-paste', 'node', 'cargo']) {
-  test(`1.7.3 compatibility acceptance never swallows local ${failure} failure`, () => {
+  test(`${release.version} compatibility acceptance never swallows local ${failure} failure`, () => {
     const change = ['node', 'cargo'].includes(failure)
       ? `$script:FailExecutable = '${failure}'` : `$script:FailChecks = @('${failure}')`
     const result = installedCompatibilityScenario(prepareInstalledCompatibility + change + '\nInvoke-LocalReleaseVerification')
@@ -628,4 +672,5 @@ for (const failure of ['test:aggregate-login', 'test:codex-paste', 'node', 'carg
     if (['node', 'cargo'].includes(failure)) assert.equal(final.file, failure)
     else assert.deepEqual(final, { file: 'npm', arguments: ['run', failure] })
   })
+}
 }

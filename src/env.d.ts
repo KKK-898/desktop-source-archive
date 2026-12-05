@@ -1506,6 +1506,37 @@ interface GaogeDesktopGenerateLocalImageResponse {
   failedImages?: GaogeDesktopGeneratedLocalImageFailure[]
 }
 
+type GaogeDesktopCodexConfigurationRecoveryKind = 'known-repair' | 'last-good' | 'rebuild'
+
+interface GaogeDesktopCodexConfigurationIssue {
+  path: string
+  fingerprint: string
+  line: number
+  column: number
+  message: string
+  recoveryKind: GaogeDesktopCodexConfigurationRecoveryKind
+}
+
+interface GaogeDesktopCodexConfigurationCheck {
+  valid: boolean
+  issues: GaogeDesktopCodexConfigurationIssue[]
+}
+
+interface GaogeDesktopCodexConfigurationRecoveryRequest {
+  issues: Pick<GaogeDesktopCodexConfigurationIssue, 'path' | 'fingerprint'>[]
+  rebuild: boolean
+}
+
+interface GaogeDesktopCodexConfigurationRecovered {
+  path: string
+  backupPath: string
+  strategy: GaogeDesktopCodexConfigurationRecoveryKind
+}
+
+interface GaogeDesktopCodexConfigurationRecoveryResponse {
+  recovered: GaogeDesktopCodexConfigurationRecovered[]
+}
+
 interface Window {
   gaogeDesktop?: {
     setWindowLayout?(request: GaogeDesktopWindowLayoutRequest): Promise<GaogeDesktopWindowLayoutResponse>
@@ -1553,6 +1584,8 @@ interface Window {
     selectImageReferences?(): Promise<GaogeDesktopImageReferencesResponse>
     generateLocalImage?(request: GaogeDesktopGenerateLocalImageRequest): Promise<GaogeDesktopGenerateLocalImageResponse>
     configureCodex(request: GaogeDesktopCodexRequest): Promise<GaogeDesktopCodexResponse>
+    checkCodexConfiguration?(): Promise<GaogeDesktopCodexConfigurationCheck>
+    recoverCodexConfiguration?(request: GaogeDesktopCodexConfigurationRecoveryRequest): Promise<GaogeDesktopCodexConfigurationRecoveryResponse>
     configureAggregateLogin?(request: GaogeDesktopAggregateLoginRequest): Promise<GaogeDesktopCodexResponse>
     disableAggregateLogin?(): Promise<GaogeDesktopCodexDisableResponse>
     getCodexLaunchTarget?(): Promise<GaogeDesktopCodexLaunchTarget>

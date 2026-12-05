@@ -28,6 +28,7 @@ import {
   type ImageComplexity,
 } from '../image-generation'
 import { getImageToolsMigrationFeedback, getImageToolsTargetFeedback } from '../image-tools-status'
+import { ensureCodexConfigurationReady } from '../codex-config-recovery'
 import aggregateOpenAiLogo from '../assets/provider-logos/openai.svg'
 import aggregateClaudeLogo from '../assets/provider-logos/claude.svg'
 import aggregateDeepSeekLogo from '../assets/provider-logos/deepseek.svg'
@@ -8287,6 +8288,38 @@ function confirmCodexRestart(actionName: string) {
   })
 }
 
+async function prepareCodexConfiguration(forRestart = false) {
+  const result = await ensureCodexConfigurationReady(window.gaogeDesktop, (prompt) => (
+    confirmAction(prompt.message, {
+      tone: 'warning',
+      title: prompt.title,
+      details: prompt.details,
+      confirmText: prompt.confirmText,
+      cancelText: '取消操作',
+    })
+  ))
+  if (!result.ready) return false
+  if (result.recovered.length) {
+    const rebuilt = result.recovered.some((item) => item.strategy === 'rebuild')
+    await confirmAction(
+      rebuilt
+        ? forRestart
+          ? '配置原件已备份，基础配置已重建。请返回登录页面重新点击“开始登录”或“开始加油”，完成接入配置后再打开 Codex。'
+          : '配置原件已备份，基础配置已重建。接下来将继续本次登录，重新写入接入配置。'
+        : '配置已恢复并通过检查。损坏原件保存在以下位置，可用于恢复自定义设置。',
+      {
+        tone: 'success',
+        title: rebuilt ? '配置已重建' : '配置已修复',
+        details: result.recovered.map((item) => `原件备份：${item.backupPath}`),
+        confirmText: forRestart && rebuilt ? '知道了' : '继续操作',
+        cancelText: '',
+      },
+    )
+    if (forRestart && rebuilt) return false
+  }
+  return true
+}
+
 function rawErrorText(error: unknown) {
   if (typeof error === 'string') return error
   if (error && typeof error === 'object' && 'message' in error) {
@@ -9917,6 +9950,10 @@ async function startAggregateLogin() {
     isAggregateLoginLoading.value = true
     const finishAccountMutation = beginCodexAccountMutation()
     try {
+      if (!(await prepareCodexConfiguration())) {
+        aggregateLoginNotice.value = '已取消聚合登录。'
+        return
+      }
       if (needsRelayGroupSync()) {
         await syncGroups({ silent: true, throwOnError: true })
       }
@@ -10138,6 +10175,10 @@ async function connectTool(tool: ToolKey, options: ConnectToolOptions = {}) {
     isToolConnecting.value[tool] = true
     const finishAccountMutation = tool === 'codex' ? beginCodexAccountMutation() : () => {}
     try {
+      if (tool === 'codex' && !(await prepareCodexConfiguration())) {
+        toolNotices.value.codex = `已取消${codexLoginActionName}。`
+        return
+      }
       const claudeBaseUrl = tool === 'claude' ? currentClaudeBaseUrl() : ''
       const currentUser = tool === 'claude' ? authUser.value?.id : undefined
       const apiKey = await ensureToolDefaultApiKeyForGroup(tool, groupId)
@@ -10487,13 +10528,15 @@ async function restartCodexForActivePage() {
   }
   if (!(await confirmCodexRestart('重启 Codex'))) return
 
-  const codexOperation = openCodexOperationDialog(
-    '正在重启 Codex',
-    '正在加载配置并等待 Codex 完成打开',
-  )
+  let codexOperation: CodexOperationHandle | undefined
   isCodexRestarting.value = true
   const finishAccountMutation = beginCodexAccountMutation()
   try {
+    if (!(await prepareCodexConfiguration(true))) return
+    codexOperation = openCodexOperationDialog(
+      '正在重启 Codex',
+      '正在加载配置并等待 Codex 完成打开',
+    )
     const result = await window.gaogeDesktop.restartCodex({
       modelPolicyApiBaseUrl: getCurrentApiBaseUrl(),
       relayBaseUrl: currentCodexBaseUrl(),
@@ -10514,7 +10557,7 @@ async function restartCodexForActivePage() {
     toolErrors.value.codex = getToolActionErrorMessage(error, 'codex')
   } finally {
     finishAccountMutation()
-    codexOperation.close()
+    codexOperation?.close()
     isCodexRestarting.value = false
   }
 }
