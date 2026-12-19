@@ -22,7 +22,8 @@ $result = @{packages=@(); uninstall=@(); appPaths=@(); processes=@()}
 try {
     $result.packages = @(Get-AppxPackage -ErrorAction Stop |
         Where-Object {$_.Name -in @('OpenAI.Codex', 'Claude')} |
-        Select-Object Name,InstallLocation,PackageFamilyName)
+        Select-Object Name,InstallLocation,PackageFamilyName,IsDevelopmentMode,
+            @{Name='PackageSignature';Expression={[string]$_.SignatureKind}})
 } catch {}
 $product = '^(Codex|ChatGPT|Claude( Desktop)?|DSH Desktop|DeepSeek Harness|DeepSeekHarness|deepseek-harness)(\s+\d[\w. -]*)?$'
 $binary = '^(Codex|ChatGPT|Claude( Desktop)?|DSH Desktop|DeepSeek Harness|DeepSeekHarness|deepseek-harness)\.exe$'

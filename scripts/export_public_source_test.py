@@ -363,7 +363,7 @@ class PublicSourceExportTests(unittest.TestCase):
             self.assertEqual({k: v for k, v in item.items() if k != "releaseDecision"}, scope[item["path"]])
             self.assertEqual(mod.sha((root / item["path"]).read_bytes()), item["sha256"])
         self.assertEqual(mod.owner_release_record("1.7.2")["scopeCount"], 50)
-        self.assertIsNone(mod.owner_release_record("1.7.5"))
+        self.assertIsNone(mod.owner_release_record("1.7.6"))
         self.assertIsNone(mod.owner_release_record("2.0.0"))
 
     def latest_owner_decision_fixture(self, version="1.7.3"):
@@ -414,7 +414,7 @@ class PublicSourceExportTests(unittest.TestCase):
                 elif case == "old-decision": item["releaseDecision"]["version"] = "1.7.2"
                 elif case == "future-version":
                     for name in ["package.json", "package-lock.json", "src-tauri/Cargo.toml", "src-tauri/tauri.conf.json"]:
-                        paths[name] = paths[name].replace(release_version.encode(), b"1.7.5")
+                        paths[name] = paths[name].replace(release_version.encode(), b"1.7.6")
                 paths["scripts/public-source-audit.json"] = mod.json_bytes(audit)
                 count = 2 if case == "wrong-scope-count" else 1
                 with mock.patch.object(mod, prefix + "_SCOPE_COUNT", count), mock.patch.object(mod, prefix + "_EVIDENCE_SHA256", evidence_hash):
@@ -445,6 +445,24 @@ class PublicSourceExportTests(unittest.TestCase):
             report = json.loads(Path(result["ReportPath"]).read_bytes())
             self.assertTrue(result["ReleaseReady"])
             self.assertEqual(report["version"], "1.7.4")
+            self.assertEqual(report["publicationKind"], "release-source")
+            self.assertEqual(report["rightsFindings"], [])
+            self.assertEqual(report["rightsDisclosures"][0]["path"], target)
+            self.assertNotIn("acknowledgesUnverifiedRights", report["rightsDisclosures"][0]["releaseDecision"])
+
+    def test_175_direction_rejects_changed_scope_evidence_or_invented_clearance(self):
+        self.assert_versioned_direction_rejects_changed_scope("1.7.5")
+
+    def test_175_direction_export_retains_failed_rights_as_disclosures(self):
+        paths, target, evidence_hash = self.latest_owner_decision_fixture("1.7.5")
+        for source in mod.REPLACEMENTS.values(): paths[source] = b"Synthetic public build documentation"
+        with tempfile.TemporaryDirectory() as temp:
+            with mock.patch.object(mod, "OWNER_RELEASE_175_SCOPE_COUNT", 1), mock.patch.object(mod, "OWNER_RELEASE_175_EVIDENCE_SHA256", evidence_hash):
+                with mock.patch.object(mod, "read_source", return_value=(paths, [], [], {}, "a" * 40, "b" * 40)):
+                    result = mod.export(temp, Path(temp) / "out")
+            report = json.loads(Path(result["ReportPath"]).read_bytes())
+            self.assertTrue(result["ReleaseReady"])
+            self.assertEqual(report["version"], "1.7.5")
             self.assertEqual(report["publicationKind"], "release-source")
             self.assertEqual(report["rightsFindings"], [])
             self.assertEqual(report["rightsDisclosures"][0]["path"], target)
@@ -485,19 +503,31 @@ class PublicSourceExportTests(unittest.TestCase):
         self.assertEqual(len(scope), 51)
         self.assertEqual(scope, old_scope)
         self.assertEqual(scope["src/assets/provider-logos/gemini.svg"]["status"], "provider-logo-review-pending")
+
+    def test_real_175_direction_pins_the_same_51_unresolved_assets_independently(self):
+        root = Path(__file__).resolve().parent.parent
+        evidence = (root / mod.OWNER_RELEASE_175_EVIDENCE_PATH).read_bytes()
+        self.assertEqual(mod.sha(evidence), mod.OWNER_RELEASE_175_EVIDENCE_SHA256)
+        scope, issues = mod.owner_release_scope({mod.OWNER_RELEASE_175_EVIDENCE_PATH: evidence}, "1.7.5")
+        old_scope, old_issues = mod.owner_release_scope({
+            mod.OWNER_RELEASE_174_EVIDENCE_PATH: (root / mod.OWNER_RELEASE_174_EVIDENCE_PATH).read_bytes()}, "1.7.4")
+        self.assertEqual(issues + old_issues, [])
+        self.assertEqual(len(scope), 51)
+        self.assertEqual(scope, old_scope)
+        self.assertEqual(scope["src/assets/provider-logos/gemini.svg"]["status"], "provider-logo-review-pending")
         audit = json.loads((root / "scripts/public-source-audit.json").read_bytes())
         self.assertEqual(set(scope), {item["path"] for item in audit["items"]})
-        evidence_paths = {mod.OWNER_RELEASE_174_EVIDENCE_PATH: evidence}
+        evidence_paths = {mod.OWNER_RELEASE_175_EVIDENCE_PATH: evidence}
         for item in audit["items"]:
             evidence_paths[item["path"]] = (root / item["path"]).read_bytes()
             for name in item["evidence"]: evidence_paths[name] = (root / name).read_bytes()
             self.assertEqual({k: v for k, v in item.items() if k != "releaseDecision"}, scope[item["path"]])
             self.assertEqual(mod.sha(evidence_paths[item["path"]]), item["sha256"])
-            self.assertEqual(item["releaseDecision"]["version"], "1.7.4")
+            self.assertEqual(item["releaseDecision"]["version"], "1.7.5")
             self.assertNotIn("acknowledgesUnverifiedRights", item["releaseDecision"])
             self.assertNotIn(item["status"], {"verified", "cleared", "replaced-original"})
-            self.assertEqual(mod.owner_release_decision_issues(item["path"], item, evidence_paths, "1.7.4", scope), [])
-            self.assertTrue(mod.owner_release_decision_issues(item["path"], item, evidence_paths, "1.7.3", old_scope))
+            self.assertEqual(mod.owner_release_decision_issues(item["path"], item, evidence_paths, "1.7.5", scope), [])
+            self.assertTrue(mod.owner_release_decision_issues(item["path"], item, evidence_paths, "1.7.4", old_scope))
 
     def test_real_owner_document_preserves_all_original_audit_fields(self):
         root = Path(__file__).resolve().parent.parent

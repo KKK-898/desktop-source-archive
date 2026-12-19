@@ -21,7 +21,7 @@ async function harness(options={}) {
  const state={apiCodingModeEnabled:true,apiLocalProjects:grant()}; let current=true
  const adapter=bind([h.record],{window:h.window}); adapter.publishProjectCheckpoint=never
  const services=h.services
- const guard=makeGuard({appServices:services,localOnboarding:adapter},{getState:()=>state,bridge:never})
+ const guard=makeGuard({appServices:services,localOnboarding:adapter,projectIdentity:h.projectIdentity},{getState:()=>state,bridge:never})
  return {h,state,guard,adapter,services,sync:()=>guard.synchronize(state.apiLocalProjects,()=>current),cancel:()=>{current=false}}
 }
 const run=(name,fn)=>test(name,{timeout:20000},fn)
@@ -55,7 +55,7 @@ run('native shared project rename deletion and explicit removal survive account 
 run('native shared empty catalog stays empty across new guards and repeated verification',async()=>{
  const t=await harness();await t.sync();t.h.editShared('local-projects',{});t.h.editShared('thread-project-assignments',{});
  for(let i=0;i<3;i++)await t.sync();t.guard.dispose()
- const next=makeGuard({appServices:t.services,localOnboarding:t.adapter},{getState:()=>t.state,bridge:never});await next.synchronize(t.state.apiLocalProjects,()=>true)
+ const next=makeGuard({appServices:t.services,localOnboarding:t.adapter,projectIdentity:t.h.projectIdentity},{getState:()=>t.state,bridge:never});await next.synchronize(t.state.apiLocalProjects,()=>true)
  assert.equal(next.status().ready,true);assert.deepEqual(plain((await t.h.readShared()).catalog),{});assert.equal(t.h.writes.length,0)
 })
 run('native shared current manual membership wins over stale snapshot membership',async()=>{
@@ -82,6 +82,17 @@ run('native shared generation change during project read invalidates verificatio
  const t=await harness();const original=t.services.projectCatalog
  t.services.projectCatalog={readLocalProjects:async()=>{const value=await original.readLocalProjects();t.state.apiLocalProjects={...grant(),runtimeRevision:9};return value}}
  await t.sync();assert.equal(t.guard.status().ready,false);assert.match(t.guard.status().error,/identity changed/)
+ if (fixture.onboarding.split) {
+   const s=await harness(),catalog=s.services.projectCatalog
+   s.services.projectCatalog={readLocalProjects:async()=>{
+     const value=await catalog.readLocalProjects()
+     await s.h.hydrate()
+     return value
+   }}
+   await s.sync()
+   assert.equal(s.guard.status().ready,false)
+   assert.match(s.guard.status().error,/owner changed/)
+ }
 })
 run('native shared owner change during project read invalidates verification',async()=>{
  const t=await harness();const original=t.services.projectCatalog

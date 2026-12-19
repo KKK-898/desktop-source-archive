@@ -4,6 +4,8 @@ import threading
 import time
 
 from bridge.clients.codex.ipc import DesktopIPC, IPCConnectionError, IPCError
+from bridge.clients.codex import desktop_queue
+from bridge.desktop_compatibility import DESKTOP_QUEUE_ERRORS
 
 
 def discover_modern_desktop():
@@ -24,13 +26,14 @@ class DesktopConnection:
     Access denial, handshake failures and unknown outcomes must never select a
     second transport. Discovery does not launch, restart or modify the desktop.
     """
-    def __init__(self, path, on_event=None, on_disconnect=None, *, modern_allowed=True):
+    def __init__(self, path, on_event=None, on_disconnect=None, *, modern_allowed=True, data_dir=None):
         self.path = str(path)
         self.on_event = on_event or (lambda event: None)
         self.on_disconnect = on_disconnect or (lambda: None)
         self.legacy = DesktopIPC(path, self._legacy_event, self.on_disconnect)
         self.selected = None
         self.modern_allowed = modern_allowed
+        self.data_dir = data_dir
         self.lock = threading.RLock()
         self.failure = None
         self.retry_at = 0
@@ -48,6 +51,10 @@ class DesktopConnection:
     def client_id(self):
         return self.selected.client_id if self.selected is not None else None
 
+    @property
+    def capabilities(self):
+        return getattr(self.selected, 'capabilities', None) if self.is_modern else None
+
     def allow_retry(self):
         with self.lock:
             self.failure = None
@@ -59,10 +66,30 @@ class DesktopConnection:
                     self.selected.close()
                     self.selected = None
 
+    def _discovery_error(self, config):
+        code = config.get('code', 'desktop_modern_unavailable')
+        message = config['error']
+        if code == 'desktop_version_unsupported' and self.data_dir is not None:
+            from bridge.desktop_catalog import refresh_async
+            refresh_async(self.data_dir)
+        executable = config.get('queueExecutable')
+        available = (code in DESKTOP_QUEUE_ERRORS and isinstance(executable, str)
+                     and bool(executable) and desktop_queue.available(executable))
+        if available and code == 'desktop_version_unsupported':
+            message += ' 可通过纯文本队列发送消息；模型选择、附件和实时操作暂不可用。'
+        error = IPCConnectionError(
+            message, code, retryable=code in DESKTOP_QUEUE_ERRORS or code == 'desktop_debug_unavailable')
+        if available:
+            error.queue_executable = executable
+        return error
+
     def connect(self):
         with self.lock:
             if self.failure and (not self.failure.retryable or time.monotonic() < self.retry_at):
                 raise self.failure
+            if self.failure or (self.is_modern and not self.client_id):
+                # Re-discover the current process only on a read/connect path.
+                self.allow_retry()
             try:
                 if self.selected is not None:
                     self.selected.connect()
@@ -78,14 +105,23 @@ class DesktopConnection:
                     if config is None:
                         raise
                     if config.get('error'):
-                        raise IPCConnectionError(
-                            config['error'], config.get('code', 'desktop_modern_unavailable'),
-                            retryable=False) from error
+                        raise self._discovery_error(config) from None
                 candidate = modern_client(config, self.on_event, self.on_disconnect)
                 try:
                     candidate.connect()
                 except IPCError as error:
                     candidate.close()
+                    if (getattr(error, 'code', None) == 'desktop_runtime_incompatible'
+                            and (config.get('profile') or {}).get('layout')):
+                        # Setup is read-only. Recheck the same GUI before offering
+                        # an explicit queue; never resubmit a failed operation.
+                        from bridge.platforms.windows.codex_cdp import reject_desktop_contract
+                        if reject_desktop_contract(config):
+                            fallback = discover_modern_desktop()
+                            if fallback and fallback.get('error'):
+                                raise self._discovery_error(fallback) from None
+                    if getattr(error, 'code', None) == 'desktop_runtime_not_ready':
+                        raise IPCConnectionError(str(error), error.code, retryable=True, stage='initialize') from error
                     if isinstance(error, IPCConnectionError):
                         raise
                     # Runtime installation only acquires read subscriptions;

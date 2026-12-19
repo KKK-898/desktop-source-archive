@@ -15,7 +15,17 @@ function samePackagePath(left, right, platform) {
   return platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b
 }
 
-function assertNativeFastPassed(result, { packagePath, sha256, platform = process.platform } = {}) {
+// Match the desktop bootstrap: only a real sibling webview.asar can replace
+// the embedded webview. Never accept an arbitrary second package path.
+function installedFastRenderer(packagePath, files = fs) {
+  const candidate = path.join(path.dirname(packagePath), 'webview.asar')
+  const stat = files.lstatSync(candidate, { throwIfNoEntry: false })
+  if (!stat) return packagePath
+  if (!stat.isFile() || stat.size === 0) throw new Error('Installed webview.asar must be a nonempty regular file.')
+  return candidate
+}
+
+function assertNativeFastPassed(result, { packagePath, sha256, rendererPath, rendererSha256, platform = process.platform } = {}) {
   if (!result || result.error || result.status !== 0) {
     throw new Error(`Installed Codex native Fast verification failed: ${result?.error?.message || `test exit ${result?.status}`}`)
   }
@@ -57,15 +67,22 @@ function assertNativeFastPassed(result, { packagePath, sha256, platform = proces
     || (sha256 && diagnostic.sha256 !== sha256)) {
     throw new Error('Installed native Fast test evidence does not match the selected package and SHA-256.')
   }
+  if (rendererPath && (!samePackagePath(diagnostic.rendererPath, rendererPath, platform)
+    || !/^[a-f0-9]{64}$/.test(diagnostic.rendererSha256 || '') || diagnostic.rendererSha256 !== rendererSha256)) {
+    throw new Error('Installed native Fast test evidence does not match the selected renderer and SHA-256.')
+  }
   return diagnostic
 }
 
 function verifyInstalledNativeFast({ env = process.env, platform = process.platform, run = spawnSync, files = fs, log = console.log } = {}) {
   const selectedEnv = { ...env }
   const packagePath = installedAsar({ env: selectedEnv, platform, run, files })
-  const digest = () => crypto.createHash('sha256').update(files.readFileSync(packagePath)).digest('hex')
-  const before = digest()
+  const rendererPath = installedFastRenderer(packagePath, files)
+  const digest = file => crypto.createHash('sha256').update(files.readFileSync(file)).digest('hex')
+  const before = digest(packagePath)
+  const rendererSha256 = rendererPath === packagePath ? before : digest(rendererPath)
   log(`Verifying native Fast modules against installed Codex: ${packagePath}`)
+  log(`Native Fast renderer: ${rendererPath} SHA-256 ${rendererSha256}`)
   // Never reuse an old report or execute the native application factories.
   // The child only reads and prepares the current package's module graph.
   const result = run(process.execPath, ['--test', '--test-reporter=tap', nativeTest], {
@@ -76,8 +93,9 @@ function verifyInstalledNativeFast({ env = process.env, platform = process.platf
   })
   if (result?.stdout) log(result.stdout.trimEnd())
   if (result?.stderr) log(result.stderr.trimEnd())
-  assertNativeFastPassed(result, { packagePath, sha256: before, platform })
-  if (digest() !== before) {
+  assertNativeFastPassed(result, { packagePath, sha256: before, rendererPath, rendererSha256, platform })
+  if (digest(packagePath) !== before || installedFastRenderer(packagePath, files) !== rendererPath
+    || (rendererPath !== packagePath && digest(rendererPath) !== rendererSha256)) {
     throw new Error('Codex updated during native Fast verification. Run verification again against the current installation.')
   }
   // Store updates can register a new package without changing the archive that
@@ -91,13 +109,14 @@ function verifyInstalledNativeFast({ env = process.env, platform = process.platf
   }
   const evidence = {
     installedNativeFastModulesVerified: true, nativeExecuted: false, packagePath, sha256: before,
+    rendererPath, rendererSha256,
     installationSource: explicitPackage ? 'explicit-package' : 'registered-package',
   }
   log(JSON.stringify(evidence))
   return evidence
 }
 
-module.exports = { assertNativeFastPassed, verifyInstalledNativeFast, nativeTestName }
+module.exports = { assertNativeFastPassed, verifyInstalledNativeFast, nativeTestName, installedFastRenderer }
 if (require.main === module) {
   try { verifyInstalledNativeFast() }
   catch (error) { console.error(error.message); process.exitCode = 1 }

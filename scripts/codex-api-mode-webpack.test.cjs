@@ -41,7 +41,7 @@ test('desktop fixture isolates only unused browser auth imports in the two revie
 
 webpackTest('installed webpack native settings use API Coding policy without granting account access',async t=>{
   const h=harness(t),beforeAuth=h.scope.get(h.descriptors.realAuth),beforeInput=h.scope.get(h.descriptors.input)
-  const cloudBefore=h.module.__webpack_require__.c.eFn4.exports.xI
+  const cloudBefore=h.descriptors.cloud
   assert.deepEqual(h.scope.get(cloudBefore),{status:'denied',reason:'unsupported-auth'})
   await h.guard.refresh()
   assert.deepEqual(h.guard.status(),{ready:true,reason:'coding',error:''})
@@ -72,6 +72,19 @@ webpackTest('installed webpack stale account or loading metadata never normalize
  for(const patch of [{authLoading:true},{accountId:'stale'},{authenticatedAccountId:'stale'},{hasChatGptToken:true},{authMethod:'chatgpt'}]){
  const h=harness(t);h.scope.set(h.descriptors.realAuth,{...h.scope.get(h.descriptors.realAuth),...patch});await h.guard.refresh();assert.equal(h.guard.status().ready,false);assert.equal(h.events.length,0);assert.equal(h.settings.workModeAccessByAccount.length,0)
  }
+ if (fixture.packageVersion===require('./codex-api-split-native-fixture.cjs').splitVersion) {
+   for(const [name,patch] of [['input',{authMethod:'chatgpt'}],['input',{authLoading:true}],['input',{accountId:'prior'}],
+     ['realAuth',{userId:'prior'}],['realAuth',{authenticatedUserId:'prior'}],['realAuth',{accountUserId:'prior'}]]) {
+     const h=harness(t),descriptor=h.descriptors[name]
+     const original={...h.scope.get(descriptor),...patch}
+     h.scope.set(descriptor,original)
+     await h.guard.refresh()
+     assert.equal(h.guard.status().ready,false)
+     assert.equal(h.scope.get(descriptor),original)
+     assert.equal(h.events.length,0)
+     assert.equal(h.settings.workModeAccessByAccount.length,0)
+   }
+ }
 })
 
 webpackTest('installed webpack missing or foreign identity does not fabricate an account',async t=>{
@@ -83,7 +96,18 @@ webpackTest('installed webpack direct mode setter preserves native rollback on f
 })
 
 webpackTest('installed webpack committed scopes exclude stale alternate and unmounted trees',()=>{
- const h=fixture.createHarness(),b=discover(h);assert.equal(b.scopes().length,1);h.root.stateNode.current={stateNode:h.root.stateNode,alternate:h.root};assert.deepEqual(b.scopes(),[])
+ const h=fixture.createHarness(),b=discover(h);assert.equal(b.scopes().length,1)
+ if (fixture.packageVersion===require('./codex-api-split-native-fixture.cjs').splitVersion) {
+   const memo=h.root.child.memoizedState.memoizedState
+   assert.deepEqual(memo[1],[h.scope.node,h.scope.scope])
+   for(const deps of [[{},h.scope.scope],[h.scope.node,{}],[],[h.scope.node,h.scope.scope,null]]){
+     h.root.child.memoizedState.memoizedState=[memo[0],deps]
+     assert.deepEqual(b.scopes(),[])
+   }
+   h.root.child.memoizedState.memoizedState=memo
+   assert.deepEqual(b.scopes(),[h.scope])
+ }
+ h.root.stateNode.current={stateNode:h.root.stateNode,alternate:h.root};assert.deepEqual(b.scopes(),[])
 })
 
 webpackTest('installed webpack unknown module contracts fail closed and unloaded modules stay pending',()=>{

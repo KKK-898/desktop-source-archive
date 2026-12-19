@@ -9,9 +9,11 @@ const packageBytes = Buffer.from('synthetic-asar')
 const sha256 = crypto.createHash('sha256').update(packageBytes).digest('hex')
 const diagnostic = {
   asar: packagePath, sha256, nativeExecuted: false,
+  rendererPath: packagePath, rendererSha256: sha256,
   matches: { 'ui-access': 1, 'request-access': 1, 'queue-default-access': 1, 'queue-explicit-access': 1 },
 }
 const files = {
+  lstatSync: () => undefined,
   realpathSync: value => value,
   statSync: () => ({ isFile: () => true, size: packageBytes.length }),
   readFileSync: () => packageBytes,
@@ -38,6 +40,7 @@ test('native Fast always runs a fresh child with the selected installed package'
     })
     assert.deepEqual(evidence, {
       installedNativeFastModulesVerified: true, nativeExecuted: false, packagePath, sha256,
+      rendererPath: packagePath, rendererSha256: sha256,
       installationSource: 'explicit-package',
     })
   }
@@ -179,4 +182,36 @@ test('native Fast compares Windows registration paths without case sensitivity',
   })
   assert.equal(discoveries, 2)
   assert.equal(evidence.installedNativeFastModulesVerified, true)
+})
+
+test('split native Fast requires the installed sibling renderer and fresh hashes of both archives', () => {
+  const rendererPath = path.join(path.dirname(packagePath), 'webview.asar')
+  const bytes = Buffer.from('renderer')
+  const rendererSha256 = crypto.createHash('sha256').update(bytes).digest('hex')
+  const evidence = { ...diagnostic, rendererPath, rendererSha256 }
+  function check({ receipt = evidence, changed, missing, invalid } = {}) {
+    let finished = false
+    return verifyInstalledNativeFast({
+      env: { CODEX_NATIVE_APP_ASAR: packagePath }, log: () => {},
+      files: { ...files,
+        lstatSync(name) {
+          assert.equal(name, rendererPath)
+          return missing && finished ? undefined : { isFile: () => !invalid, size: bytes.length }
+        },
+        readFileSync(name) {
+          if (finished && name === changed) return Buffer.from('updated')
+          return name === rendererPath ? bytes : packageBytes
+        },
+      },
+      run() { finished = true; return { status: 0, stdout: report(receipt) } },
+    })
+  }
+  assert.equal(check().rendererSha256, rendererSha256)
+  for (const receipt of [diagnostic, { ...evidence, rendererSha256: sha256 },
+    { ...evidence, rendererPath: path.resolve('/old/webview.asar') }]) {
+    assert.throws(() => check({ receipt }), /selected renderer/)
+  }
+  for (const changed of [packagePath, rendererPath]) assert.throws(() => check({ changed }), /updated during/)
+  assert.throws(() => check({ missing: true }), /updated during/)
+  assert.throws(() => check({ invalid: true }), /regular file/)
 })

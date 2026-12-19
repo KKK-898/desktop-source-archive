@@ -48,7 +48,8 @@ synchronization and release commands. Never put credentials in `VITE_*` values.
 - Rust stable and Cargo; use `src-tauri/Cargo.lock` (`--locked`).
 - Python 3.11+ for release-source and packaging tools. Some optional mobile tests
   use the Python version configured in `.github/workflows/`.
-- Git. PowerShell is needed only for the `.ps1` convenience wrappers.
+- Git and PowerShell 7 (`pwsh`) for the release scripts and
+  `npm run test:release-tooling` on all three platforms.
 - Native Tauri prerequisites: Windows MSVC build tools/WebView2; macOS Xcode
   command-line tools; Linux WebKitGTK 4.1, AppIndicator, SVG and packaging tools.
   The Linux CI package list is recorded in `.github/workflows/platform-check.yml`.
@@ -63,6 +64,9 @@ npm run desktop
 ```
 
 For isolated unit/regression tests, choose the `test:*` commands in `package.json`.
+`npm run verify:local` includes `test:codex-api-mode`, which requires a compatible
+installed Codex package. Outside Windows, set `CODEX_NATIVE_APP_ASAR` to its
+`app.asar` path. Keep the sibling `webview.asar` in place on split installations.
 Browser tests require `npx playwright install chromium`. Tests whose names include
 `installed`, `native-fixture` or explicit installed-ASAR checks may need a compatible
 locally installed Codex application; they are not a claim of portable smoke-test

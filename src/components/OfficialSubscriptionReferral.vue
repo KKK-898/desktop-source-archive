@@ -37,7 +37,7 @@ const ready = computed(() => Boolean(data.value && verified.value && !inviteStep
 const checkoutStep = computed(() => loading.value ? 'loading' : inviteStep.value ? 'inviter' : 'coupons')
 const quote = computed(() => quoteOfficialReferral(props.amount, ready.value ? data.value : null, couponIDs.value))
 const coupons = computed(() => (data.value?.coupons || []).filter((coupon) => coupon.status === 'available' && normalizeOfficialSubscriptionPlan(coupon.plan_id) === normalizeOfficialSubscriptionPlan(props.planId)))
-const bound = computed(() => ['qualified', 'skipped'].includes(data.value?.relation?.status || ''))
+const canEditInviter = computed(() => data.value?.config.enabled === true && data.value.relation?.status !== 'qualified')
 const money = (amount: number) => Number(amount || 0).toFixed(2)
 const planName = (id: string) => defaultOfficialSubscriptionPlans.find((plan) => plan.id === normalizeOfficialSubscriptionPlan(id))?.name || id
 const errorMessage = (err: unknown) => err instanceof Error ? err.message : String((err as { message?: string })?.message || '暂时无法查询，请稍后重试。')
@@ -46,7 +46,7 @@ watch([ready, checkoutStep, normalizedInviter, couponIDs, quote], () => {
   emit('change', {
     ready: ready.value,
     step: checkoutStep.value,
-    inviterEmail: data.value?.config.enabled ? normalizedInviter.value : '',
+    inviterEmail: ready.value && data.value?.config.enabled && data.value.relation?.status === 'preview' ? normalizedInviter.value : '',
     couponIDs: ready.value && data.value?.config.enabled ? coupons.value.filter((coupon) => couponIDs.value.includes(coupon.id)).map((coupon) => coupon.id) : [],
     ...quote.value,
   })
@@ -71,8 +71,7 @@ async function prepare(detectExisting = false) {
     data.value = result
     preparedInviter.value = inviter
     verified.value = true
-    // Match the website: existing qualified/skipped relations bypass input.
-    inviteStep.value = detectExisting && result.config.enabled && !['qualified', 'skipped'].includes(result.relation?.status || '')
+    inviteStep.value = detectExisting && canEditInviter.value
   } catch (err) {
     if (request === generation) error.value = errorMessage(err)
   } finally {
@@ -162,13 +161,13 @@ onUnmounted(() => { generation++ })
         </div>
         <button type="button" class="referral-copy" :disabled="disabled" @click="copyInvitation"><Copy :size="15" />复制邀请信息</button>
       </template>
-      <p class="referral-hint">邀请人须有官方订阅成功记录。好友首次在线订阅时填写邀请邮箱，订阅成功后发放奖励；优惠券仅抵扣对应套餐，可叠加，超出部分不找零。</p>
+      <p class="referral-hint">邀请人须有官方订阅成功记录。尚未绑定邀请人的好友可在付款前填写邀请邮箱，在线支付并成功订阅后发放奖励。优惠券仅抵扣对应套餐，可叠加，超出部分不找零。</p>
     </template>
 
     <template v-else>
       <p v-if="loading" class="referral-hint" role="status">正在查询邀请关系与优惠券…</p>
       <p v-if="inviteStep && data" class="referral-benefit">{{ planName(planId) }}：你获得 ¥{{ money(data.reward_preview.invitee_amount) }} 优惠，邀请人获得 ¥{{ money(data.reward_preview.inviter_amount) }} 同套餐优惠券。</p>
-      <form v-if="inviteStep && data && !bound" class="referral-form" @submit.prevent="prepare()">
+      <form v-if="inviteStep && canEditInviter" class="referral-form" @submit.prevent="prepare()">
         <label>
           <span>邀请人 ChatGPT 邮箱（选填）</span>
           <input v-model="inviterEmail" type="email" autocomplete="email" placeholder="如果没有邀请人，直接点击下一步" :disabled="loading || disabled" />
@@ -176,15 +175,14 @@ onUnmounted(() => { generation++ })
         <button type="submit" :disabled="loading || disabled">{{ loading ? '查询中…' : '下一步' }}</button>
       </form>
       <button v-if="!loading && !ready && !inviteStep" type="button" :disabled="disabled" @click="prepare(true)"><RefreshCcw :size="15" />重新查询邀请关系</button>
-      <p v-if="inviteStep" class="referral-hint">邀请人必须有官方订阅成功记录；邀请关系只能绑定一次，优惠用于网页或软件内对应套餐的在线支付。</p>
-      <p v-if="data?.relation?.inviter_email" class="referral-hint">{{ data.relation.status === 'preview' ? '本次邀请人' : '已绑定邀请人' }}：{{ data.relation.inviter_email }}</p>
-      <p v-if="data?.relation?.status === 'skipped'" class="referral-hint">此账号已完成首次订阅，不能再绑定邀请人，仍可使用可用优惠券。</p>
+      <p v-if="inviteStep" class="referral-hint">邀请人必须有官方订阅成功记录。邀请关系只能绑定一次。本次留空，下次订阅仍可填写。</p>
+      <p v-if="ready && data?.relation?.inviter_email" class="referral-hint">{{ data.relation.status === 'preview' ? '本次邀请人' : '已绑定邀请人' }}：{{ data.relation.inviter_email }}</p>
       <template v-if="ready">
         <div class="referral-step-actions">
-          <button v-if="!bound && data?.config.enabled" type="button" :disabled="disabled" @click="inviteStep = true">修改邀请人</button>
+          <button v-if="canEditInviter" type="button" :disabled="disabled" @click="inviteStep = true">修改邀请人</button>
           <button type="button" :disabled="disabled" @click="prepare()"><RefreshCcw :size="15" />刷新优惠券</button>
         </div>
-        <p v-if="data?.config.enabled && !bound" class="referral-benefit">符合条件的首邀可减 ¥{{ money(data.reward_preview.invitee_amount) }}；订阅成功后，邀请人获得 ¥{{ money(data.reward_preview.inviter_amount) }} 同套餐优惠券。</p>
+        <p v-if="canEditInviter && data" class="referral-benefit">符合条件的首邀可减 ¥{{ money(data.reward_preview.invitee_amount) }}，订阅成功后，邀请人获得 ¥{{ money(data.reward_preview.inviter_amount) }} 同套餐优惠券。</p>
         <p v-else-if="data && !data.config.enabled" class="referral-hint">当前邀请优惠活动已关闭，可按原价订阅。</p>
         <div v-if="coupons.length" class="referral-coupons" role="group" aria-label="同套餐可用优惠券">
           <label v-for="coupon in coupons" :key="coupon.id" class="referral-coupon">
@@ -200,7 +198,7 @@ onUnmounted(() => { generation++ })
           <span class="referral-payable">预计应付 <b>¥{{ money(quote.payableAmount) }}</b></span>
         </div>
         <p v-if="quote.couponFaceAmount > quote.couponDiscount" class="referral-warning">所选优惠券超出 ¥{{ money(quote.couponFaceAmount - quote.couponDiscount) }}，超出部分不找零。</p>
-        <p v-if="!bound && data?.config.enabled" class="referral-hint">首次成功订阅后邀请关系固定；留空完成首次订阅后将不能再绑定邀请人。订阅未成功不发放奖励。</p>
+        <p v-if="canEditInviter" class="referral-hint">填写邀请人并成功订阅后，邀请关系将固定。本次留空，下次订阅仍可填写。历史订单不补发奖励。</p>
       </template>
     </template>
     <p v-if="error" class="referral-error" role="alert">{{ error }}</p>

@@ -8,6 +8,7 @@ const { createHash } = require('node:crypto')
 // synthetic identities. No Electron entry, credential reader or real file write.
 function nativeOnboardingFixture(packagePath) {
   const version = JSON.parse(asar.extractFile(packagePath, 'package.json')).version
+  if (version === require('./codex-api-split-native-fixture.cjs').splitVersion) return require('./codex-api-split-onboarding-fixture.cjs').splitOnboardingFixture(packagePath)
   if (version === '26.1111.21308') return require('./codex-api-onboarding-content-owner-fixture.cjs').contentOwnerOnboardingFixture(packagePath)
   assert.ok(['26.1103.32239', '26.1103.60933'].includes(version), 'Unreviewed native onboarding package: ' + version)
   const files = asar.listPackage(packagePath).map(name => name.replace(/^[\\/]/, ''))

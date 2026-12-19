@@ -25,6 +25,7 @@ def self_check():
     from aiohttp import ClientSession
     from bridge.app.service import Bridge
     from bridge.clients.codex.desktop_cdp import ModernDesktopIPC
+    from bridge.desktop_catalog import public_key
     from bridge.api.httpd import GatewayServer
     from bridge.features.notifications.channels import Notifications
     from bridge.features.auth.tls import client_context
@@ -33,7 +34,7 @@ def self_check():
     # These are imports only: never construct Bridge, discover applications,
     # inspect processes, open the IPC socket, or read a user's authentication.
     assert all(callable(value) for value in (Bridge, ModernDesktopIPC, GatewayServer, Notifications, ClientSession))
-    if 'installGaogeMobileDesktop' not in source_text('clients/codex/desktop_runtime.js'):
+    if not public_key() or 'installGaogeMobileDesktop' not in source_text('clients/codex/desktop_runtime.js'):
         raise ValueError('Missing desktop adapter resource')
     desktop(sys.platform)
     discovery(sys.platform)

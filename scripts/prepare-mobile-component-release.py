@@ -5,7 +5,9 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
+import time
 from pathlib import Path
 
 from mobile_component_release import PLATFORMS, ROOT, platform_metadata, release_config
@@ -13,7 +15,9 @@ from mobile_component_release import PLATFORMS, ROOT, platform_metadata, release
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--input-dir', required=True, type=Path, help='Recursively searches downloaded CI artifacts')
+    inputs = parser.add_mutually_exclusive_group(required=True)
+    inputs.add_argument('--input-dir', type=Path, help='Recursively searches downloaded CI artifacts')
+    inputs.add_argument('--profiles-only', type=Path, help='Sign an independently reviewed desktop profile map')
     parser.add_argument('--output-dir', type=Path, default=ROOT / 'release/mobile-components')
     parser.add_argument('--key-path', type=Path, default=os.environ.get('GAOGE_MOBILE_SIGNING_KEY_PATH'))
     args = parser.parse_args()
@@ -22,6 +26,20 @@ def main():
         parser.error('Signing key is unavailable; use --key-path or GAOGE_MOBILE_SIGNING_KEY_PATH')
     if args.output_dir.exists():
         parser.error('Output directory must not already exist; immutable release versions cannot be overwritten')
+    if args.profiles_only:
+        sys.path.insert(0, str(ROOT / 'mobile-bridge'))
+        from bridge.desktop_catalog import public_key, verify_catalog
+        from bridge.desktop_compatibility import validate_profiles
+        profiles = validate_profiles(json.loads(args.profiles_only.read_text(encoding='utf-8')))
+        now = int(time.time())
+        payload = json.dumps({'kind': 'gaoge-desktop-v1', 'revision': now, 'expires': now + 90 * 86400,
+                              'profiles': profiles}, separators=(',', ':')).encode()
+        catalog = sign_catalog(payload, key)
+        verify_catalog(catalog, public_key())
+        args.output_dir.mkdir(parents=True)
+        (args.output_dir / 'desktop-v1.json').write_bytes(catalog)
+        print(json.dumps({'revision': now, 'profiles': list(profiles)}))
+        return
     config = release_config()
     artifacts = {}
     platforms = {}
@@ -37,6 +55,17 @@ def main():
             raise ValueError('Component metadata, version or archive integrity mismatch: ' + platform)
         artifacts[platform] = filename
     payload = json.dumps({**config, 'platforms': platforms}, ensure_ascii=False, separators=(',', ':')).encode('utf-8')
+    catalog = sign_catalog(payload, key)
+    args.output_dir.mkdir(parents=True)
+    version_dir = args.output_dir / config['version']
+    version_dir.mkdir()
+    for platform, source in artifacts.items():
+        shutil.copy2(source, version_dir / (platform + '.tar.gz'))
+    (args.output_dir / 'stable.json').write_bytes(catalog)
+    print(json.dumps({'version': config['version'], 'outputDirectory': str(args.output_dir), 'platforms': list(platforms)}, indent=2))
+
+
+def sign_catalog(payload, key):
     with tempfile.TemporaryDirectory(prefix='gaoge-component-sign-') as temporary:
         signing_file = Path(temporary) / 'manifest.json'
         signing_file.write_bytes(payload)
@@ -60,13 +89,7 @@ def main():
                              input=catalog, capture_output=True, timeout=30)
     if checked.returncode:
         raise RuntimeError('Component catalog does not verify against the application public key; nothing was published')
-    args.output_dir.mkdir(parents=True)
-    version_dir = args.output_dir / config['version']
-    version_dir.mkdir()
-    for platform, source in artifacts.items():
-        shutil.copy2(source, version_dir / (platform + '.tar.gz'))
-    (args.output_dir / 'stable.json').write_bytes(catalog)
-    print(json.dumps({'version': config['version'], 'outputDirectory': str(args.output_dir), 'platforms': list(platforms)}, indent=2))
+    return catalog
 
 
 if __name__ == '__main__':

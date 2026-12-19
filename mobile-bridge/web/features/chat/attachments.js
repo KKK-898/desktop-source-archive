@@ -1,7 +1,7 @@
 'use strict';
 class ChatAttachments {
-  constructor({root,button,input,upload,onChange,preview,paste,drop,thumbnail}){
-    Object.assign(this,{root,button,input,upload,onChange,preview,thumbnail});this.key=null;this.rows=[];this.drafts=new Map();this.locked=false;
+  constructor({root,button,input,upload,onChange,preview,paste,drop,thumbnail,canAdd=()=>true,onBlocked}){
+    Object.assign(this,{root,button,input,upload,onChange,preview,thumbnail,canAdd,onBlocked});this.key=null;this.rows=[];this.drafts=new Map();this.locked=false;
     button.onclick=()=>input.click();input.onchange=()=>{this.add([...input.files]);input.value='';};
     paste?.addEventListener('paste',event=>{
       const files=[...event.clipboardData?.files||[]];
@@ -18,6 +18,7 @@ class ChatAttachments {
   save(key,rows){try{sessionStorage.setItem('attachments:'+key,JSON.stringify(rows.filter(r=>r.status==='ready').map(({id,name,size,image,thumb,thumbWidth,thumbHeight})=>({id,name,size,image,thumb,thumbWidth,thumbHeight}))));}catch{}}
   add(files){
     if(!this.key||this.locked)return;
+    if(!this.canAdd()){this.onBlocked?.();return;}
     if(this.rows.length+files.length>10){this.error='每条消息最多添加 10 个不同附件';this.render();return;}
     if(files.some(f=>!f.size||f.size>20*1024*1024)){this.error='每个附件需为 1 字节至 20 MB';this.render();return;}
     if([...this.rows,...files].reduce((n,f)=>n+f.size,0)>100*1024*1024){this.error='每条消息的附件总计不能超过 100 MB';this.render();return;}
@@ -89,7 +90,7 @@ class ChatAttachments {
   }
   render(){
     const t=BridgeI18n.t,node=(tag,text,cls)=>{const n=document.createElement(tag);if(text)n.textContent=text;if(cls)n.className=cls;return n;};
-    this.root.replaceChildren();this.button.disabled=!this.key||this.locked;
+    this.root.replaceChildren();this.button.disabled=!this.key||this.locked||!this.canAdd();
     if(this.error)this.root.append(node('p',t(this.error),'error'));
     for(const row of this.rows){
       const card=node('div',null,'attachment-chip'),info=node('div',null,'attachment-info');
@@ -103,8 +104,8 @@ class ChatAttachments {
       const status=row.status==='ready'?t('已上传'):row.status==='failed'?t(row.error):t('正在上传…');
       info.append(node('small',(row.size/1024/1024>=1?(row.size/1024/1024).toFixed(1)+' MB':Math.ceil(row.size/1024)+' KB')+' · '+status,row.status==='failed'?'error':''));card.append(info);
       if(row.status==='failed'){
-        const retry=node('button',t('重试'),'plain');retry.type='button';retry.disabled=this.locked;
-        retry.onclick=()=>{row.status='pending';this.uploadPending(this.key,this.rows);};card.append(retry);
+        const retry=node('button',t('重试'),'plain');retry.type='button';retry.disabled=this.locked||!this.canAdd();
+        retry.onclick=()=>{if(!this.canAdd()){this.onBlocked?.();return;}row.status='pending';this.uploadPending(this.key,this.rows);};card.append(retry);
       }
       const remove=node('button','×','attachment-remove');remove.type='button';remove.disabled=this.locked;remove.setAttribute('aria-label',t('移除附件')+' '+row.name);
       remove.onclick=()=>{this.rows.splice(this.rows.indexOf(row),1);this.error='';this.save(this.key,this.rows);this.render();};card.append(remove);this.root.append(card);

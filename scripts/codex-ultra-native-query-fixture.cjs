@@ -118,9 +118,50 @@ function nativeConfigQueryFixture(runtime, initialSource, callbackSource, modelF
   return { callbackSource, filterSource, factorySource, filterName: 'i', format: 'webpack', profile: '26.1103' }
 }
 
+// The split renderer delegates select to a separate family. Extract the
+// installed callback and that family, keeping the real filter and pagination
+// helpers. Supply isolated JSON configuration, auth and network at the edge.
+function nativeGraphQueryFixture(sources) {
+  const digest = require('node:crypto').createHash('sha256').update(
+    ['j44z', 'Xvtr', 'wCOm', 'OeLR', 'FQih', 'dl1g', 'Q4dB', 's7KD'].map(id => sources[id]).join('\n')).digest('hex')
+  assert.equal(digest, 'e79894d89cfbad4420222efa3aeb8c923a08f05b4ab4d93a1cef87ac676dfa79',
+    'Installed graph query and its bindings must match the reviewed source')
+  const tree = ts.createSourceFile('graph-query.js', '({' + sources.j44z + '})', ts.ScriptTarget.Latest, true, ts.ScriptKind.JS)
+  const declarations = tree.statements[0].expression.expression.properties[0].initializer.expression.body.statements
+    .filter(ts.isVariableStatement).flatMap(statement => [...statement.declarationList.declarations])
+  const binding = name => {
+    const matches = declarations.filter(node => node.name.getText(tree) === name)
+    assert.equal(matches.length, 1)
+    return matches[0].initializer
+  }
+  const callbackSource = binding('D').arguments[1].getText(tree)
+  const selector = binding('M').getText(tree)
+  const configTree = ts.createSourceFile('graph-config.js', '({' + sources.OeLR + '})', ts.ScriptTarget.Latest, true, ts.ScriptKind.JS)
+  const helpers = configTree.statements[0].expression.expression.properties[0].body.statements
+    .filter(node => ts.isFunctionDeclaration(node) && ['c', 'd', 'p'].includes(node.name.text))
+    .map(node => node.getText(configTree))
+  assert.equal(helpers.length, 3)
+  const factorySource = [
+    'const f=(()=>{const s={safeParse:value=>({success:value!==null&&typeof value==="object"&&!Array.isArray(value),data:value})};',
+    ...helpers, webpackPureExport(sources.OeLR, 'Y', 'parseConfig'), 'return {Y:parseConfig,b:c,c:d};})();',
+    'const i={T:bindings.graphFamily},T={u:bindings.scope},o=bindings.graphHelpers.filter,s=f;',
+    'const P=bindings.graphHelpers.key,S=bindings.graphHelpers.optional,M=' + selector + ';',
+    'const R={I:bindings.config},I={appServices:bindings.daybreak},A={f:"local"},y={i:bindings.preference},E={d:bindings.daybreakSupported};',
+    'const x=bindings.loginRequired,c={D:bindings.hosts},N={p:bindings.efforts},b={J:bindings.gate},w={D:{FIVE_MINUTES:300000}};',
+    'const p={Q:bindings.threadHost,j:bindings.threadProvider},h={C:()=>false},C={T:bindings.threadHints};',
+    'const u={V:()=>({sendRequest:bindings.sendRequest})};',
+    'return (' + callbackSource + ');',
+  ].join('\n')
+  return { callbackSource, factorySource, profile: '26.1215', format: 'webpack' }
+}
+
 // Extract only the reviewed, pure model-list callback/filter from the actual
 // installation. Never evaluate its module initialization or account services.
-function nativeUltraQueryFixture(initialSource, { modelFilterSource, configHelperSource, configBridgeSource } = {}) {
+function nativeUltraQueryFixture(initialSource, { modelFilterSource, configHelperSource, configBridgeSource, graphSources } = {}) {
+  if (graphSources) {
+    assert.equal(initialSource, graphSources.j44z)
+    return nativeGraphQueryFixture(graphSources)
+  }
   const runtime = vm.createContext({})
   vm.runInContext(fs.readFileSync(path.join(__dirname, '../src-tauri/src/codex_ultra_runtime.js'), 'utf8'), runtime)
   const contract = runtime.inspectCodexUltraRuntimeSource(initialSource)

@@ -10,7 +10,7 @@ const {nativeOnboardingFixture} = require('./codex-api-onboarding-native-fixture
 let packagePath = process.env.CODEX_API_MODE_ASAR || process.env.CODEX_NATIVE_APP_ASAR, unavailable
 if (!packagePath) { try { packagePath = installedAsar() } catch (error) { unavailable = error.message } }
 const options = {skip: !packagePath && 'No installed Codex: ' + unavailable}
-const contentOwner = '26.1111.21308'
+const {contentOwner} = require('./codex-api-split-native-fixture.cjs')
 let fixture, version
 if (packagePath) {
   version = JSON.parse(asar.extractFile(packagePath, 'package.json')).version
@@ -23,10 +23,10 @@ const bind = vm.runInThisContext(binding + '\ncodexApiModeLocalOnboardingBinding
 // must not touch the host (the sidebar bootstrap contains project records).
 function receiptWindow(h) {
   const calls = []
-  if (version !== contentOwner) return {window: h.window, calls}
+  if (!contentOwner(version)) return {window: h.window, calls}
   const bridge = h.window.electronBridge
   const window = {electronBridge: new Proxy(bridge, {get(target, name) {
-    if (name !== 'getDesktopUserAgent') {calls.push(name); throw Error('Unexpected host bridge: ' + String(name))}
+    if (name !== 'getDesktopUserAgent' && !(fixture.split && name === 'desktopUserAgent')) {calls.push(name); throw Error('Unexpected host bridge: ' + String(name))}
     return Reflect.get(target, name)
   }})}
   return {window, calls}
@@ -81,7 +81,7 @@ test('native API login lands on welcome and genuine first completion persists to
   assert.equal(h.navigation.at(-1), '/')
   assert.equal(h.globalState.get(fixture.atomsKey)[fixture.timeKey], 1794134871)
   assert.equal(h.globalState.get(fixture.atomsKey)[fixture.completionKey], true)
-  if (version === contentOwner) {
+  if (contentOwner(version)) {
     assert.deepEqual(h.loginRequests, ['apiKey'])
     await h.hydrate()
     assert.equal(h.evaluate(), 'app', 'When native shared atoms exist they already survive API hydration')
@@ -92,7 +92,7 @@ test('API hydration never imports a private atom or changes the previous owner d
   const previous = {userId: 'synthetic-prior-user', accountId: 'synthetic-prior-account'}
   const pending = Promise.resolve(), privateValue = {value: 'inert-prior-value'}
   const h = fixture.create({atoms: {'private-account-atom': privateValue, [fixture.completionKey]: true, [fixture.timeKey]: 1794134871}, previousOwner: previous, pendingAccountChange: pending})
-  if (version !== contentOwner) h.setPendingAccountChange(pending)
+  if (!contentOwner(version)) h.setPendingAccountChange(pending)
   const ownerBefore = JSON.stringify(h.globalState.state.get(fixture.ownerKey))
   assert.ok(ownerBefore)
   await h.hydrate()
@@ -142,11 +142,11 @@ test('unknown or conflicting host contracts never authorize local completion or 
     assert.equal(result.ready, false); assert.equal(result.reason, 'unknown-native-persistence')
     assert.equal(reads, 0, 'an unrecognized version never requests sidebar state')
   }
-  if (version === contentOwner) {
+  if (contentOwner(version)) {
     const {window, calls} = receiptWindow(h)
-    const records = [[], [h.record, h.record], [{...h.record, exports: {...h.persisted, JQ: h.persisted.jx}}],
-      [{...h.record, source: h.record.source.replace('A2:function(', 'other:function(')}],
-      [{...h.record, exports: {...h.persisted, Ki: () => {throw Error('unreviewed hydration')}}}]]
+    const records = [[], [h.record, h.record], [{...h.record, exports: {...h.record.exports, [fixture.split?'J':'JQ']: h.persisted.jx}}],
+      [{...h.record, source: h.record.source.replace(fixture.split?'A:function(':'A2:function(', 'other:function(')}],
+      [{...h.record, exports: {...h.record.exports, [fixture.split?'K':'Ki']: () => {throw Error('unreviewed hydration')}}}]]
     for (const invalid of records) assert.equal(bind(invalid, {window}).synchronize(receipt, () => true).ready, false)
     const adapter = bind([h.record], {window})
     h.persisted.Ki('timeout')

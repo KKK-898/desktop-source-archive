@@ -10,6 +10,8 @@ const SCRIPT: &str = concat!(
     "if (!window.__codexPlusNativeFastUnlock) {\n",
     include_str!("third_party/codex-plus-plus/native-fast-unlock.js"),
     "\nwindow.__GAOGE_OWNS_NATIVE_FAST_HELPER__ = true;\n}\n",
+    include_str!("codex_native_fast_managed.js"),
+    "\n",
     include_str!("codex_native_fast_runtime.js")
 );
 const MAX_PREPARED_BYTES: usize = 48 * 1024 * 1024;
@@ -64,7 +66,10 @@ pub(super) fn state() -> Value {
         )
         .as_bytes(),
     );
-    json!({"enabled":enabled,"localApiConfigured":enabled,"scopeKey":format!("{:x}",digest.finalize())})
+    // Only pass public provider and model identifiers to the renderer. Never
+    // forward the credentials or URLs used by the local ownership guard.
+    json!({"enabled":enabled,"localApiConfigured":enabled,"scopeKey":format!("{:x}",digest.finalize()),
+        "provider":fuel["provider"],"models":fuel["apiSpeedModels"]})
 }
 fn pending(reason: &str, enabled: bool) -> Value {
     json!({"enabled":enabled,"ready":false,"verified":false,"reason":reason,

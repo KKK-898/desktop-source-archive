@@ -413,10 +413,17 @@ const OWNER_174_EVIDENCE = 'scripts/public-source-docs/owner-release-decision-1.
 const OWNER_174_EVIDENCE_SHA256 = '2a354e77404e4f9fa99d4071c7bb076448ae0d5ff68d337e6f1134f1a7c90545'
 const evidence174Bytes = await readFile(new URL('./public-source-docs/owner-release-decision-1.7.4.md', import.meta.url))
 const evidence174Scope = JSON.parse([...evidence174Bytes.toString('utf8').matchAll(/```json\s*\r?\n([\s\S]*?)\r?\n```/gu)][0][1])
+const OWNER_175_EVIDENCE = 'scripts/public-source-docs/owner-release-decision-1.7.5.md'
+const OWNER_175_EVIDENCE_SHA256 = 'ca3a82d19e990a9bc3ebb96ade90ebd925699686dc4478664b2d4684ac0aedcc'
+const evidence175Bytes = await readFile(new URL('./public-source-docs/owner-release-decision-1.7.5.md', import.meta.url))
+const evidence175Scope = JSON.parse([...evidence175Bytes.toString('utf8').matchAll(/```json\s*\r?\n([\s\S]*?)\r?\n```/gu)][0][1])
 
 function ownerPublicationSnapshot(version = '1.7.1') {
   const current = version === '1.7.2'
-  const record = version === '1.7.4'
+  const record = version === '1.7.5'
+    ? { version, decisionId: 'gaoge-1.7.5-2026-12-19', evidencePath: OWNER_175_EVIDENCE, hash: OWNER_175_EVIDENCE_SHA256,
+        bytes: evidence175Bytes, scope: evidence175Scope, disclosureField: 'retainsUnverifiedDisclosures' }
+    : version === '1.7.4'
     ? { version, decisionId: 'gaoge-1.7.4-2026-12-05', evidencePath: OWNER_174_EVIDENCE, hash: OWNER_174_EVIDENCE_SHA256,
         bytes: evidence174Bytes, scope: evidence174Scope, disclosureField: 'retainsUnverifiedDisclosures' }
     : version === '1.7.3'
@@ -596,15 +603,56 @@ test('1.7.4 publication decision cannot authorize another release version', () =
   }
 })
 
+test('1.7.5 independently binds all 51 unchanged unresolved findings without inventing clearance', () => {
+  assert.deepEqual(evidence175Scope.items, evidence174Scope.items)
+  const result = validateSnapshot(ownerPublicationSnapshot('1.7.5'), new Set(), '1.7.5')
+  assert.equal(result.report.rightsDisclosures.length, 51)
+  assert.deepEqual(result.report.rightsFindings, [])
+  for (const item of result.report.rightsDisclosures) {
+    assert.equal(item.releaseDecision.version, '1.7.5')
+    assert.equal(item.releaseDecision.retainsUnverifiedDisclosures, true)
+    assert.equal(Object.hasOwn(item.releaseDecision, 'acknowledgesUnverifiedRights'), false)
+    assert.equal(['cleared', 'verified', 'replaced-original'].includes(item.status), false)
+  }
+})
+
+const owner175MutationCases = [
+  ...latestOwnerMutationCases.filter(([name]) => !['missing latest evidence', 'changed latest evidence', 'future version', 'prior version'].includes(name)),
+  ['missing 1.7.5 evidence', files => files.delete(OWNER_175_EVIDENCE)],
+  ['changed 1.7.5 evidence', files => files.set(OWNER_175_EVIDENCE, sourceItem(Buffer.concat([evidence175Bytes, Buffer.from('changed')])))],
+  ['future version', files => editDecisionBoth(files, decision => { decision.version = '1.7.6' })],
+  ['prior version', files => editDecisionBoth(files, decision => { decision.version = '1.7.4' })],
+  ['prior evidence binding', files => editDecisionBoth(files, decision => {
+    decision.evidence = [{ path: OWNER_174_EVIDENCE, sha256: OWNER_174_EVIDENCE_SHA256 }]
+  })],
+]
+for (const [name, mutate] of owner175MutationCases) {
+  test(`1.7.5 direction rejects ${name}`, () => {
+    const files = ownerPublicationSnapshot('1.7.5')
+    mutate(files); rebuildSnapshotMetadata(files)
+    assert.throws(() => validateSnapshot(files, new Set(), '1.7.5'))
+  })
+}
+
+test('1.7.5 publication decision cannot authorize another release version', () => {
+  for (const version of ['1.7.4', '1.7.6']) {
+    const files = ownerPublicationSnapshot('1.7.5')
+    editSnapshotJson(files, MANIFEST, manifest => { manifest.version = version })
+    editSnapshotJson(files, REPORT, report => { report.version = version })
+    assert.throws(() => validateSnapshot(files, new Set(), version), /does not apply to release version/)
+  }
+})
+
 test('archive reader buffers independent historical and current release evidence', async () => {
   const bytes = new Map([...snapshot(), [RIGHTS_AUDIT, json({ schemaVersion: 1, items: [] })],
     [OWNER_EVIDENCE, evidenceBytes], [CURRENT_OWNER_EVIDENCE, currentEvidenceBytes], [LATEST_OWNER_EVIDENCE, latestEvidenceBytes],
-    [OWNER_174_EVIDENCE, evidence174Bytes]])
+    [OWNER_174_EVIDENCE, evidence174Bytes], [OWNER_175_EVIDENCE, evidence175Bytes]])
   const { files } = await readSourceArchive(sourceZip(bytes), ROOT)
   assert.deepEqual(files.get(OWNER_EVIDENCE).bytes, evidenceBytes)
   assert.deepEqual(files.get(CURRENT_OWNER_EVIDENCE).bytes, currentEvidenceBytes)
   assert.deepEqual(files.get(LATEST_OWNER_EVIDENCE).bytes, latestEvidenceBytes)
   assert.deepEqual(files.get(OWNER_174_EVIDENCE).bytes, evidence174Bytes)
+  assert.deepEqual(files.get(OWNER_175_EVIDENCE).bytes, evidence175Bytes)
 })
 
 const ownerMutationCases = [
@@ -799,6 +847,23 @@ test('1.7.3 complete corresponding source validates all 51 exact disclosures end
 
 test('1.7.4 complete corresponding source validates all 51 unchanged disclosures end to end', async (t) => {
   const version = '1.7.4', tag = 'v1.7.4'
+  const files = withSourceReleaseTag(await ownerPublicationBytes(version), tag, version)
+  const directory = await localFixture(t, files)
+  const result = await verifyPublicSource({ ...options(directory), tag }, fakeGitHub(sourceZip(files), { tag }))
+  assert.equal(result.verified, true)
+  assert.equal(result.version, version)
+  assert.equal(result.tag, tag)
+  const report = JSON.parse(files.get(REPORT))
+  assert.equal(report.rightsDisclosures.length, 51)
+  assert.ok(report.rightsDisclosures.every(item => item.releaseDecision.version === version
+    && item.releaseDecision.retainsUnverifiedDisclosures === true
+    && !Object.hasOwn(item.releaseDecision, 'acknowledgesUnverifiedRights')))
+  assert.equal(report.rightsDisclosures.find(item => item.path === 'src/assets/provider-logos/gemini.svg').status,
+    'provider-logo-review-pending')
+})
+
+test('1.7.5 complete corresponding source validates all 51 unchanged disclosures end to end', async (t) => {
+  const version = '1.7.5', tag = 'v1.7.5'
   const files = withSourceReleaseTag(await ownerPublicationBytes(version), tag, version)
   const directory = await localFixture(t, files)
   const result = await verifyPublicSource({ ...options(directory), tag }, fakeGitHub(sourceZip(files), { tag }))

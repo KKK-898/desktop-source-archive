@@ -4,7 +4,8 @@ const fs = require('node:fs')
 const path = require('node:path')
 const vm = require('node:vm')
 const nativeDir = path.join(__dirname, '../src-tauri/src/third_party/codex-plus-plus')
-const wrapper = fs.readFileSync(path.join(__dirname, '../src-tauri/src/codex_native_fast_runtime.js'), 'utf8')
+const wrapper = ['codex_native_fast_managed.js', 'codex_native_fast_runtime.js']
+  .map(file => fs.readFileSync(path.join(__dirname, '../src-tauri/src', file), 'utf8')).join('\n')
 const nativeSource = ['native-fast-rspack.js', 'native-fast-unlock.js']
   .map(file => fs.readFileSync(path.join(nativeDir, file), 'utf8')).join('\n')
 
@@ -184,4 +185,173 @@ test('externally compiled native helper is reused without a second patch or sett
   runtime.dispose()
   assert.equal(settings.enhancementsEnabled, true)
   assert.equal(calls, 0)
+})
+
+const managedState = {
+  enabled: true, localApiConfigured: true, scopeKey: '1'.repeat(64), provider: 'custom',
+  models: ['group/fast-model'],
+}
+const allowed = { requirements: { allowLocal: true, featureRequirements: { fast_mode: true } } }
+const blocked = { requirements: { featureRequirements: { fast_mode: false } } }
+
+test('split renderer defers to native requirements and only exposes Fast to the owned local API', async () => {
+  const b = browser(), runtime = b.install(managedState), { managed } = runtime
+  const yes = () => ({ fast: true, ultrafast: true })
+  for (const auth of ['apiKey', 'apikey']) {
+    const access = managed.access('local', auth, allowed, yes)
+    assert.equal(access.fast, true)
+    assert.equal(access.ultrafast, false)
+    assert.equal(managed.access('remote', auth, allowed, yes), null)
+  }
+  for (const auth of [null, undefined, 'chatgpt', 'personalAccessToken', 'copilot', 'unknown', 'amazonBedrock']) {
+    assert.equal(managed.access('local', auth, allowed, yes), null)
+  }
+  for (const policy of [undefined, null, {}, blocked, { requirements: 'unknown' },
+    { requirements: { allowLocal: false } }, { requirements: { featureRequirements: { fast_mode: 'yes' } } }]) {
+    assert.equal(managed.access('local', 'apikey', policy, yes), null)
+  }
+  for (const project of [null, () => ({}), () => ({ fast: false }), () => { throw Error('denied') }]) {
+    assert.equal(managed.access('local', 'apikey', allowed, project), null)
+  }
+  for (const change of [{ enabled: false }, { localApiConfigured: false }, { provider: 'openai' },
+    { models: [] }, { scopeKey: undefined }]) {
+    runtime.update({ ...managedState, ...change })
+    assert.equal(managed.access('local', 'apikey', allowed, yes), null)
+  }
+  runtime.update(managedState)
+  runtime.dispose()
+  assert.equal(managed.access('local', 'apikey', allowed, yes), null)
+})
+
+test('managed requirements use the original identity and discard stale or failed reads before caching', async () => {
+  const b = browser(), runtime = b.install(managedState), { managed } = runtime
+  const writes = [], scope = { query: { setData: (...args) => writes.push(args) } }
+  let reads = 0
+  const run = (auth = 'apikey', read = async () => allowed, readAuth = async () => auth) => managed.request(
+    scope, 'local', auth, { b: 'requirements', async G(...args) { reads++; return read(...args) } },
+    () => ({ fast: true }), readAuth)
+  for (const auth of [null, 'chatgpt', 'copilot', 'other']) {
+    assert.equal(await run(auth), null)
+  }
+  assert.equal(reads, 0)
+  assert.equal((await run()).fast, true)
+  assert.equal(writes[0][0], 'requirements')
+  assert.equal(writes[0][1].authMethod, 'apikey')
+  assert.equal(writes[0][1].hostId, 'local')
+  assert.equal(writes[0][2], allowed)
+  assert.equal(await run('apikey', async () => blocked), null)
+  assert.equal(await run('apikey', async () => { throw Error('unavailable') }), null)
+  assert.equal(await run('apikey', undefined, async () => 'chatgpt'), null)
+  assert.equal(await run('apikey', async () => {
+    runtime.update({ ...managedState, scopeKey: '2'.repeat(64) })
+    runtime.update(managedState)
+    return allowed
+  }), null)
+  assert.equal(writes.length, 1)
+})
+
+function localProvider() {
+  const b = browser(), runtime = b.install(managedState)
+  const model = 'group/fast-model'
+  const response = { data: [{ id: model, serviceTiers: [{ id: 'priority' }] }], nextCursor: null }
+  const settings = { auth: 'apiKey', model, host: 'local', provider: 'custom', copilot: false,
+    config: { model, model_provider: 'custom', service_tier: 'default' },
+    policy: allowed, list: () => response, response }
+  const calls = []
+  const client = { async sendRequest(method, params) {
+    calls.push(method)
+    if (method === 'config/read') return { config: settings.config }
+    if (method === 'configRequirements/read') return settings.policy
+    if (method === 'model/list') return settings.list(params)
+    throw Error('unexpected operation')
+  } }
+  const manager = { requestClient: client, getHostId: () => settings.host,
+    getThreadModelProvider: () => settings.provider, getConversation: () => ({ latestModel: settings.model }),
+    getAccount: async () => ({ account: { type: settings.auth } }) }
+  const inference = { isUsingCopilotInference: async () => settings.copilot }
+  const queued = (options, host = 'local') => runtime.managed.queued(
+    manager, inference, 'thread', host, options, options ? settings.auth : undefined)
+  return { queued, settings, calls, runtime }
+}
+
+test('managed queue honors an explicit choice, including Standard, and checks paginated model declarations', async () => {
+  const { queued, settings, calls } = localProvider()
+  assert.equal(await queued(), null)
+  assert.equal(await queued({ serviceTier: null }), null)
+  assert.equal(await queued({ serviceTier: 'ultrafast' }), null)
+  assert.equal(await queued({ serviceTier: 'priority' }), 'priority')
+  settings.config.service_tier = 'priority'
+  assert.equal(await queued({ serviceTier: 'default' }), null)
+  assert.equal(await queued(), 'priority')
+  settings.list = ({ cursor }) => cursor === null ? { data: [], nextCursor: 'second-page' } : settings.response
+  assert.equal(await queued({ serviceTier: 'fast' }), 'fast')
+  assert.deepEqual(calls.slice(-2), ['model/list', 'model/list'])
+  assert.ok(calls.every(call => ['config/read', 'model/list', 'configRequirements/read'].includes(call)))
+})
+
+test('managed queue rejects unconfirmed models, invalid policies, remote threads and any identity drift', async () => {
+  const { queued, settings, calls } = localProvider()
+  const selected = { serviceTier: 'priority' }
+  for (const auth of [null, undefined, 'chatgpt', 'personalAccessToken', 'amazonBedrock', 'copilot', 'unknown']) {
+    settings.auth = auth
+    assert.equal(await queued(selected), null)
+    assert.equal(await queued(), null)
+  }
+  settings.auth = 'apiKey'
+  settings.copilot = true
+  assert.equal(await queued(selected), null)
+  settings.copilot = false
+  assert.equal(await queued(selected, 'remote'), null)
+  settings.host = 'remote'
+  assert.equal(await queued(selected), null)
+  settings.host = 'local'
+  settings.provider = 'openai'
+  assert.equal(await queued(selected), null)
+  assert.equal(calls.length, 0)
+  settings.provider = 'custom'
+  assert.equal(await queued({ ...selected, model: 'unknown' }), null)
+  assert.equal(await queued({ ...selected, collaborationMode: { settings: { model: 'fast-model' } } }), null)
+  for (const policy of [blocked, {}, { requirements: { allowLocal: false } }]) {
+    settings.policy = policy
+    assert.equal(await queued(selected), null)
+  }
+  settings.policy = allowed
+  for (const list of [() => ({}), () => ({ data: [] }), () => { throw Error('denied') },
+    () => ({ data: [], nextCursor: 'loop' }), () => ({ data: [...settings.response.data, ...settings.response.data] }),
+    () => ({ data: [{ id: settings.model, serviceTiers: [] }] }),
+    () => ({ data: [{ id: settings.model, hidden: true, serviceTiers: [{ id: 'priority' }] }] })]) {
+    settings.list = list
+    assert.equal(await queued(selected), null)
+  }
+  for (const change of [
+    ({ settings }) => { settings.auth = 'chatgpt' },
+    ({ settings }) => { settings.copilot = true },
+    ({ settings }) => { settings.model = 'other/model' },
+    ({ settings }) => { settings.provider = 'other' },
+    ({ runtime }) => runtime.update({ ...managedState, models: [] }),
+    ({ runtime }) => runtime.update({ ...managedState, scopeKey: '3'.repeat(64) }),
+    ({ runtime }) => runtime.dispose(),
+  ]) {
+    const env = localProvider()
+    env.settings.list = () => { change(env); return env.settings.response }
+    assert.equal(await env.queued(selected), null)
+  }
+})
+
+test('split graph requires a unique same-origin renderer and never prepares a missing loader', async () => {
+  const b = browser(), runtime = b.install(managedState)
+  const scripts = Array.from({ length: 24 }, (_, i) => ({ src: 'app://-/assets/' + i + '.aabc.js' }))
+  scripts.push({ src: 'https://example.test/assets/34.abc.js' })
+  let reads = 0
+  const options = { document: { scripts }, fetchText: async url => {
+    assert.ok(url.startsWith('app://-/assets/'))
+    reads++
+    return '/* no runtime */'
+  } }
+  assert.equal((await runtime.prepare(options)).diagnostics.reason, 'missing-rspack-runtime')
+  assert.equal(reads, 24)
+  scripts.push(scripts[0])
+  assert.equal((await runtime.prepare(options)).diagnostics.reason, 'unsupported-rspack-entries')
+  assert.equal(reads, 24)
+  assert.equal(runtime.status().ready, false)
 })

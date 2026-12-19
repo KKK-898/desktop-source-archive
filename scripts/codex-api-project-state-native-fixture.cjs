@@ -20,6 +20,7 @@ function contentOwnerProjectBoundary(packagePath, onboarding = nativeOnboardingF
   }
   const unscopedKeys = projectKeys.filter(key => !scoped.has(key))
   function nativeApplicationState(read, write) {
+    if (onboarding.split) return onboarding.nativeApplicationState(read, write)
     const filename = path.join('.vite', 'build', 'early-bootstrap-331-29198f5b57adf59a.js')
     const source = asar.extractFile(packagePath, filename).toString()
     const tree = ts.createSourceFile(filename, source, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS)

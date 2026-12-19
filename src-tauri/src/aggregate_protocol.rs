@@ -170,7 +170,7 @@ fn now() -> u64 {
 fn encoded(value: Value) -> String {
     format!("{ENVELOPE}{}", STANDARD.encode(value.to_string()))
 }
-fn decode(value: &str) -> Option<Value> {
+pub(super) fn decode(value: &str) -> Option<Value> {
     let bytes = STANDARD.decode(value.strip_prefix(ENVELOPE)?).ok()?;
     serde_json::from_slice(&bytes).ok()
 }
@@ -837,6 +837,16 @@ struct PendingTool {
     extra: Option<Value>,
 }
 
+pub(super) fn is_provider_error(value: &Value) -> bool {
+    !value["error"].is_null()
+        || !value["response"]["error"].is_null()
+        || matches!(value["type"].as_str(), Some("error" | "response.failed"))
+        || matches!(value["status"].as_str(), Some("error" | "failed"))
+        // Do not walk every possible error path for each normal text delta.
+        || (["status", "status_code", "code"].iter().any(|key| value.get(*key).is_some())
+            && crate::aggregate_errors::status(value).is_some())
+}
+
 pub(crate) struct StreamAdapter {
     protocol: Protocol,
     model: String,
@@ -864,6 +874,7 @@ pub(crate) struct StreamAdapter {
     usage: Value,
     final_status: String,
     failure: Option<String>,
+    error_context: Option<crate::aggregate_errors::Context>,
 }
 impl StreamAdapter {
     pub fn new(protocol: Protocol, request: &Value) -> Result<Self, String> {
@@ -905,7 +916,12 @@ impl StreamAdapter {
             usage: json!({"input_tokens":0,"output_tokens":0,"total_tokens":0,"input_tokens_details":{"cached_tokens":0},"output_tokens_details":{"reasoning_tokens":0}}),
             final_status: "in_progress".into(),
             failure: None,
+            error_context: None,
         })
+    }
+    pub(crate) fn with_error_context(mut self, ctx: crate::aggregate_errors::Context) -> Self {
+        self.error_context = Some(ctx);
+        self
     }
     fn emit(&mut self, kind: &str, mut value: Value, out: &mut Vec<u8>) {
         value["type"] = json!(kind);
@@ -1113,16 +1129,6 @@ impl StreamAdapter {
         );
     }
     fn handle_chat(&mut self, value: Value, out: &mut Vec<u8>) -> Result<(), String> {
-        if let Some(error) = value.get("error") {
-            self.fail(
-                error
-                    .get("message")
-                    .and_then(Value::as_str)
-                    .unwrap_or("上游流式请求失败。"),
-                out,
-            );
-            return Ok(());
-        }
         if !self.started {
             if let Some(id) = value.get("id").and_then(Value::as_str) {
                 self.id = format!("resp_{id}");
@@ -1269,20 +1275,11 @@ impl StreamAdapter {
         value: Value,
         out: &mut Vec<u8>,
     ) -> Result<(), String> {
-        if !self.started && !matches!(event, "message_start" | "ping" | "error") {
+        if !self.started && !matches!(event, "message_start" | "ping") {
             return Err(unsupported("Anthropic event before message_start"));
         }
         match event {
             "ping" => {}
-            "error" => {
-                self.fail(
-                    value
-                        .pointer("/error/message")
-                        .and_then(Value::as_str)
-                        .unwrap_or("Anthropic 流式请求失败。"),
-                    out,
-                );
-            }
             "message_start" => {
                 if self.started {
                     return Err(unsupported("duplicate message_start"));
@@ -1570,6 +1567,10 @@ impl StreamAdapter {
                 self.final_status = "incomplete".into();
                 self.finish_reason = Some("content_filter".into());
             }
+            "" if self.error_context.is_some() => {
+                self.fail("上游提前结束，未返回完整的结束事件。", out);
+                return Ok(());
+            }
             "" => {
                 self.final_status = "incomplete".into();
                 self.finish_reason = Some("upstream_stream_interrupted".into());
@@ -1589,12 +1590,18 @@ impl StreamAdapter {
         Ok(())
     }
     fn fail(&mut self, message: &str, out: &mut Vec<u8>) {
+        self.fail_with_status(None, message, None, out);
+    }
+    fn fail_with_status(&mut self, status: Option<u16>, message: &str, retry: Option<&str>, out: &mut Vec<u8>) {
         if self.ended {
             return;
         }
         self.start(out);
         self.final_status = "failed".into();
-        self.failure = Some(message.chars().take(2000).collect());
+        self.failure = Some(match &self.error_context {
+            Some(ctx) => ctx.message(status, message, retry),
+            None => message.chars().take(2000).collect(),
+        });
         self.ended = true;
         self.emit(
             "error",
@@ -1615,20 +1622,42 @@ impl StreamAdapter {
         let event = std::mem::take(&mut self.event);
         self.data.clear();
         self.event_size = 0;
-        if data.is_empty() || event == "ping" {
+        let named_error = matches!(event.as_str(), "error" | "response.failed");
+        if (data.is_empty() && !named_error) || event == "ping" {
             return Ok(());
         }
-        if self.ended {
-            return Err(unsupported("data after terminal stream event"));
-        }
-        if data.trim() == "[DONE]" {
+        if !named_error && data.trim() == "[DONE]" {
             if self.protocol == Protocol::AnthropicMessages {
                 return Err(unsupported("Anthropic [DONE] without message_stop"));
             }
             return self.complete(out);
         }
-        let value: Value =
-            serde_json::from_str(&data).map_err(|_| "上游 SSE 数据不是有效 JSON。".to_string())?;
+        let value = match serde_json::from_str::<Value>(&data) {
+            Ok(value) => value,
+            Err(_) if named_error && self.error_context.is_some() => {
+                // Some relays send plain text. The context sanitizes it before
+                // display, including malformed JSON and HTML error pages.
+                self.fail(&data, out);
+                return Ok(());
+            }
+            Err(_) => return Err("上游 SSE 数据不是有效 JSON。".into()),
+        };
+        // Relays may signal failure in the SSE event name, the JSON type, or
+        // an error envelope. Check all three before requiring protocol fields.
+        if named_error || is_provider_error(&value) {
+            let message = crate::aggregate_errors::detail(&value)
+                .or_else(|| value.as_str())
+                .unwrap_or(match self.protocol {
+                    Protocol::AnthropicMessages => "Anthropic 流式请求失败。",
+                    Protocol::GeminiGenerateContent => "Gemini 模型请求失败。",
+                    _ => "上游流式请求失败。",
+                });
+            self.fail_with_status(
+                crate::aggregate_errors::status(&value), message,
+                crate::aggregate_errors::retry_after(&value).as_deref(), out,
+            );
+            return Ok(());
+        }
         match self.protocol {
             Protocol::ChatCompletions | Protocol::GeminiChatCompletions => {
                 self.handle_chat(value, out)
@@ -1677,6 +1706,9 @@ impl StreamAdapter {
         if self.protocol == Protocol::Responses {
             return Ok(bytes.to_vec());
         }
+        if self.ended {
+            return Ok(Vec::new());
+        }
         self.received = self.received.saturating_add(bytes.len());
         if self.received > MAX_OUTPUT {
             return Err("上游流式响应超过 32 MiB 安全上限。".into());
@@ -1686,7 +1718,9 @@ impl StreamAdapter {
             if *byte == b'\n' {
                 let line = std::mem::take(&mut self.line);
                 self.line(line, &mut out)?;
-                if self.ended && self.protocol.is_gemini() {
+                // An error and a trailing [DONE] can share the same read.
+                // Never discard an emitted terminal event by parsing its tail.
+                if self.ended {
                     break;
                 }
             } else {
@@ -1699,7 +1733,7 @@ impl StreamAdapter {
         Ok(out)
     }
     pub fn finish(&mut self) -> Result<Vec<u8>, String> {
-        if self.protocol == Protocol::Responses {
+        if self.ended || self.protocol == Protocol::Responses {
             return Ok(Vec::new());
         }
         let mut out = Vec::new();
@@ -1760,10 +1794,8 @@ fn convert_whole(
     value: &Value,
     request: &Value,
 ) -> Result<(Value, Vec<u8>), String> {
-    if let Some(error) = value.get("error") {
-        return Err(error
-            .get("message")
-            .and_then(Value::as_str)
+    if is_provider_error(value) {
+        return Err(crate::aggregate_errors::detail(value)
             .unwrap_or("上游请求失败。")
             .into());
     }

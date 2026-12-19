@@ -16,6 +16,35 @@ class StoreUnavailable(RuntimeError):
     pass
 
 
+def _rollout_user_content(payload):
+    """Hide identified native context blocks without inspecting user text.
+
+    New desktop rollouts store AGENTS.md and environment context in the user
+    role alongside actual input. Their parallel metadata arrays identify the
+    source of each block. Missing, misaligned or unknown metadata must preserve
+    the original content, including user-authored text containing these tags.
+    """
+    content = payload.get('content', [])
+    metadata = payload.get('internal_chat_message_metadata_passthrough')
+    if not isinstance(content, list) or not isinstance(metadata, dict):
+        return content
+    kinds = metadata.get('content_item_kinds')
+    sources = metadata.get('content_item_metadata')
+    if (not isinstance(kinds, list) or not isinstance(sources, list)
+            or len(kinds) != len(content) or len(sources) != len(content)):
+        return content
+    visible = []
+    for block, kind, source in zip(content, kinds, sources):
+        provenance = source.get('provenance') if isinstance(source, dict) else None
+        native_context = isinstance(provenance, dict) and (
+            (kind == 'agents_md.instructions' and provenance.get('type') == 'agents_md')
+            or (kind == 'environments.environment_context'
+                and provenance.get('type') == 'harness' and provenance.get('hook') is False))
+        if not native_context:
+            visible.append(block)
+    return visible
+
+
 class SessionStore:
     DESKTOP_ORIGINATORS = ('Codex Desktop', 'codex_work_desktop', 'codex_mobile_bridge')
 
@@ -392,6 +421,12 @@ class SessionStore:
                         items = current["items"]
                     items.append({"id": item.get("id", str(len(items))), "type": "ImageView", "path": item.get("path", "")})
             elif record.get("type") == "response_item":
+                content = payload.get("content", [])
+                if payload.get("type") == "message" and payload.get("role") == "user":
+                    visible_content = _rollout_user_content(payload)
+                    if content and not visible_content:
+                        continue
+                    content = visible_content
                 if current is None:
                     current = {"turnId": "history", "status": "completed", "items": []}
                     turns.append(current)
@@ -399,7 +434,7 @@ class SessionStore:
                 if payload.get("type") == "message" and payload.get("role") in ("user", "assistant"):
                     role = payload["role"]
                     if role == "user":
-                        items.append({"id": str(len(items)), "type": "userMessage", "content": payload.get("content", [])})
+                        items.append({"id": str(len(items)), "type": "userMessage", "content": content})
                     else:
                         items.append({"id": str(len(items)), "type": "agentMessage", "text": "\n".join(x.get("text", "") for x in payload.get("content", []) if isinstance(x, dict)), "phase": payload.get("phase")})
                 elif payload.get("type") in ("agent_message", "agentMessage"):

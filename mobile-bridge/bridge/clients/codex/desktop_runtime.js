@@ -1,4 +1,4 @@
-/* Gaoge snapshot adapter v1, reviewed against Codex desktop 26.1120.50957.
+/* Gaoge snapshot adapter v1. Discovery supplies the reviewed build data.
  *
  * This is NOT the removed Codex IPC stream v13 protocol. The transport installs
  * a CDP binding before calling installGaogeMobileDesktop({bindingName,generation}).
@@ -19,8 +19,9 @@
  */
 (function (global) {
   "use strict";
-  const VERSION = "26.1120.50957";
-  const ENTRY = "app://-/assets/348410.f0081c7d18.js";
+  const BUILDS = Object.freeze(/*DESKTOP_PROFILES*/{});
+  const VERSION = Object.keys(BUILDS)[0];
+  const ENTRY = BUILDS[VERSION]?.entry;
   const MAX_BYTES = 16 * 1024 * 1024;
   const MAX_FOLLOWING = 64;
   const STATE_FIELDS = [
@@ -54,6 +55,11 @@
     ? Object.getOwnPropertyDescriptor(value, key)?.value : undefined;
   const record = value => value !== null && typeof value === "object" && !Array.isArray(value);
   const error = (code, message) => Object.assign(new Error(message), { code });
+  function reviewedBuild(version) {
+    const build = own(BUILDS, version);
+    if (!build) throw error("desktop_runtime_incompatible", "当前桌面版本尚未适配。");
+    return build;
+  }
   const unavailable = () => error("desktop_conversation_unavailable",
     "此会话尚未由当前桌面窗口打开，请先在桌面打开会话后重连。");
   function idValue(value) {
@@ -155,13 +161,14 @@
         && env.document.documentElement.getAttribute("data-codex-window-type") === "electron";
     } catch { return false; }
   }
-  async function loadReviewedEntry(env, importEntry) {
+  async function loadReviewedEntry(env, importEntry, version = VERSION) {
+    const entry = reviewedBuild(version).entry;
     const checks = [
       [pageIsCurrent(env), "window"],
       [env.document.readyState === "complete", "document"],
       [env.document.getElementById("root")?.childElementCount > 0, "root"],
-      [Array.from(env.document.scripts || []).some(script =>
-        script.src === ENTRY && script.type === "module" && !script.async), "entry-script"],
+      [Array.from(env.document.scripts || []).filter(script =>
+        script.src === entry && script.type === "module" && !script.async).length === 1, "entry-script"],
     ];
     const failed = checks.filter(([ready]) => !ready).map(([, name]) => name);
     if (failed.length) throw error("desktop_runtime_not_ready",
@@ -171,9 +178,11 @@
     // clears them when its timing buffer fills.
     // Import only the exact already-loaded entry. Never call require(id), a
     // factory, a chunk loader, or a guessed exported initializer.
-    return importEntry(ENTRY);
+    return importEntry(entry);
   }
-  function bindNative(entry) {
+  function bindNative(entry, version = VERSION) {
+    const build = reviewedBuild(version);
+    const [contextId, connectionId, managerId, accountId] = build.modules;
     const require = own(entry, "__webpack_require__");
     const cache = own(require, "c");
     const factories = own(require, "m");
@@ -183,28 +192,40 @@
     };
     // These known exports include simple generated getters in the reviewed
     // build. Reading a loaded export is intentional; invoking factories is not.
-    const contextModule = exportsFor("bB0J"), connectionModule = exportsFor("l00C");
-    const managerModule = exportsFor("Dgwo"), accountModule = exportsFor("w0gB");
-    if (typeof require !== "function" || typeof contextModule?.lv !== "function"
-        || !connectionModule?.VN || !connectionModule.M4 || !managerModule?.p
-        || !accountModule?.bV) {
+    const contextModule = exportsFor(contextId), connectionModule = exportsFor(connectionId);
+    const managerModule = exportsFor(managerId), accountModule = exportsFor(accountId);
+    if (build.layout && typeof require === "function" && cache && factories
+        && (!contextModule || !connectionModule || !managerModule || !accountModule)) {
+      // On cold startup a matching chunk may still be loading. A cache miss
+      // must not cause the gateway to reject this process permanently.
+      throw error("desktop_runtime_not_ready", "桌面聊天模块仍在加载，请稍后重连。");
+    }
+    const compact = build.layout === "compact";
+    const getContext = compact ? contextModule?.l : contextModule?.lv;
+    const readySignal = compact ? connectionModule?.V : connectionModule?.VN;
+    const clientSignal = compact ? connectionModule?.M : connectionModule?.M4;
+    const accountSignal = compact ? accountModule?.b : accountModule?.bV;
+    const registrySignal = managerModule?.p;
+    if (typeof require !== "function" || typeof getContext !== "function"
+        || !readySignal || !clientSignal || !registrySignal || !accountSignal
+        || new Set([readySignal, clientSignal, registrySignal, accountSignal]).size !== 4) {
       throw error("desktop_runtime_incompatible", "当前桌面版本尚未适配。");
     }
-    const context = contextModule.lv();
+    const context = getContext();
     const scope = context?.scope, node = scope?.node, signal = context?.abortController?.signal;
     if (!scope || !node || !signal || signal.aborted || typeof scope.watch !== "function"
         || typeof context.getManagerForHost !== "function") {
       throw error("desktop_runtime_not_ready", "当前桌面窗口尚未准备好。");
     }
-    const currentConnection = () => scope.get(connectionModule.VN, "local");
+    const currentConnection = () => scope.get(readySignal, "local");
     const connection = currentConnection(), client = connection?.client;
     if (connection?.status !== "ready" || !client
-        || scope.get(connectionModule.M4, "local")?.client !== client) {
+        || scope.get(clientSignal, "local")?.client !== client) {
       throw error("desktop_runtime_not_ready", "桌面执行器尚未连接。");
     }
-    const registry = scope.get(managerModule.p);
+    const registry = scope.get(registrySignal);
     // Only retain the opaque native account-state identity; never inspect it.
-    const account = scope.get(accountModule.bV, "local");
+    const account = scope.get(accountSignal, "local");
     if (!account || typeof account !== "object") {
       throw error("desktop_runtime_not_ready", "桌面账户状态尚未准备好。");
     }
@@ -217,31 +238,48 @@
     // reference must never dispose the desktop's shared manager reference.
     const rpc = manager.dup();
     const isCurrent = () => {
-      if (signal.aborted || contextModule.lv() !== context || context.scope !== scope
+      if (signal.aborted || getContext() !== context || context.scope !== scope
           || scope.node !== node) return false;
       const next = currentConnection();
       return next?.status === "ready" && next.client === client
-        && scope.get(connectionModule.M4, "local")?.client === client
-        && scope.get(managerModule.p) === registry
-        && scope.get(accountModule.bV, "local") === account;
+        && scope.get(clientSignal, "local")?.client === client
+        && scope.get(registrySignal) === registry
+        && scope.get(accountSignal, "local") === account;
     };
     return { rpc, signal, isCurrent, dispose: () => rpc[Symbol.dispose]?.(), watch(listener) {
       return scope.watch(({ get }) => {
-        get(connectionModule.VN, "local");
-        get(connectionModule.M4, "local");
-        get(managerModule.p);
-        get(accountModule.bV, "local");
+        get(readySignal, "local");
+        get(clientSignal, "local");
+        get(registrySignal);
+        get(accountSignal, "local");
         listener();
       });
     } };
   }
-  async function createRuntime(native, { bindingName, generation }, env) {
+  async function createRuntime(native, { bindingName, generation, appVersion = VERSION }, env) {
+    const build = reviewedBuild(appVersion);
     if (typeof generation !== "string" || !/^[a-zA-Z0-9_-]{8,128}$/.test(generation)
         || typeof bindingName !== "string" || !/^__gaoge[A-Za-z0-9_]+$/.test(bindingName)
         || typeof env[bindingName] !== "function") {
       throw error("desktop_invalid_binding", "桌面连接标识无效。");
     }
     const rpc = native.rpc, binding = env[bindingName], subscriptions = [], following = new Map();
+    const has = name => typeof rpc[name] === "function";
+    const operations = {
+      startTurnWithOutcome: "send", updateThreadSettingsForNextTurn: "settings",
+      interruptConversationWithOutcome: "interrupt", editLastUserTurn: "edit",
+      ensureConversationHistoryLoaded: "history",
+      replyWithCommandExecutionApprovalDecision: "approve",
+      replyWithFileChangeApprovalDecision: "approve",
+      replyWithPermissionsRequestApprovalResponse: "approve",
+      replyWithUserInputResponse: "approve", replyWithMcpServerElicitationResponse: "approve",
+    };
+    const features = {};
+    for (const [name, feature] of Object.entries(operations)) {
+      features[feature] = features[feature] !== false && has(name)
+        && (!build.features || build.features[feature] === true);
+    }
+    const capabilities = Object.freeze({ ...features, attachments: build.attachments && features.send });
     const ownerId = "gaoge-runtime:" + generation;
     const now = () => env.Date?.now() ?? Date.now();
     let heartbeat = now();
@@ -423,8 +461,8 @@
         "thread-follower-submit-user-input": "replyWithUserInputResponse",
         "thread-follower-submit-mcp-server-elicitation-response": "replyWithMcpServerElicitationResponse",
       };
-      const name = mapped[method];
-      if (!name || typeof rpc[name] !== "function") {
+      const name = own(mapped, method);
+      if (!name || capabilities[operations[name]] !== true || !has(name)) {
         throw error("desktop_operation_unsupported", "此桌面操作尚未适配。");
       }
       const lease = following.get(id);
@@ -438,6 +476,11 @@
         if (!record(start) || !record(start.request) || start.request.threadId !== id
             || !Array.isArray(start.request.input) || !start.request.clientUserMessageId
             || !record(start.context)) throw error("desktop_invalid_params", "发送参数无效。");
+        if (!capabilities.attachments && (start.context.fileAttachments?.length
+            || start.context.attachments?.length || start.context.commentAttachments?.length
+            || start.request.input.some(item => !["text", "skill"].includes(item?.type)))) {
+          throw error("desktop_operation_unsupported", "当前桌面暂不支持附件。");
+        }
         args = [id, cloneData(start)];
       } else if (name === "interruptConversationWithOutcome") {
         if (params.mode !== "user-stop" || typeof params.expectedTurnId !== "string") {
@@ -489,15 +532,28 @@
           const status = typeof outcome === "string" ? outcome : outcome?.status;
           if (status === "rejected") throw rejected();
           if (status !== "accepted") throw unknown();
+        } else if (name === "updateThreadSettingsForNextTurn") {
+          if (outcome === false) throw rejected();
+          if (outcome !== true) throw unknown();
         }
       } finally { outcome?.[Symbol.dispose]?.(); }
       schedule(lease);
-      return name === "ensureConversationHistoryLoaded" ? { loaded: true } : { status: "accepted" };
+      return name === "ensureConversationHistoryLoaded" ? { loaded: true }
+        : name === "updateThreadSettingsForNextTurn" ? { applied: true }
+          : { status: "accepted" };
     }
     try {
       assertCurrent();
-      if (await rpc.getHostId() !== "local") throw error("desktop_runtime_incompatible", "桌面执行器不是本地会话。");
+      if (!["getHostId", "getConversation", "hasLocalHistorySubscription", "subscribe"].every(has)) {
+        throw error("desktop_runtime_incompatible", "当前桌面缺少实时会话读取接口。");
+      }
+      if (await rpc.getHostId() !== "local") throw error("desktop_identity_changed", "桌面执行器不是本地会话。");
       assertCurrent();
+      // A read-only lease hides the explicit text queue. Decline it during
+      // setup, before subscribing or sending, so discovery can recheck the GUI.
+      if (build.layout && !capabilities.send) {
+        throw error("desktop_runtime_incompatible", "无法确认当前桌面的消息发送接口。");
+      }
       const invalidated = () => close("desktop_identity_changed", true);
       native.signal.addEventListener("abort", invalidated, { once: true });
       subscriptions.push(() => native.signal.removeEventListener("abort", invalidated));
@@ -516,7 +572,7 @@
       status() {
         if (!identity()) close(expired() ? "desktop_lease_expired" : "desktop_identity_changed", true);
         if (alive) heartbeat = now();
-        return { ready: alive, version: 1, appVersion: VERSION, generation, hostId: "local", ownerId };
+        return { ready: alive, version: 1, appVersion, generation, hostId: "local", ownerId, capabilities };
       },
       follow, unfollow, request, close: () => close(),
     });
@@ -525,11 +581,13 @@
     const token = {};
     global.__gaogeMobileDesktopInstallToken = token;
     global.__gaogeMobileDesktopV1?.close?.();
-    const entry = await loadReviewedEntry(global, url => import(url));
+    const version = options.appVersion;
+    reviewedBuild(version);
+    const entry = await loadReviewedEntry(global, url => import(url), version);
     if (global.__gaogeMobileDesktopInstallToken !== token) {
       throw error("desktop_identity_changed", "桌面连接安装已被替换。");
     }
-    const runtime = await createRuntime(bindNative(entry), options, global);
+    const runtime = await createRuntime(bindNative(entry, version), options, global);
     if (global.__gaogeMobileDesktopInstallToken !== token) {
       runtime.close();
       throw error("desktop_identity_changed", "桌面连接安装已被替换。");
@@ -539,6 +597,6 @@
   }
   global.installGaogeMobileDesktop = installGaogeMobileDesktop;
   if (typeof module === "object" && module.exports) {
-    module.exports = { bindNative, createRuntime, loadReviewedEntry, normalizeSnapshot, ENTRY };
+    module.exports = { bindNative, createRuntime, loadReviewedEntry, normalizeSnapshot, ENTRY, BUILDS };
   }
 })(globalThis);

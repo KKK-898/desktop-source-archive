@@ -534,7 +534,10 @@ fn aggregate_protocol_http_errors_preserve_status_and_never_append_second_head()
     assert!(result.is_ok());
     finish_mock(upstream);
     assert!(split_reply(&reply).0.starts_with("HTTP/1.1 401"));
-    assert_eq!(split_reply(&reply).1, body.as_bytes());
+    let error: Value = serde_json::from_slice(split_reply(&reply).1).unwrap();
+    assert_eq!(error["error"]["status"], 401);
+    let message = error["error"]["message"].as_str().unwrap();
+    assert!(message.contains("fixture rejected") && message.contains("Loopback fixture"));
     assert_eq!(
         String::from_utf8_lossy(&reply).matches("HTTP/1.1").count(),
         1
@@ -552,7 +555,7 @@ fn aggregate_protocol_http_errors_preserve_status_and_never_append_second_head()
     assert_eq!(error["error"]["status"], 401);
     assert_eq!(error["error"]["code"], "gemini_upstream_http_error");
     for (truncate, tail, expected) in [
-        (false, "", "response.incomplete"),
+        (false, "", "response.failed"),
         (true, "", "response.failed"),
         (false, "data: {invalid}\n\n", "response.failed"),
     ] {
@@ -589,7 +592,7 @@ fn aggregate_protocol_http_compact_rejection_never_contacts_upstream() {
         let (result, reply) = invoke(route, "/v1/responses/compact", payload);
         assert!(result.unwrap_err().contains("compact"));
         let (head, body) = split_reply(&reply);
-        assert!(head.starts_with("HTTP/1.1 502"));
+        assert!(head.starts_with("HTTP/1.1 400"));
         let error: Value = serde_json::from_slice(body).unwrap();
         assert!(error["error"]["message"].as_str().unwrap().contains("compact"));
         assert!(matches!(listener.accept(),Err(e) if e.kind()==std::io::ErrorKind::WouldBlock));
@@ -710,10 +713,9 @@ fn aggregate_gemini_http_error_only_forwards_normalized_retry_advice() {
     ] {
         let mut upstream = HeaderMap::new();
         upstream.insert(RETRY_AFTER, HeaderValue::from_str(raw).unwrap());
-        let (headers, body) = super::aggregate_gemini_diagnostics::safe_http_error_response(
-            reqwest::StatusCode::BAD_GATEWAY, &upstream, "gemini-local-9",
-        ).unwrap();
-        let json: Value = serde_json::from_slice(&body).unwrap();
+        let ctx = super::aggregate_errors::Context::new("Gemini","test","fake-key");
+        let (headers, json) = ctx.http_error(502, &upstream, &[]);
+        let body = json.to_string().into_bytes();
         assert_eq!(headers.get(RETRY_AFTER).and_then(|value| value.to_str().ok()), expected);
         assert_eq!(json["error"]["retryAfter"].as_str(), expected);
         assert!(!String::from_utf8_lossy(&body).contains("private-upstream-note"));
@@ -828,4 +830,78 @@ fn aggregate_gemini_chat_completes_without_waiting_for_the_upstream_to_disconnec
     upstream.join().unwrap();
     result.unwrap();
     assert_eq!(response_events(&reply).last().unwrap()["type"], "response.completed");
+}
+
+#[path = "aggregate_retry_http_tests.rs"]
+mod retry_http;
+
+#[test]
+fn aggregate_diagnostics_are_consistent_for_every_upstream_protocol() {
+    for protocol in [Protocol::Responses, Protocol::ChatCompletions, Protocol::AnthropicMessages,
+        Protocol::GeminiGenerateContent, Protocol::GeminiChatCompletions] {
+        let upstream = mock_with_headers(429, "application/json",
+            &[("Retry-After","30"), ("Set-Cookie", "private-cookie")],
+            json!({"error":{"message":"当前分组请求频率超过限制","debug":"private-log"}}).to_string(), false);
+        let route = if protocol.is_gemini() {
+            AggregateProviderRoute { protocol, ..gemini_route(&upstream.url) }
+        } else {
+            fixture_route(protocol, &upstream.url)
+        };
+        let payload = fixture_payload(&route, true);
+        let (result, reply) = invoke(route.clone(), "/responses", payload);
+        finish_mock(upstream);
+        result.unwrap();
+        let (head, body) = split_reply(&reply);
+        assert!(head.starts_with("HTTP/1.1 429"));
+        assert!(head.to_ascii_lowercase().contains("retry-after: 30"));
+        assert!(!String::from_utf8_lossy(&reply).contains("private-"));
+        let value: Value = serde_json::from_slice(body).unwrap();
+        let msg = value["error"]["message"].as_str().unwrap();
+        for field in [&route.provider_name[..], &route.upstream_model, "HTTP 429", "当前分组请求频率超过限制", "30 秒后重试"] {
+            assert!(msg.contains(field), "missing {field} in {msg}");
+        }
+    }
+}
+
+#[test]
+fn aggregate_native_releases_upstream_at_terminal_event_and_on_client_cancellation() {
+    for cancel in [false, true] {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let downstream = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut client = TcpStream::connect(downstream.local_addr().unwrap()).unwrap();
+        let (mut socket, _) = downstream.accept().unwrap();
+        let upstream = std::thread::spawn(move || {
+            let (mut peer, _) = listener.accept().unwrap();
+            read_mock_request(&mut peer);
+            peer.set_read_timeout(Some(Duration::from_secs(4))).unwrap();
+            if cancel {
+                // The upstream hasn't even sent its headers yet.
+                client.shutdown(Shutdown::Both).unwrap();
+            } else {
+                let wire = sse(json!({"type":"response.completed","response":{"status":"completed","output":[]}}));
+                write!(peer, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n{wire}: heartbeat\n\n").unwrap();
+            }
+            match peer.read(&mut [0]) {
+                Ok(0) => (),
+                Err(e) if e.kind() == std::io::ErrorKind::ConnectionReset => (),
+                other => panic!("upstream socket remained active: {other:?}"),
+            }
+            if !cancel {
+                let mut data = String::new();
+                client.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+                client.read_to_string(&mut data).unwrap();
+                assert!(data.contains("response.completed"));
+                assert!(!data.contains("heartbeat") && !data.contains("response.failed"));
+            }
+        });
+        let route = fixture_route(Protocol::Responses, &base);
+        let payload = fixture_payload(&route, true);
+        let state = AggregateLoginState { enabled:true, routes:vec![route], ..default_aggregate_login_state() };
+        let headers = HashMap::from([("user-agent".into(), "codex_cli_rs/0.178".into())]);
+        forward_aggregate_response_request(&mut socket, "/responses", &headers,
+            &serde_json::to_vec(&payload).unwrap(), &state).unwrap();
+        drop(socket);
+        upstream.join().unwrap();
+    }
 }

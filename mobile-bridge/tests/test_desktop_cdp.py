@@ -9,6 +9,7 @@ from unittest.mock import Mock, patch
 from aiohttp import web
 
 from bridge.clients.codex.desktop_cdp import ModernDesktopIPC, REVIEWED_VERSION
+from bridge.desktop_compatibility import REVIEWED_DESKTOP_VERSIONS
 from bridge.clients.codex.ipc import IPCConnectionError, IPCError
 
 
@@ -39,6 +40,7 @@ class FakeDesktop:
         self.ws = None
         self.generation = None
         self.binding = None
+        self.app_version = REVIEWED_VERSION
         self.request_error = None
         self.install_error = None
         self.drop_request = False
@@ -82,7 +84,8 @@ class FakeDesktop:
         return web.Response(status=400)
 
     def status(self):
-        return {"ready": True, "version": 1, "appVersion": REVIEWED_VERSION,
+        return {"ready": True, "version": 1, "appVersion": self.app_version,
+                "capabilities": dict.fromkeys(('send', 'settings', 'attachments', 'edit', 'interrupt', 'history', 'approve'), True),
                 "generation": self.generation, "hostId": "local",
                 "ownerId": "gaoge-runtime:" + self.generation}
 
@@ -120,6 +123,7 @@ class FakeDesktop:
             text = expression.rsplit("globalThis.installGaogeMobileDesktop(", 1)[1]
             options, _ = json.JSONDecoder().raw_decode(text)
             self.generation, self.binding = options["generation"], options["bindingName"]
+            self.app_version = options["appVersion"]
             if self.install_error:
                 return {"ok": False, "error": self.install_error}
             return {"ok": True, "value": self.status()}
@@ -190,7 +194,7 @@ class ModernDesktopTests(unittest.TestCase):
                        "executable": r"C:\Program Files\Codex\Codex.exe", "processIdentity": "creation-1"}
         self.client = ModernDesktopIPC(self.config, self.events.append, self.disconnected,
                                        verify=self.verify)
-        self.source_patch = patch("bridge.clients.codex.desktop_cdp.source_text",
+        self.source_patch = patch("bridge.clients.codex.desktop_cdp.runtime_source",
                                   return_value="/* packaged installer */")
         self.source_patch.start()
 
@@ -227,7 +231,7 @@ class ModernDesktopTests(unittest.TestCase):
         self.assertEqual(result["result"], {"status": "accepted"})
 
     def test_unverified_or_unknown_version_never_contacts_endpoint(self):
-        for replacement in ({"version": "future"}, {"port": True}, {"pid": 0}):
+        for replacement in ({"version": "future"}, {"version": []}, {"port": True}, {"pid": 0}):
             self.client.config = {**self.config, **replacement}
             with self.assertRaises(IPCConnectionError):
                 self.client.connect()
@@ -236,6 +240,22 @@ class ModernDesktopTests(unittest.TestCase):
         with self.assertRaises(IPCConnectionError):
             self.client.connect()
         self.assertEqual(self.server.list_count, 0)
+
+    def test_each_reviewed_version_is_passed_to_and_bound_to_the_runtime(self):
+        for version in sorted(REVIEWED_DESKTOP_VERSIONS):
+            with self.subTest(version=version):
+                client = ModernDesktopIPC({**self.config, "version": version},
+                                          verify=self.verify)
+                try:
+                    client.connect()
+                    self.assertEqual(self.server.app_version, version)
+                    self.assertIsNotNone(client.client_id)
+                    client._validate_status(self.server.status())
+                    mismatched = {**self.server.status(), "appVersion": "99.9999.99999"}
+                    with self.assertRaises(IPCError):
+                        client._validate_status(mismatched)
+                finally:
+                    client.close()
 
     def test_ambiguous_or_external_targets_fail_before_install(self):
         for targets in (

@@ -100,6 +100,22 @@ test('an app update during verification invalidates otherwise passing results', 
   }), /updated during Ultra verification/)
 })
 
+test('split renderer changes invalidate an unchanged app package and otherwise yield both digests', () => {
+  const renderer = path.join(path.dirname(packagePath), 'webview.asar')
+  let data = 'renderer'
+  const inputs = {
+    env: { CODEX_NATIVE_APP_ASAR: packagePath }, log: () => {},
+    files: { ...files, existsSync: file => file === renderer && data != null,
+      readFileSync: file => Buffer.from(file === renderer ? data : 'app') },
+  }
+  const evidence = verifyInstalledUltra({ ...inputs, run: () => passed })
+  assert.equal(evidence.rendererPath, renderer)
+  assert.match(evidence.rendererSha256, /^[a-f0-9]{64}$/)
+  for (const next of ['updated', null, 'appeared']) {
+    assert.throws(() => verifyInstalledUltra({ ...inputs, run: () => { data = next; return passed } }), /updated during Ultra/)
+  }
+})
+
 test('one-click release requires fresh installed verification before both new and resumed release branches', () => {
   const { spawnSync } = require('node:child_process')
   const releasePath = path.join(__dirname, 'one-click-release.ps1')

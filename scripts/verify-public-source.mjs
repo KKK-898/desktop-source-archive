@@ -26,6 +26,9 @@ const OWNER_RELEASE_RECORDS = new Map([
   ['1.7.4', { version: '1.7.4', decisionId: 'gaoge-1.7.4-2026-12-05',
     evidencePath: 'scripts/public-source-docs/owner-release-decision-1.7.4.md',
     evidenceSha256: '2a354e77404e4f9fa99d4071c7bb076448ae0d5ff68d337e6f1134f1a7c90545', scopeCount: 51, disclosureField: 'retainsUnverifiedDisclosures' }],
+  ['1.7.5', { version: '1.7.5', decisionId: 'gaoge-1.7.5-2026-12-19',
+    evidencePath: 'scripts/public-source-docs/owner-release-decision-1.7.5.md',
+    evidenceSha256: 'ca3a82d19e990a9bc3ebb96ade90ebd925699686dc4478664b2d4684ac0aedcc', scopeCount: 51, disclosureField: 'retainsUnverifiedDisclosures' }],
 ])
 const BUFFERED_FILES = new Set([...METADATA, RIGHTS_AUDIT,
   ...[...OWNER_RELEASE_RECORDS.values()].map(record => record.evidencePath), 'package.json'])

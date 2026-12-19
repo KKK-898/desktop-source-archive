@@ -4,10 +4,12 @@ import { runInThisContext } from "node:vm";
 import test from "node:test";
 
 const testModule = { exports: {} };
+const profiles = readFileSync(new URL("../mobile-bridge/bridge/desktop_profiles.json", import.meta.url), "utf8");
 const source = readFileSync(new URL(
-  "../mobile-bridge/bridge/clients/codex/desktop_runtime.js", import.meta.url), "utf8");
+  "../mobile-bridge/bridge/clients/codex/desktop_runtime.js", import.meta.url), "utf8")
+  .replace("/*DESKTOP_PROFILES*/{}", profiles);
 runInThisContext(`(function(module) { ${source}\n })`, { filename: "desktop_runtime.js" })(testModule);
-const { bindNative, createRuntime, loadReviewedEntry, normalizeSnapshot, ENTRY } = testModule.exports;
+const { bindNative, createRuntime, loadReviewedEntry, normalizeSnapshot, ENTRY, BUILDS } = testModule.exports;
 const ID = "01234567-89ab-cdef-0123-456789abcdef";
 const NEXT = "12345678-89ab-cdef-0123-456789abcdef";
 const options = { bindingName: "__gaogeTestBinding", generation: "test-generation-1" };
@@ -76,7 +78,8 @@ function fixture() {
     "replyWithMcpServerElicitationResponse"]) {
     rpc[name] = async (...args) => { calls.push({ name, args });
       return name === "startTurnWithOutcome" ? "accepted"
-        : name === "interruptConversationWithOutcome" ? { status: "accepted" } : undefined; };
+        : name === "interruptConversationWithOutcome" ? { status: "accepted" }
+          : name === "updateThreadSettingsForNextTurn" ? true : undefined; };
   }
   let watched;
   const native = { rpc, signal: abort.signal, isCurrent: () => current,
@@ -103,6 +106,31 @@ const startParams = () => ({ conversationId: ID, hostId: "local", turnStart: {
     clientUserMessageId: "mobile-message-1" },
   context: { inheritThreadSettings: true, attachments: [], commentAttachments: [] },
 } });
+test("settings acknowledge the native boolean result expected by model and permission updates", async () => {
+  const f = fixture(), runtime = await f.install();
+  await runtime.follow(ID);
+  for (const threadSettings of [
+    { model: "model-b", effort: "high" },
+    { permissions: ":workspace", approvalPolicy: "on-request" },
+  ]) {
+    assert.deepEqual(await runtime.request("thread-follower-update-thread-settings",
+      { conversationId: ID, threadSettings }), { applied: true });
+    assert.deepEqual(f.calls.at(-1), {
+      name: "updateThreadSettingsForNextTurn", args: [ID, threadSettings],
+    });
+  }
+  f.rpc.updateThreadSettingsForNextTurn = async () => false;
+  await assert.rejects(runtime.request("thread-follower-update-thread-settings",
+    { conversationId: ID, threadSettings: { model: "model-c", effort: "low" } }),
+  { code: "desktop_operation_rejected" });
+  for (const outcome of [undefined, null, {}, { status: "accepted" }]) {
+    f.rpc.updateThreadSettingsForNextTurn = async () => outcome;
+    await assert.rejects(runtime.request("thread-follower-update-thread-settings",
+      { conversationId: ID, threadSettings: { model: "model-c", effort: "low" } }),
+    { code: "desktop_outcome_unknown" });
+  }
+  runtime.close();
+});
 test("only the reviewed loaded Electron main document can import its entry", async () => {
   const f = fixture(), imports = [];
   assert.equal(await loadReviewedEntry(f.env, async url => { imports.push(url); return 7; }), 7);
@@ -122,6 +150,86 @@ test("only the reviewed loaded Electron main document can import its entry", asy
   f.env.document.scripts[0].async = false;
   f.env.document.scripts[0].type = "";
   await assert.rejects(loadReviewedEntry(f.env, () => assert.fail("must not import")));
+});
+test("each reviewed version requires its own loaded entry and reports its actual version", async () => {
+  for (const [version, build] of Object.entries(BUILDS)) {
+    const f = fixture(), imports = [];
+    f.env.document.scripts[0].src = build.entry;
+    await loadReviewedEntry(f.env, async url => { imports.push(url); return {}; }, version);
+    assert.deepEqual(imports, [build.entry]);
+    const runtime = await createRuntime(f.native, { ...options, appVersion: version }, f.env);
+    assert.equal(runtime.status().appVersion, version);
+    runtime.close();
+    f.env.document.scripts[0].src = "app://-/assets/unknown-build.js";
+    await assert.rejects(loadReviewedEntry(f.env, () => assert.fail("must not import"), version),
+      { code: "desktop_runtime_not_ready" });
+  }
+  const f = fixture();
+  await assert.rejects(loadReviewedEntry(f.env, () => assert.fail("must not import"), "99.9999.99999"),
+    { code: "desktop_runtime_incompatible" });
+  assert.throws(() => bindNative({}, "99.9999.99999"), { code: "desktop_runtime_incompatible" });
+  await assert.rejects(createRuntime(f.native, { ...options, appVersion: "99.9999.99999" }, f.env),
+    { code: "desktop_runtime_incompatible" });
+});
+test("optional RPC changes retain independent live controls but read methods are mandatory", async () => {
+  const f = fixture();
+  delete f.rpc.updateThreadSettingsForNextTurn;
+  delete f.rpc.interruptConversationWithOutcome;
+  const runtime = await f.install();
+  assert.deepEqual(runtime.status().capabilities, {
+    send: true, settings: false, attachments: true, interrupt: false, history: true, edit: true, approve: true,
+  });
+  runtime.close();
+  delete f.rpc.getConversation;
+  await assert.rejects(f.install(), { code: "desktop_runtime_incompatible" });
+});
+function automaticAdapter(features = {}) {
+  const local = { exports: {} };
+  const build = { entry: ENTRY, modules: ["Ax10", "By20", "Cz30", "Dt40"], layout: "compact",
+    attachments: false, features: { send: true, settings: false, interrupt: true, edit: true,
+      history: true, approve: false, ...features } };
+  const script = source.replace(profiles, JSON.stringify({ "99.12.42": build }));
+  runInThisContext("(function(module) {" + script + "\n})")(local);
+  return local.exports;
+}
+test("automatic matches without a verified sender cannot publish a connected read-only lease", async () => {
+  for (const send of [true, false]) {
+    const f = fixture(), adapter = automaticAdapter({ send, settings: true });
+    if (send) delete f.rpc.startTurnWithOutcome;
+    await assert.rejects(adapter.createRuntime(f.native, options, f.env), { code: "desktop_runtime_incompatible" });
+    assert.equal(f.calls.length, 0);
+    assert.equal(f.specs.length, 0);
+    assert.equal(f.closed, 1);
+    assert.equal(f.intervals.size, 0);
+  }
+  const f = fixture(), adapter = automaticAdapter({ send: false });
+  f.rpc.getHostId = async () => "remote";
+  await assert.rejects(adapter.createRuntime(f.native, options, f.env), { code: "desktop_identity_changed" });
+  assert.equal(f.closed, 1);
+});
+test("an automatic match gates callable proxy methods and attachments before sending", async () => {
+  const f = fixture(), adapter = automaticAdapter();
+  const runtime = await adapter.createRuntime(f.native, options, f.env);
+  await runtime.follow(ID);
+  assert.deepEqual(runtime.status().capabilities, {
+    send: true, settings: false, attachments: false, interrupt: true, history: true, edit: true, approve: false,
+  });
+  const unsupported = { code: "desktop_operation_unsupported" };
+  for (const method of ["thread-follower-update-thread-settings", "thread-follower-command-approval-decision"]) {
+    await assert.rejects(runtime.request(method, { conversationId: ID }), unsupported);
+  }
+  const image = startParams(), file = startParams();
+  image.turnStart.request.input.push({ type: "localImage", path: "image.png" });
+  file.turnStart.context.fileAttachments = [{ name: "file.txt" }];
+  for (const params of [image, file]) {
+    await assert.rejects(runtime.request("thread-follower-start-turn", params), unsupported);
+  }
+  assert.equal(f.calls.length, 0);
+  await runtime.request("thread-follower-start-turn", startParams());
+  assert.equal(f.calls.length, 1);
+  runtime.close();
+  f.rpc.getHostId = async () => "remote";
+  await assert.rejects(adapter.createRuntime(f.native, options, f.env), { code: "desktop_identity_changed" });
 });
 test("native discovery reads loaded exports and never invokes module factories or pending manager", () => {
   const raw = {}, ready = {}, registrySignal = {}, accountSignal = {};
@@ -153,6 +261,20 @@ test("native discovery reads loaded exports and never invokes module factories o
   assert.equal(native.isCurrent(), false);
   assert.throws(() => bindNative({ __webpack_require__: webpack }), { code: "desktop_runtime_not_ready" });
   assert.equal(managers, 1);
+  connected = true;
+  const adapter = automaticAdapter();
+  assert.throws(() => adapter.bindNative({ __webpack_require__: webpack }), { code: "desktop_runtime_not_ready" });
+  const compact = {
+    Ax10: { l: () => context }, By20: { M: raw, V: ready }, Cz30: { p: registrySignal }, Dt40: { b: accountSignal },
+  };
+  webpack.c = Object.fromEntries(Object.entries(compact).map(([id, exports]) => [id, { exports }]));
+  webpack.m = Object.fromEntries(Object.keys(compact).map(id => [id, () => assert.fail("factory")]));
+  const matched = adapter.bindNative({ __webpack_require__: webpack });
+  assert.equal(matched.isCurrent(), true);
+  matched.dispose();
+  compact.By20.V = raw;
+  assert.throws(() => adapter.bindNative({ __webpack_require__: webpack }), { code: "desktop_runtime_incompatible" });
+  assert.equal(managers, 2);
 });
 test("snapshot normalization preserves ordered conversation data and excludes native internals", () => {
   const value = snapshot();

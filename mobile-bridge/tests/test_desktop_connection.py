@@ -19,6 +19,10 @@ class DesktopConnectionTests(unittest.TestCase):
         self.factory = patch('bridge.clients.codex.desktop_connection.modern_client')
         self.modern = self.factory.start()
         self.addCleanup(self.factory.stop)
+        capability = patch('bridge.clients.codex.desktop_connection.desktop_queue.available',
+                           return_value=True)
+        self.queue_available = capability.start()
+        self.addCleanup(capability.stop)
 
     def missing(self):
         self.legacy.client_id = None
@@ -51,6 +55,34 @@ class DesktopConnectionTests(unittest.TestCase):
                     self.connection.connect()
         self.discover.assert_not_called()
 
+    def test_rejected_automatic_match_rechecks_queue_without_any_writes(self):
+        self.missing()
+        config = {'port': 1234, 'profile': {'layout': 'compact'}}
+        self.discover.side_effect = [config, {'code': 'desktop_version_unsupported', 'error': 'unsupported',
+                                              'queueExecutable': 'official.exe'}]
+        self.modern.return_value.connect.side_effect = IPCConnectionError('mismatch', 'desktop_runtime_incompatible')
+        with patch('bridge.platforms.windows.codex_cdp.reject_desktop_contract', return_value=True) as reject:
+            with self.assertRaises(IPCConnectionError) as raised:
+                self.connection.connect()
+            reject.assert_called_once_with(config)
+        self.assertTrue(raised.exception.retryable)
+        self.assertEqual(raised.exception.queue_executable, 'official.exe')
+        self.modern.return_value.close.assert_called_once()
+        self.modern.return_value.request.assert_not_called()
+        self.legacy.request.assert_not_called()
+
+    def test_automatic_match_never_switches_on_unknown_send_outcome(self):
+        self.missing()
+        self.discover.return_value = {'port': 1234, 'profile': {'layout': 'compact'}}
+        self.modern.return_value.request.side_effect = IPCConnectionError('unknown', 'desktop_outcome_unknown')
+        self.connection.connect()
+        with self.assertRaises(IPCConnectionError) as raised:
+            self.connection.request('write', {'once': True})
+        self.assertEqual(raised.exception.code, 'desktop_outcome_unknown')
+        self.modern.return_value.request.assert_called_once()
+        self.discover.assert_called_once()
+        self.queue_available.assert_not_called()
+
     def test_no_modern_fallback_for_explicit_or_remote_endpoint(self):
         self.connection.modern_allowed = False
         self.missing()
@@ -58,20 +90,91 @@ class DesktopConnectionTests(unittest.TestCase):
             self.connection.connect()
         self.discover.assert_not_called()
 
-    def test_missing_debug_port_is_cached_until_manual_retry(self):
+    def test_missing_debug_port_is_cached_until_manual_retry_or_cooldown(self):
         self.missing()
         self.discover.return_value = {
-            'code': 'desktop_debug_unavailable', 'error': '请从高阁重新启动 Codex。'}
+            'code': 'desktop_debug_not_enabled', 'error': '请从高阁重新启动 Codex。'}
         for _ in range(3):
             with self.assertRaises(IPCConnectionError) as raised:
                 self.connection.connect()
-            self.assertEqual(raised.exception.code, 'desktop_debug_unavailable')
+            self.assertEqual(raised.exception.code, 'desktop_debug_not_enabled')
         self.discover.assert_called_once()
         self.connection.allow_retry()
         self.discover.return_value = {'port': 1234}
         self.connection.connect()
         self.assertTrue(self.connection.is_modern)
         self.assertEqual(self.discover.call_count, 2)
+
+    def test_passive_recovery_after_profile_update_never_replays_a_write(self):
+        self.missing()
+        self.discover.side_effect = [{'code': 'desktop_version_unsupported', 'error': 'old'}, {'port': 1234}]
+        with patch('bridge.clients.codex.desktop_connection.time.monotonic', return_value=100) as clock:
+            for _ in range(2):
+                with self.assertRaises(IPCConnectionError):
+                    self.connection.connect()
+            self.discover.assert_called_once()
+            clock.return_value = 116
+            self.connection.connect()
+            self.assertTrue(self.connection.is_modern)
+            self.modern.return_value.request.assert_not_called()
+            self.legacy.request.assert_not_called()
+
+    def test_unsupported_desktop_carries_only_private_registered_cli_path(self):
+        self.missing()
+        config = {'code': 'desktop_version_unsupported',
+                  'error': '当前 Codex 桌面版本 26.9999.1 未适配，请检查组件更新。',
+                  'queueExecutable': r'C:\Program Files\Codex\resources\codex.exe'}
+        self.discover.return_value = config
+        with self.assertRaises(IPCConnectionError) as raised:
+            self.connection.connect()
+        self.assertEqual(raised.exception.code, 'desktop_version_unsupported')
+        self.assertEqual(raised.exception.queue_executable, config['queueExecutable'])
+        self.queue_available.assert_called_once_with(config['queueExecutable'])
+        self.assertIn('26.9999.1', str(raised.exception))
+        self.assertIn('检查组件更新', str(raised.exception))
+        self.assertIn('纯文本队列', str(raised.exception))
+
+    def test_missing_debug_flag_preserves_restart_guidance_with_verified_queue(self):
+        self.missing()
+        message = '当前 Codex 未开启桌面连接端口，请通过高阁启动或重启 Codex 后重试。'
+        self.discover.return_value = {
+            'code': 'desktop_debug_not_enabled', 'error': message,
+            'queueExecutable': r'C:\Program Files\Codex\resources\codex.exe'}
+        with self.assertRaises(IPCConnectionError) as raised:
+            self.connection.connect()
+        self.assertEqual(str(raised.exception), message)
+        self.assertEqual(raised.exception.code, 'desktop_debug_not_enabled')
+        self.assertEqual(raised.exception.queue_executable, self.discover.return_value['queueExecutable'])
+        self.modern.assert_not_called()
+
+    def test_registered_cli_without_queue_capability_preserves_error_and_cannot_queue(self):
+        for code in ('desktop_version_unsupported', 'desktop_debug_not_enabled'):
+            with self.subTest(code=code):
+                self.connection.allow_retry()
+                self.missing()
+                self.queue_available.return_value = False
+                self.discover.return_value = {
+                    'code': code, 'error': 'Original recovery guidance',
+                    'queueExecutable': r'C:\Program Files\Codex\resources\codex.exe'}
+                with self.assertRaises(IPCConnectionError) as raised:
+                    self.connection.connect()
+                self.assertEqual(str(raised.exception), 'Original recovery guidance')
+                self.assertFalse(hasattr(raised.exception, 'queue_executable'))
+
+    def test_other_errors_never_carry_private_cli_path(self):
+        for code in ('desktop_version_unknown', 'desktop_debug_unavailable',
+                     'desktop_identity_changed', 'desktop_access_denied',
+                     'desktop_handshake_failed'):
+            with self.subTest(code=code):
+                self.connection.allow_retry()
+                self.missing()
+                self.discover.return_value = {
+                    'code': code, 'error': 'not compatible',
+                    'queueExecutable': r'C:\private\resources\codex.exe'}
+                with self.assertRaises(IPCConnectionError) as raised:
+                    self.connection.connect()
+                self.assertFalse(hasattr(raised.exception, 'queue_executable'))
+        self.queue_available.assert_not_called()
 
     def test_unknown_write_is_never_replayed_or_reconnected(self):
         self.connection.connect()

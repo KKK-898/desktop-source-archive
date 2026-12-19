@@ -52,6 +52,37 @@ function validateShared(key, value) {
 // app-server request, project migration or Gaoge cache restore is executed.
 function nativeSharedProjectStateFixture(packagePath) {
   const version = JSON.parse(asar.extractFile(packagePath, 'package.json')).version
+  if (version === require('./codex-api-split-native-fixture.cjs').splitVersion) {
+    const onboarding = require('./codex-api-split-onboarding-fixture.cjs').splitOnboardingFixture(packagePath)
+    const nativeServices = onboarding.services(catalog, assignments)
+    const modes = require('./codex-api-mode-webpack-native-fixture.cjs').nativeWebpackApiFixture(packagePath)
+    const bind = vm.runInThisContext(require('node:fs').readFileSync(path.join(__dirname,'../src-tauri/src/codex_api_mode_bindings.js'),'utf8') + '\ncodexApiModeWebpackBindings;')
+    function create(options = {}) {
+      for (const key of sharedKeys) if (Object.hasOwn(options.globals ?? {}, key)) validateShared(key,options.globals[key])
+      const h = onboarding.create(options)
+      const mode = modes.createHarness({configured:'STEPS_COMMANDS'})
+      const reads = [], writes = [], events = []
+      const read = key => { reads.push(key); return h.globalState.get(key) }
+      const write = (key,value) => {writes.push({key,value});assert.fail('unexpected state write')}
+      const {targets,services} = nativeServices(h.globalState,read,write)
+      const bindings = bind(mode)
+      assert.equal(bindings.error,null)
+      const api = {accountId:null,userId:null,authMethod:'apikey',stableId:'synthetic-device'}
+      const selectOwner = principal => {
+        h.selectOwner(principal)
+        mode.setIdentity(principal ? {...principal,authMethod:'chatgpt',stableId:api.stableId} : api)
+      }
+      services.settings = onboarding.rpcFacade({read:(key,identity)=>mode.settings.read(key,identity)})
+      const initialize = async () => {
+        await h.hydrate()
+        await mode.settings.publish({...api,policy:'coding'})
+      }
+      return {...h,selectOwner,initialize,mode,projectIdentity:bindings.projectIdentity,targets,services,reads,writes,events,
+        editShared(key,value) { validateShared(key,value);h.globalState.set(key,structuredClone(value)) },
+        readShared:async()=>({catalog:await services.projectCatalog.readLocalProjects(), memberships:await services.threadProjectAssignments.readMemberships()})}
+    }
+    return {create,onboarding,sharedKeys,version}
+  }
   assert.equal(version, '26.1111.21308', 'unreviewed shared native project host')
   const onboarding = contentOwnerOnboardingFixture(packagePath)
   const trees = new Map(), source = {}

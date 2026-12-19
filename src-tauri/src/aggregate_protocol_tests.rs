@@ -332,6 +332,119 @@ fn malformed_stream_and_provider_error_never_report_success() {
     assert_eq!(final_response(&out)["status"], "failed");
     assert_eq!(final_response(&out)["error"]["message"], "busy");
 }
+
+#[test]
+fn first_stream_error_survives_done_and_late_data_in_any_read() {
+    let error = json!({"error":{"message":"busy"}});
+    let named = event("error", json!({"message":"busy"}));
+    let typed = data(json!({"type":"error","message":"busy"}));
+    let status = data(json!({"status":429,"message":"busy"}));
+    for (protocol, failure) in [
+        (Protocol::ChatCompletions, data(error.clone())),
+        (Protocol::GeminiChatCompletions, data(error.clone())),
+        (Protocol::GeminiGenerateContent, data(error)),
+        (Protocol::AnthropicMessages, named.clone()),
+        (Protocol::ChatCompletions, named),
+        (Protocol::ChatCompletions, typed),
+        (Protocol::ChatCompletions, status),
+    ] {
+        let wire = failure + "data: [DONE]\n\ndata: {invalid}\n\n";
+        for chunk in [1, 13, wire.len()] {
+            let (mut adapter, bytes) = feed(protocol, &request(), &wire, chunk);
+            let emitted = events(&bytes);
+            let kinds: Vec<_> = emitted
+                .iter()
+                .map(|e| e["type"].as_str().unwrap())
+                .collect();
+            assert_eq!(
+                kinds,
+                [
+                    "response.created",
+                    "response.in_progress",
+                    "error",
+                    "response.failed"
+                ]
+            );
+            assert_eq!(emitted[2]["message"], "busy");
+            assert_eq!(emitted[3]["response"]["error"]["message"], "busy");
+            assert_eq!(adapter.terminal_status(), Some("failed"));
+            assert!(adapter.abort("later failure").is_empty());
+            assert!(adapter.finish().unwrap().is_empty());
+        }
+    }
+}
+
+#[test]
+fn complete_stream_ignores_trailing_events_without_losing_output() {
+    let chat = data(json!({
+        "error":null,
+        "choices":[{"delta":{"content":"complete"},"finish_reason":"stop"}]
+    })) + "data: [DONE]\n\n";
+    for (protocol, success) in [
+        (Protocol::ChatCompletions, chat.clone()),
+        (Protocol::GeminiChatCompletions, chat),
+        (Protocol::AnthropicMessages, anthropic_wire()),
+    ] {
+        let wire = success + "data: [DONE]\n\ndata: {invalid}\n\n";
+        for size in [1, wire.len()] {
+            let (mut adapter, bytes) = feed(protocol, &request(), &wire, size);
+            let emitted = events(&bytes);
+            assert_eq!(adapter.terminal_status(), Some("completed"));
+            assert_eq!(emitted.last().unwrap()["type"], "response.completed");
+            let completed = emitted.iter().filter(|e| e["type"] == "response.completed");
+            assert_eq!(completed.count(), 1);
+            assert!(!final_response(&bytes)["output"]
+                .as_array()
+                .unwrap()
+                .is_empty());
+            assert!(adapter.push(b"data: {broken}\n\n").unwrap().is_empty());
+        }
+    }
+}
+
+#[test]
+fn stream_failure_context_is_redacted_on_both_error_events_and_abort() {
+    let key = "sk-fixture-secret-123456789012345";
+    let ctx = crate::aggregate_errors::Context::new("OpenAI", "test-model", key);
+    for transport in [false, true] {
+        let mut adapter = StreamAdapter::new(Protocol::ChatCompletions, &request())
+            .unwrap()
+            .with_error_context(ctx.clone());
+        let detail = format!("busy {key}");
+        let bytes = if transport {
+            adapter.push(b"data: {incomplete").unwrap();
+            adapter.abort(&detail)
+        } else {
+            let wire = data(json!({"status":429,"error":{"message":detail}})) + "data: [DONE]\n\n";
+            adapter.push(wire.as_bytes()).unwrap()
+        };
+        assert!(!String::from_utf8_lossy(&bytes).contains(key));
+        let emitted = events(&bytes);
+        let message = emitted[2]["message"].as_str().unwrap();
+        assert!(message.contains("OpenAI") && message.contains("test-model"));
+        if !transport {
+            assert!(message.contains("429"));
+        }
+        assert_eq!(emitted[3]["response"]["error"]["message"], message);
+        assert!(adapter.finish().unwrap().is_empty());
+    }
+}
+
+#[test]
+fn named_text_error_keeps_the_reason_but_not_credentials() {
+    let key = "fake-key";
+    let ctx = crate::aggregate_errors::Context::new("Anthropic", "test-model", key);
+    let mut adapter = StreamAdapter::new(Protocol::AnthropicMessages, &request())
+        .unwrap()
+        .with_error_context(ctx);
+    let failure = format!("event: error\ndata: server busy {key}\n\ndata: [DONE]\n\n");
+    let bytes = adapter.push(failure.as_bytes()).unwrap();
+    let result = final_response(&bytes);
+    assert_eq!(result["status"], "failed");
+    assert!(result["error"]["message"].as_str().unwrap().contains("server busy"));
+    assert!(!String::from_utf8_lossy(&bytes).contains(key));
+}
+
 #[test]
 fn missing_tool_arguments_or_missing_block_stop_is_rejected() {
     let bad = json!({"choices":[{"message":{"tool_calls":[{"id":"t","function":{"name":"run","arguments":"{"}}]},"finish_reason":"tool_calls"}]});

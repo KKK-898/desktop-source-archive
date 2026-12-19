@@ -35,6 +35,10 @@ mod windows_secure_storage;
 mod image_secure_storage_tests;
 mod model_capabilities;
 mod aggregate_protocol;
+mod aggregate_errors;
+mod aggregate_history;
+mod aggregate_sse;
+mod aggregate_transport;
 mod aggregate_gemini_diagnostics;
 mod aggregate_request_retries;
 mod aggregate_settings;
@@ -213,7 +217,7 @@ const OPENAI_CODEX_OAUTH_REDIRECT_URI: &str = "http://localhost:1455/auth/callba
 const OPENAI_CODEX_OAUTH_SCOPES: &str =
     "openid profile email offline_access api.connectors.read api.connectors.invoke";
 const OPENAI_CODEX_OAUTH_ORIGINATOR: &str = "codex_vscode";
-const GAOGE_USER_AGENT: &str = "GaogeAii/1.7.4";
+const GAOGE_USER_AGENT: &str = "GaogeAii/1.7.5";
 // This is a total budget shared by every compatible `/models` endpoint.
 const MODEL_FETCH_TIMEOUT_SECS: u64 = 6;
 const ACCOUNT_USAGE_TIMEOUT_SECS: u64 = 8;
@@ -7094,19 +7098,6 @@ fn write_aggregate_response_head(
     Ok(())
 }
 
-fn write_aggregate_upstream_response(
-    stream: &mut impl Write,
-    mut response: reqwest::blocking::Response,
-) -> Result<(), String> {
-    write_aggregate_response_head(stream, response.status(), response.headers())?;
-    std::io::copy(&mut response, stream)
-        .map_err(|error| format!("转发聚合模型流式响应失败：{error}"))?;
-    stream
-        .flush()
-        .map_err(|error| format!("刷新聚合模型响应失败：{error}"))?;
-    Ok(())
-}
-
 fn is_aggregate_claude_provider(provider_id: &str) -> bool {
     matches!(
         provider_id.trim().to_ascii_lowercase().as_str(),
@@ -7516,31 +7507,41 @@ fn forward_aggregate_response_request(
     body: &[u8],
     state: &AggregateLoginState,
 ) -> Result<(), String> {
+    use aggregate_transport::Failure;
     let mut writer = AggregateResponseWriter { socket: stream, started: false };
-    let result = route_aggregate_response_request(&mut writer, path, headers, body, state);
-    if let Err(error) = &result {
-        // Once any header or SSE bytes have reached Codex, another HTTP head
-        // would corrupt the stream. Earlier failures can still carry a reason.
-        if !writer.started {
-            write_aggregate_json_response(writer.socket, 502, &json!({"error":{"message":error,"type":"upstream_error"}}));
+    let mut ctx = aggregate_errors::Context::new("本地聚合路由", &state.default_model, &state.router_token);
+    let result = (|| {
+        let payload: Value = serde_json::from_slice(body)
+            .map_err(|error| Failure::invalid(format!("聚合模型请求不是有效 JSON：{error}")))?;
+        let requested = payload["model"].as_str().map(str::trim)
+            .filter(|s| !s.is_empty()).unwrap_or(&state.default_model);
+        let Some(route) = aggregate_route_for_request(state, requested) else {
+            ctx = aggregate_errors::Context::new("本地聚合路由", requested, &state.router_token);
+            return Err(Failure::invalid("没有找到该模型对应的供应商，请重新选择已启用的模型。"));
+        };
+        ctx = aggregate_errors::Context::new(&route.provider_name, &route.upstream_model, &route.api_key);
+        route_aggregate_response_request(&mut writer, path, headers, payload, route, &mut ctx)
+    })();
+    result.map_err(|error| {
+        if writer.started {
+            // A disconnected client cannot receive a second response.
+            format!("聚合响应写入中断（{}）", ctx.request_id)
+        } else {
+            error.respond(&mut writer, &ctx, aggregate_transport::is_codex(headers))
         }
-    }
-    result
+    })
 }
 
 fn route_aggregate_response_request(
-    stream: &mut impl Write,
+    stream: &mut AggregateResponseWriter<'_>,
     path: &str,
     headers: &HashMap<String, String>,
-    body: &[u8],
-    state: &AggregateLoginState,
-) -> Result<(), String> {
-    let mut payload: Value = serde_json::from_slice(body)
-        .map_err(|error| format!("聚合模型请求不是有效 JSON：{error}"))?;
-    let requested_model = payload.get("model").and_then(Value::as_str).map(str::trim)
-        .filter(|value| !value.is_empty()).unwrap_or(state.default_model.as_str()).to_string();
-    let route = aggregate_route_for_request(state, &requested_model)
-        .ok_or_else(|| format!("聚合登录没有为模型 {requested_model} 配置供应商。"))?;
+    mut payload: Value,
+    route: AggregateProviderRoute,
+    ctx: &mut aggregate_errors::Context,
+) -> Result<(), aggregate_transport::Failure> {
+    use aggregate_transport::Failure;
+    aggregate_history::prepare(&mut payload, &route);
     let is_compaction = aggregate_request_is_compaction(headers, &payload);
     if route.protocol == aggregate_protocol::Protocol::Responses {
         sanitize_aggregate_response_payload_for_request(
@@ -7555,361 +7556,40 @@ fn route_aggregate_response_request(
     if wants_fast {
         let metadata = aggregate_local_model_metadata(&codex_route_targets());
         let entry = aggregate_model_entry(&route, 0, &metadata);
-        if !aggregate_entry_supports_fast(&entry) {
-            return Err(format!("{} / {} 的当前接口未声明支持 Fast，请选择标准速度或确认线路能力。",route.provider_name,route.upstream_model));
-        }
         if !request_route.model_config.is_object() { request_route.model_config = json!({}); }
-        request_route.model_config["fast"] = json!("supported");
+        if aggregate_entry_supports_fast(&entry) {
+            request_route.model_config["fast"] = json!("supported");
+        } else {
+            // A stale priority preference can survive a native model change.
+            // Drop it only for this request, without changing any other task.
+            if let Some(object) = payload.as_object_mut() { object.remove("service_tier"); }
+        }
     }
     let request_routing = prepare_aggregate_speed_request(&request_route, &mut payload);
-    let object = payload.as_object_mut().ok_or("聚合模型请求正文必须是 JSON 对象。")?;
+    let object = payload.as_object_mut().ok_or_else(|| Failure::invalid("聚合模型请求正文必须是 JSON 对象。"))?;
     object.insert("model".into(), json!(request_routing.upstream_model));
-    if route.protocol == aggregate_protocol::Protocol::Responses {
-        if is_aggregate_anthropic_route(&route.provider_id, &route.upstream_platform) {
-            enforce_claude_max_output_tokens(object, &route.upstream_model);
-        }
-        return forward_response_request_with_recovery(stream, path, headers, payload, &route, request_routing.anthropic_fast_beta);
-    }
-    forward_aggregate_adapted_request(stream, path, headers, payload, &route)
-}
-
-fn forward_aggregate_adapted_request(
-    stream: &mut impl Write,
-    path: &str,
-    headers: &HashMap<String, String>,
-    payload: Value,
-    route: &AggregateProviderRoute,
-) -> Result<(), String> {
-    use aggregate_protocol::{Protocol, StreamAdapter};
-    let streaming = payload["stream"].as_bool().unwrap_or(false);
-    let model = payload["model"].as_str().unwrap_or(&route.upstream_model);
-    let endpoint =
-        aggregate_protocol::endpoint(route.protocol, &route.base_url, path, model, streaming)?;
-    let adapted = aggregate_protocol::prepare_request(route.protocol, &payload)?;
-    let client = reqwest::blocking::Client::builder().connect_timeout(Duration::from_secs(10))
-        .gzip(true).build().map_err(|error| format!("创建聚合协议客户端失败：{error}"))?;
-    let mut request = client.post(endpoint).header("content-type", "application/json")
-        .header("accept", if streaming { "text/event-stream" } else { "application/json" })
-        .header("user-agent",GAOGE_USER_AGENT);
-    request = match route.protocol {
-        Protocol::GeminiGenerateContent => request.header("x-goog-api-key", &route.api_key),
-        Protocol::AnthropicMessages => request.header("x-api-key",&route.api_key).header("anthropic-version","2023-06-01"),
-        _ => request.bearer_auth(&route.api_key),
-    };
-    // Do not leak the local router's credentials, Codex account headers, or
-    // provider-specific beta flags to a different upstream protocol.
-    for name in ["accept-language", "x-request-id", "idempotency-key"] {
-        if let Some(value) = headers.get(name) { request = request.header(name, value); }
-    }
-    let mut gemini_diagnostics = matches!(
-        route.protocol,
-        Protocol::GeminiGenerateContent | Protocol::GeminiChatCompletions
-    )
-    .then(|| aggregate_gemini_diagnostics::RequestDiagnostics::start(&payload, model));
-    let mut response = match request.json(&adapted).send() {
-        Ok(response) => response,
-        Err(error) => {
-            if let Some(diagnostics) = gemini_diagnostics.as_mut() {
-                diagnostics.finish("transport_error", None, 0);
-            }
-            return Err(format!(
-                "请求 {} 模型失败：{}",
-                route.provider_name,
-                error.without_url()
-            ));
-        }
-    };
-    let status = response.status();
-    if let Some(diagnostics) = gemini_diagnostics.as_mut() {
-        diagnostics.observe_status(status);
-    }
-    if !status.is_success() {
-        if matches!(
-            route.protocol,
-            Protocol::GeminiGenerateContent | Protocol::GeminiChatCompletions
-        ) {
-            let request_id = gemini_diagnostics
-                .as_ref()
-                .map(|value| value.request_id())
-                .unwrap_or_default();
-            // The status and Retry-After are sufficient. Waiting for a stalled
-            // upstream error body would delay feedback to the desktop.
-            let headers = response.headers();
-            let (safe_headers, safe_body) = aggregate_gemini_diagnostics::safe_http_error_response(
-                status,
-                headers,
-                request_id,
-            )?;
-            let result = write_aggregate_response_head(stream, status, &safe_headers)
-                .and_then(|_| {
-                    stream
-                        .write_all(&safe_body)
-                        .map_err(|error| format!("写入 Gemini 上游错误响应失败：{error}"))
-                })
-                .and_then(|_| {
-                    stream
-                        .flush()
-                        .map_err(|error| format!("刷新 Gemini 上游错误响应失败：{error}"))
-                });
-            if let Some(diagnostics) = gemini_diagnostics.as_mut() {
-                diagnostics.finish(
-                    if result.is_ok() {
-                        "upstream_http_error"
-                    } else {
-                        "response_write_error"
-                    },
-                    Some(status),
-                    safe_body.len(),
-                );
-            }
-            return result;
-        }
-        return write_aggregate_upstream_response(stream, response);
-    }
-    let event_stream = response.headers().get(reqwest::header::CONTENT_TYPE).and_then(|v|v.to_str().ok())
-        .is_some_and(|v|v.split(';').next().unwrap_or_default().trim().eq_ignore_ascii_case("text/event-stream"));
-    let mut response_headers = response.headers().clone();
-    if event_stream {
-        if !streaming { return Err("上游返回流式响应，但请求未启用流式输出。".into()); }
-        let mut adapter = StreamAdapter::new(route.protocol,&payload)?;
-        response_headers.insert(reqwest::header::CONTENT_TYPE,reqwest::header::HeaderValue::from_static("text/event-stream; charset=utf-8"));
-        write_aggregate_response_head(stream,status,&response_headers)?;
-        let mut buffer = [0_u8;16_384];
-        let mut response_bytes = 0usize;
-        loop {
-            let converted = match response.read(&mut buffer) {
-                Ok(0) => adapter.finish(),
-                Ok(size) => adapter.push(&buffer[..size]),
-                Err(error) => Err(format!("上游响应中断：{error}")),
-            };
-            let output = converted.unwrap_or_else(|error| adapter.abort(&error));
-            stream.write_all(&output).and_then(|_| stream.flush()).map_err(|e| e.to_string())?;
-            response_bytes = response_bytes.saturating_add(output.len());
-            // A terminal event completes this exchange, even on an upstream
-            // that continues to send heartbeats or keeps its connection open.
-            if let Some(outcome) = adapter.terminal_status() {
-                if let Some(diagnostics) = gemini_diagnostics.as_mut() {
-                    diagnostics.finish(outcome, Some(status), response_bytes);
-                }
-                return Ok(());
-            }
-        }
-    }
-    let mut bytes=Vec::new();
-    response.take(32*1024*1024+1).read_to_end(&mut bytes).map_err(|e|format!("读取上游响应失败：{e}"))?;
-    if bytes.len()>32*1024*1024 { return Err("上游响应超过 32 MiB 限制。".into()); }
-    let value: Value=serde_json::from_slice(&bytes).map_err(|e|format!("上游没有返回有效 JSON：{e}"))?;
-    let output = if streaming {
-        response_headers.insert(reqwest::header::CONTENT_TYPE,reqwest::header::HeaderValue::from_static("text/event-stream; charset=utf-8"));
-        aggregate_protocol::convert_response_sse(route.protocol,&value,&payload)?
-    } else {
-        response_headers.insert(reqwest::header::CONTENT_TYPE,reqwest::header::HeaderValue::from_static("application/json; charset=utf-8"));
-        serde_json::to_vec(&aggregate_protocol::convert_response(route.protocol,&value,&payload)?).map_err(|e|e.to_string())?
-    };
-    let result = write_aggregate_response_head(stream,status,&response_headers)
-        .and_then(|_| stream.write_all(&output).map_err(|e|e.to_string()))
-        .and_then(|_| stream.flush().map_err(|e|e.to_string()));
-    if let Some(diagnostics) = gemini_diagnostics.as_mut() {
-        diagnostics.finish(
-            if result.is_ok() { "success" } else { "response_write_error" },
-            Some(status),
-            output.len(),
-        );
-    }
-    result
-}
-
-fn forward_response_stream_with_recovery(
-    stream: &mut impl Write,
-    response: reqwest::blocking::Response,
-    retry: reqwest::blocking::RequestBuilder,
-    mut payload: Value,
-) -> Result<(), String> {
-    use codex_response_stream::{BodyReader, PrefixProbe, ReadError, Rejection, Verdict};
-    let status = response.status();
-    let headers = response.headers().clone();
-    let mut body = BodyReader::new(response).map_err(|error| error.to_string())?;
-    let mut probe = PrefixProbe::new();
-    let deadline = Instant::now() + codex_response_stream::PROBE_TIMEOUT;
-    let mut prefix = Vec::new();
-    let mut ended = false;
-    let mut read_error = None;
-    loop {
-        let Some(remaining) = deadline.checked_duration_since(Instant::now()) else { break };
-        let chunk = match body.next(Some(remaining)) {
-            Ok(chunk) if chunk.is_empty() => { ended = true; break; }
-            Ok(chunk) => chunk,
-            Err(ReadError::Timeout) => break,
-            Err(ReadError::Io(error)) => { read_error = Some(error.to_string()); break; }
-        };
-        prefix.extend_from_slice(&chunk);
-        match probe.feed(&chunk) {
-            Verdict::Pending => {}
-            Verdict::Forward => break,
-            Verdict::Rejected(kind) => {
-                let changed = match kind {
-                    Rejection::ToolPair => codex_response_compat::recover_tool_context(&mut payload),
-                    Rejection::SearchType => codex_response_compat::normalize_search_history(&mut payload),
-                };
-                if changed > 0 {
-                    // No accepted event has reached the client and the reader
-                    // is waiting for demand, so dropping it closes the old body.
-                    drop(body);
-                    log::info!("Recovering Responses history after an initial SSE validation rejection");
-                    let response = retry.json(&payload).send()
-                        .map_err(|error| format!("历史上下文兼容请求失败：{}", error.without_url()))?;
-                    // Exactly one retry. A second failure is passed through.
-                    return write_aggregate_upstream_response(stream, response);
-                }
-                break;
-            }
-        }
-    }
-    // Timeout, size limit, malformed data, or any accepted/unknown event: keep
-    // every original byte, flush promptly, and never reopen the retry window.
-    write_aggregate_response_head(stream, status, &headers)?;
-    stream.write_all(&prefix).map_err(|error| error.to_string())?;
-    stream.flush().map_err(|error| error.to_string())?;
-    if let Some(error) = read_error { return Err(error); }
-    while !ended {
-        match body.next(None) {
-            Ok(chunk) if chunk.is_empty() => ended = true,
-            Ok(chunk) => {
-                stream.write_all(&chunk).map_err(|error| error.to_string())?;
-                stream.flush().map_err(|error| error.to_string())?;
-            }
-            Err(ReadError::Io(error)) => return Err(error.to_string()),
-            Err(ReadError::Timeout) => unreachable!("no timeout requested"),
-        }
-    }
-    Ok(())
-}
-
-// Both ordinary API login modes use the same bounded recovery as aggregate
-// login, without changing their model, speed, auth identity or normal payload.
-fn forward_response_request_with_recovery(
-    stream: &mut impl Write,
-    path: &str,
-    headers: &HashMap<String, String>,
-    mut payload: Value,
-    route: &AggregateProviderRoute,
-    anthropic_fast_beta: bool,
-) -> Result<(), String> {
-    let upstream_url = aggregate_upstream_url(&route.base_url, path)?;
-    let client = reqwest::blocking::Client::builder()
-        .connect_timeout(Duration::from_secs(10))
-        .gzip(true)
-        .build()
-        .map_err(|error| format!("创建聚合模型请求客户端失败：{error}"))?;
-    let mut request = client
-        .post(upstream_url)
-        .bearer_auth(&route.api_key)
-        .header("content-type", "application/json")
-        .header(
-            "accept",
-            headers
-                .get("accept")
-                .map(String::as_str)
-                .unwrap_or("text/event-stream"),
-        )
-        .header("user-agent", GAOGE_USER_AGENT);
-    if is_aggregate_anthropic_route(&route.provider_id, &route.upstream_platform) {
-        request = request.header("x-api-key", &route.api_key).header(
-            "anthropic-version",
-            headers
-                .get("anthropic-version")
-                .map(String::as_str)
-                .unwrap_or("2023-06-01"),
-        );
-        let mut anthropic_beta = headers
-            .get("anthropic-beta")
-            .map(|value| value.trim().to_string())
-            .unwrap_or_default();
-        if anthropic_fast_beta
-            && !anthropic_beta
-                .split(',')
-                .any(|value| value.trim() == "fast-mode-2026-02-01")
-        {
-            if !anthropic_beta.is_empty() {
-                anthropic_beta.push(',');
-            }
-            anthropic_beta.push_str("fast-mode-2026-02-01");
-        }
-        if !anthropic_beta.is_empty() {
-            request = request.header("anthropic-beta", anthropic_beta);
-        }
-    }
-    for (name, value) in headers {
-        if matches!(
-            name.as_str(),
-            "host"
-                | "authorization"
-                | "x-api-key"
-                | "content-length"
-                | "content-type"
-                | "accept"
-                | "connection"
-                | "transfer-encoding"
-                | "accept-encoding"
-                | "expect"
-                | "user-agent"
-                | "anthropic-beta"
-        ) {
-            continue;
-        }
-        let Ok(name) = reqwest::header::HeaderName::from_bytes(name.as_bytes()) else {
-            continue;
-        };
-        let Ok(value) = reqwest::header::HeaderValue::from_str(value) else {
-            continue;
-        };
-        request = request.header(name, value);
-    }
-    let fallback_request = request.try_clone();
-    let mut response = request
-        .json(&payload)
-        .send()
-        .map_err(|error| format!("请求 {} 模型失败：{}", route.provider_name, error.without_url()))?;
-    let event_stream = response.headers().get(reqwest::header::CONTENT_TYPE)
-        .and_then(|value| value.to_str().ok())
-        .and_then(|value| value.split(';').next())
-        .is_some_and(|value| value.trim().eq_ignore_ascii_case("text/event-stream"));
-    if event_stream && matches!(response.status().as_u16(), 200 | 400 | 422)
-        && codex_response_stream::recoverable_input(&payload)
+    if route.protocol == aggregate_protocol::Protocol::Responses
+        && is_aggregate_anthropic_route(&route.provider_id, &route.upstream_platform)
     {
-        if let Some(retry) = fallback_request {
-            return forward_response_stream_with_recovery(stream, response, retry, payload);
-        }
-        return write_aggregate_upstream_response(stream, response);
+        enforce_claude_max_output_tokens(object, &route.upstream_model);
     }
-    // Retry only a definite validation rejection, never a transport timeout,
-    // authentication failure, uncertain disconnect, or accepted turn.
-    if matches!(response.status().as_u16(), 400 | 422) {
-        let status = response.status();
-        let headers = response.headers().clone();
-        let mut prefix = Vec::new();
-        (&mut response).take(65_537).read_to_end(&mut prefix)
-            .map_err(|error| format!("读取模型错误响应失败：{error}"))?;
-        if prefix.len() <= 65_536 {
-            if let Some(retry) = fallback_request {
-                let repaired = if codex_response_compat::is_search_type_rejection(&prefix) {
-                    codex_response_compat::normalize_search_history(&mut payload)
-                } else if codex_response_compat::is_tool_pair_rejection(&prefix) {
-                    codex_response_compat::recover_tool_context(&mut payload)
-                } else { 0 };
-                if repaired > 0 {
-                    let retried = retry.json(&payload).send()
-                        .map_err(|error| format!("历史上下文兼容请求失败：{}", error.without_url()))?;
-                    return write_aggregate_upstream_response(stream, retried);
-                }
-            }
+    // Codex closes its request socket when the user stops a turn. Cancel
+    // the upstream even if it has not yet produced bytes for the next write.
+    let peer = if aggregate_transport::is_codex(headers) {
+        stream.socket.try_clone().ok()
+    } else {
+        None
+    };
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()
+        .map_err(|_| "无法初始化聚合请求运行环境。".to_string())?;
+    runtime.block_on(async {
+        tokio::select! {
+            result = aggregate_transport::forward(
+                stream, path, headers, payload, &route, request_routing.anthropic_fast_beta, ctx,
+            ) => result,
+            _ = aggregate_transport::client_disconnected(peer) => Ok(()),
         }
-        write_aggregate_response_head(stream, status, &headers)?;
-        stream.write_all(&prefix).map_err(|error| error.to_string())?;
-        std::io::copy(&mut response, stream).map_err(|error| error.to_string())?;
-        return stream.flush().map_err(|error| error.to_string());
-    }
-    write_aggregate_upstream_response(stream, response)
+    })
 }
 
 fn aggregate_models_payload(state: &AggregateLoginState) -> Value {
@@ -7940,6 +7620,7 @@ fn aggregate_models_payload(state: &AggregateLoginState) -> Value {
 }
 
 fn handle_aggregate_router_request(mut stream: TcpStream, token: String) {
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(30)));
     let request = read_aggregate_http_request(&mut stream);
     let Ok((method, path, headers, body)) = request else {
         write_aggregate_json_response(
@@ -42299,11 +41980,12 @@ enabled-reasoning-efforts = ["low", "medium", "high", "xhigh", "max", "ultra"]
         let other = "[model_providers.personal]\nrequest_max_retries = 8\n";
         let merged = aggregate_request_retries::merge_config(other, &local).unwrap();
         assert_eq!(model_provider_value(&merged, CODEX_DIRECT_PROVIDER_ID, "request_max_retries").as_deref(), Some("0"));
-        assert!(model_provider_value(&merged, CODEX_DIRECT_PROVIDER_ID, "stream_max_retries").is_none());
+        assert_eq!(model_provider_value(&merged, CODEX_DIRECT_PROVIDER_ID, "stream_max_retries").as_deref(), Some("0"));
         assert_eq!(model_provider_value(&merged, "personal", "request_max_retries").as_deref(), Some("8"));
         assert_eq!(aggregate_request_retries::merge_config(&merged, &local).unwrap(), merged);
 
-        let customized = merged.replace("request_max_retries = 0", "request_max_retries = 2 # manual\nstream_max_retries = 3");
+        let customized = merged.replace("request_max_retries = 0", "request_max_retries = 2 # manual")
+            .replace("stream_max_retries = 0", "stream_max_retries = 3");
         let refreshed = aggregate_request_retries::merge_config(&customized, &local).unwrap();
         assert!(refreshed.contains("request_max_retries = 2 # manual"));
         assert_eq!(model_provider_value(&refreshed, CODEX_DIRECT_PROVIDER_ID, "stream_max_retries").as_deref(), Some("3"));
@@ -42331,12 +42013,18 @@ enabled-reasoning-efforts = ["low", "medium", "high", "xhigh", "max", "ultra"]
                 original.replace(CODEX_MANAGED_PROVIDER_MARKER, "# manually configured"),
                 format!("profile = \"personal\"\n{original}"),
                 original.replace("model_provider = \"custom\"", "model_provider = \"personal\""),
-                format!("{original}request_max_retries = 7 # user's preference\n"),
+                format!("{original}request_max_retries = 7 # user's preference\nstream_max_retries = 1\n"),
             ] {
                 fs::write(&path, &untouched).unwrap();
                 aggregate_request_retries::restore(&state, &targets);
                 assert_eq!(fs::read_to_string(&path).unwrap(), untouched);
             }
+            let prior = format!("{original}request_max_retries = 7 # user's preference\n");
+            fs::write(&path, prior).unwrap();
+            aggregate_request_retries::restore(&state, &targets);
+            let updated = fs::read_to_string(&path).unwrap();
+            assert!(updated.contains("request_max_retries = 7 # user's preference"));
+            assert!(updated.contains("stream_max_retries = 0"));
             let old = format!("{original}stream_max_retries = 2 # saved\n\n[features]\nfast_mode = true\n");
             fs::write(&path, &old).unwrap();
             aggregate_request_retries::restore(&state, &targets);

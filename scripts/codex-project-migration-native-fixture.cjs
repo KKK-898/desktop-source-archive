@@ -20,6 +20,10 @@ function nativeProjectMigrationFixture(packagePath) {
   const planner=one(records.filter(record=>record.source.includes('async migrate(')&&record.source.includes('async syncAssignment(')&&record.source.includes('threadAssignmentsReadMigrated')),'native assignment planner')
   // Bind the isolated dependencies for the reviewed layouts; never load the app entry.
   const layout = new Map([
+    ['e$f', {state: 'tF', keys: 'h6', timer: 'aO', kinds: 'Sz',
+      plannerHash: '87ecbfa04cd52dcb3ea9069027258e76b2fc4af4490262ff1a64570efb2e04b8',
+      queueHash: 'f681c2ee5021ed45ddd5d46d66b233150cf2495adf0151e8f52b057f54d2151a',
+      batchHash: '3805d890a091bff45d1d6487bf59bb42fc72c36b56131475d9b2e37d7ed0a8db'}],
     ['ed4', {state: 'es', timer: 'kL', kinds: 'v6'}],
     ['eua', {state: 'es', timer: 'kH', kinds: 'v6'}],
     ['ewE', {state: 'e1', timer: 'ES', kinds: 'Tf',
@@ -29,20 +33,23 @@ function nativeProjectMigrationFixture(packagePath) {
   assert.ok(layout, 'Unreviewed installed project migration planner: '+planner.name)
   const queue=one(records.filter(record=>record.source.includes('(e.get(t)??Promise.resolve()).catch(()=>{}).then(r)')&&planner.source.includes(record.name+'(this.pendingWrites,')),'native serialization queue')
   const classSource=planner.source,helperSource=queue.source
+  const batchSource=layout.batchHash ? one(records.filter(record=>record.name==='e$m'&&classSource.includes('e$m(await Promise.allSettled(')), 'native batched migration error propagation').source : ''
   if (layout.plannerHash) {
     const digest = text => createHash('sha256').update(text).digest('hex')
     assert.equal(digest(classSource), layout.plannerHash, 'Installed migration planner differs from the reviewed source')
     assert.equal(digest(helperSource), layout.queueHash, 'Installed migration queue differs from the reviewed source')
+    if (layout.batchHash) assert.equal(digest(batchSource), layout.batchHash, 'Installed migration batch handler differs from the reviewed source')
   }
-  assert.ok(classSource.includes('threadAssignmentsReadMigrated===!0?n.pendingThreadAssignmentIds:[...Object.keys(this.globalState.get('+layout.state+'.Q2Y.THREAD_PROJECT_ASSIGNMENTS)'))
+  const keyExport = layout.keys || 'Q2Y'
+  assert.ok(classSource.includes('threadAssignmentsReadMigrated===!0?n.pendingThreadAssignmentIds:[...Object.keys(this.globalState.get('+layout.state+'.'+keyExport+'.THREAD_PROJECT_ASSIGNMENTS)'))
   assert.ok(classSource.includes('n?.threadAssignmentsMigrated!==!0&&(n?.threadAssignmentsReadMigrated!==!0||n.pendingThreadAssignmentIds?.includes(e.id))'))
   assert.ok(classSource.includes('(0,'+layout.timer+'.setTimeout)(0,void 0,{signal:t})'))
   assert.ok(classSource.includes('sourceKinds:'+layout.kinds))
   const kinds=one([...new Set(sources.flatMap(record=>[...record.source.matchAll(/Object\.values\((\{cli:"cli",vscode:"vscode",exec:"exec",appServer:"appServer"[^}]+\})\)/g)].map(match=>match[1])))],'native source-kind list')
   const sourceKinds=Object.values(vm.runInNewContext('('+kinds+')'))
   const keys = {APP_SERVER_PROJECTS_MIGRATION_BY_HOST:'app-server-projects-migration-by-host',THREAD_PROJECT_ASSIGNMENTS:'thread-project-assignments',PROJECTLESS_THREAD_IDS:'projectless-thread-ids',LOCAL_PROJECTS:'local-projects'}
-  const NativeAssignments = vm.runInNewContext(helperSource+classSource+';'+planner.name+';', {
-    [layout.state]:{Q2Y:keys},[layout.timer]:{setTimeout},[layout.kinds]:sourceKinds,
+  const NativeAssignments = vm.runInNewContext(helperSource+batchSource+classSource+';'+planner.name+';', {
+    [layout.state]:{[keyExport]:keys},[layout.timer]:{setTimeout},[layout.kinds]:sourceKinds,
   }, {filename:file,timeout:1000})
   async function plan(fixture) {
     const state = structuredClone(fixture.state)

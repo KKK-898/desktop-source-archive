@@ -193,6 +193,103 @@ class ActivationFailureTests(unittest.TestCase):
         create.assert_not_called()
         navigate.assert_not_called()
 
+    def test_unsupported_desktop_can_create_a_chat_when_its_verified_queue_is_available(self):
+        self.bridge.create_lock = threading.Lock()
+        self.bridge.creations = {}
+        self.bridge.hosts = Mock()
+        self.bridge.hosts.projects.return_value = []
+        self.bridge._save_creations = Mock()
+        self.bridge.codex_home = '/fixture/codex-home'
+        self.bridge.data_dir = '/fixture/data'
+        self.bridge.catalog_reader = Mock(executable='/fixture/other-codex.exe')
+        self.bridge.store = object()
+        self.bridge.for_host = Mock(return_value=self.bridge)
+        thread_id = str(uuid.uuid4())
+        error = IPCConnectionError('fixture unsupported desktop', 'desktop_version_unsupported',
+                                   retryable=False)
+        error.queue_executable = '/fixture/codex.exe'
+        self.bridge.ipc = Mock()
+        self.bridge.ipc.connect.side_effect = error
+
+        with patch('bridge.app.service._unsupported_desktop_create_queue',
+                   return_value=error.queue_executable) as fallback, \
+                patch('bridge.app.service.independent_directory',
+                      return_value='/fixture/independent-chat') as directory, \
+                patch('bridge.app.service.create_empty', return_value=thread_id) as create, \
+                patch('bridge.app.service.open_in_desktop') as navigate:
+            result = self.bridge.create_chat('local|independent', 'New chat', str(uuid.uuid4()))
+
+        fallback.assert_called_once_with(error, 'local')
+        directory.assert_called_once_with('/fixture/data', next(iter(self.bridge.creations)))
+        create.assert_called_once_with('/fixture/codex.exe', '/fixture/codex-home',
+                                       '/fixture/independent-chat', 'New chat')
+        navigate.assert_called_once_with(thread_id, 'local')
+        self.assertEqual(result, {'id': thread_id, 'host': 'local', 'opened': True,
+                                  'message': '已创建，正在连接桌面 App'})
+        self.bridge._save_creations.assert_called()
+
+    def test_unsupported_desktop_without_a_verified_queue_still_fails_before_creation(self):
+        self.bridge.create_lock = threading.Lock()
+        self.bridge.creations = {}
+        self.bridge.hosts = Mock()
+        self.bridge.hosts.projects.return_value = []
+        self.bridge._save_creations = Mock()
+        error = IPCConnectionError('fixture unsupported desktop', 'desktop_version_unsupported',
+                                   retryable=False)
+        error.queue_executable = '/fixture/codex.exe'
+        self.bridge.ipc = Mock()
+        self.bridge.ipc.connect.side_effect = error
+        with patch('bridge.app.service._unsupported_desktop_create_queue', return_value=None) as fallback, \
+                patch('bridge.app.service.create_empty') as create, \
+                patch('bridge.app.service.open_in_desktop') as navigate:
+            with self.assertRaises(IPCConnectionError) as raised:
+                self.bridge.create_chat('local|independent', 'New chat', str(uuid.uuid4()))
+        self.assertIs(raised.exception, error)
+        fallback.assert_called_once_with(error, 'local')
+        self.bridge._save_creations.assert_not_called()
+        create.assert_not_called()
+        navigate.assert_not_called()
+
+
+class UnsupportedDesktopQueueGateTests(unittest.TestCase):
+    def test_requires_local_windows_explicit_fallback_state_and_same_live_cli(self):
+        from bridge.app import service
+
+        error = IPCConnectionError('fixture unsupported desktop', 'desktop_version_unsupported',
+                                   retryable=False)
+        error.queue_executable = r'C:\fixture\codex.exe'
+        with patch.object(service.os, 'name', 'nt'), \
+                patch.object(service.os.path, 'isabs', return_value=True), \
+                patch('bridge.platforms.windows.codex_cdp.running_queue_executable',
+                      return_value=r'C:\fixture\codex.exe'), \
+                patch('bridge.app.service.desktop_queue.available', return_value=True) as available:
+            for code in ('desktop_version_unsupported', 'desktop_debug_not_enabled'):
+                error.code = code
+                self.assertEqual(service._unsupported_desktop_create_queue(error, 'local'),
+                                 r'C:\fixture\codex.exe')
+                self.assertIsNone(service._unsupported_desktop_create_queue(error, 'remote'))
+            for code in ('desktop_access_denied', 'desktop_debug_unavailable',
+                         'desktop_identity_changed', 'desktop_version_unknown'):
+                error.code = code
+                self.assertIsNone(service._unsupported_desktop_create_queue(error, 'local'))
+            error.code = 'desktop_version_unsupported'
+            available.return_value = False
+            self.assertIsNone(service._unsupported_desktop_create_queue(error, 'local'))
+
+    def test_rejects_a_queue_path_that_no_longer_matches_the_running_gui(self):
+        from bridge.app import service
+
+        error = IPCConnectionError('fixture unsupported desktop', 'desktop_version_unsupported',
+                                   retryable=False)
+        error.queue_executable = r'C:\fixture\old-codex.exe'
+        with patch.object(service.os, 'name', 'nt'), \
+                patch.object(service.os.path, 'isabs', return_value=True), \
+                patch('bridge.platforms.windows.codex_cdp.running_queue_executable',
+                      return_value=r'C:\fixture\new-codex.exe'), \
+                patch('bridge.app.service.desktop_queue.available', return_value=True) as available:
+            self.assertIsNone(service._unsupported_desktop_create_queue(error, 'local'))
+        available.assert_not_called()
+
 
 if __name__ == '__main__':
     unittest.main()

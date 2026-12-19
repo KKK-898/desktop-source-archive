@@ -81,8 +81,10 @@ function assertNativeTestPassed(result) {
 
 function verifyInstalledUltra({ env = process.env, platform = process.platform, run = spawnSync, files = fs, log = console.log } = {}) {
   const packagePath = installedAsar({ env, platform, run, files })
-  const digest = () => crypto.createHash('sha256').update(files.readFileSync(packagePath)).digest('hex')
-  const before = digest()
+  const rendererPath = path.join(path.dirname(packagePath), 'webview.asar')
+  const digest = file => crypto.createHash('sha256').update(files.readFileSync(file)).digest('hex')
+  const rendererDigest = () => files.existsSync?.(rendererPath) ? digest(rendererPath) : null
+  const before = digest(packagePath), rendererBefore = rendererDigest()
   log(`Verifying Ultra against installed Codex: ${packagePath}`)
   // Always run a fresh child with the selected installation. A prior release
   // report, extracted fixture, or successful synthetic run is never reused.
@@ -95,7 +97,7 @@ function verifyInstalledUltra({ env = process.env, platform = process.platform, 
   if (result.stdout) log(result.stdout.trimEnd())
   if (result.stderr) log(result.stderr.trimEnd())
   assertNativeTestPassed(result)
-  if (digest() !== before) {
+  if (digest(packagePath) !== before || rendererDigest() !== rendererBefore) {
     throw new Error('Codex updated during Ultra verification. Run verification again against the current installation.')
   }
   // Store updates can register a new package while leaving the old archive
@@ -113,6 +115,7 @@ function verifyInstalledUltra({ env = process.env, platform = process.platform, 
   }
   const evidence = {
     installedUltraVerified: true, packagePath, sha256: before,
+    ...(rendererBefore ? { rendererPath, rendererSha256: rendererBefore } : {}),
     installationSource: explicitPackage ? 'explicit-package' : 'registered-package',
   }
   log(JSON.stringify(evidence))

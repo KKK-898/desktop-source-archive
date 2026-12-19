@@ -1,8 +1,6 @@
 //! Inspect a bounded stream prefix. Any accepted/unknown event permanently
 //! closes the recovery window; later errors are forwarded without replay.
 use serde_json::Value;
-use std::io::{self, Read};
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender};
 use std::time::Duration;
 
 pub(super) const PREFIX_LIMIT: usize = 64 * 1024;
@@ -230,76 +228,6 @@ impl PrefixProbe {
     }
 }
 
-/// One outstanding read, one bounded chunk. The acknowledgement channel stops
-/// reading past a rejection. Timeout retains the SAME response: never replay a
-/// slow or uncertain request. Dropping this reader closes the demand channel.
-pub(super) struct BodyReader {
-    demand: SyncSender<()>,
-    chunks: Receiver<io::Result<Vec<u8>>>,
-    pending: bool,
-}
-
-pub(super) enum ReadError {
-    Timeout,
-    Io(io::Error),
-}
-
-impl BodyReader {
-    pub(super) fn new(mut reader: impl Read + Send + 'static) -> io::Result<Self> {
-        let (demand, commands) = mpsc::sync_channel(1);
-        let (sender, chunks) = mpsc::sync_channel(1);
-        std::thread::Builder::new()
-            .name("response-prefix-reader".into())
-            .spawn(move || {
-                while commands.recv().is_ok() {
-                    let mut bytes = vec![0; 8192];
-                    let result = loop {
-                        match reader.read(&mut bytes) {
-                            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
-                            result => break result,
-                        }
-                    }
-                    .map(|count| {
-                        bytes.truncate(count);
-                        bytes
-                    });
-                    let terminal = result.as_ref().map_or(true, Vec::is_empty);
-                    if sender.send(result).is_err() || terminal {
-                        break;
-                    }
-                }
-            })?;
-        Ok(Self {
-            demand,
-            chunks,
-            pending: false,
-        })
-    }
-
-    pub(super) fn next(&mut self, timeout: Option<Duration>) -> Result<Vec<u8>, ReadError> {
-        let disconnected = || {
-            ReadError::Io(io::Error::new(
-                io::ErrorKind::UnexpectedEof,
-                "response reader disconnected",
-            ))
-        };
-        if !self.pending {
-            self.demand.send(()).map_err(|_| disconnected())?;
-            self.pending = true;
-        }
-        let chunk = if let Some(timeout) = timeout {
-            match self.chunks.recv_timeout(timeout) {
-                Ok(chunk) => chunk,
-                Err(RecvTimeoutError::Timeout) => return Err(ReadError::Timeout),
-                Err(RecvTimeoutError::Disconnected) => return Err(disconnected()),
-            }
-        } else {
-            self.chunks.recv().map_err(|_| disconnected())?
-        };
-        self.pending = false;
-        chunk.map_err(ReadError::Io)
-    }
-}
 
 #[cfg(test)]
 mod tests {
@@ -370,23 +298,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn timeout_retains_the_same_pending_read_without_duplication() {
-        struct SlowReader;
-        impl Read for SlowReader {
-            fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
-                std::thread::sleep(Duration::from_millis(40));
-                out[..2].copy_from_slice(b"ok");
-                Ok(2)
-            }
-        }
-        let mut reader = BodyReader::new(SlowReader).unwrap();
-        assert!(matches!(
-            reader.next(Some(Duration::ZERO)),
-            Err(ReadError::Timeout)
-        ));
-        assert_eq!(reader.next(None).ok().unwrap(), b"ok");
-    }
 
     #[test]
     fn hidden_or_absent_tool_history_does_not_open_probe_window() {

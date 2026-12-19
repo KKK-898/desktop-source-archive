@@ -1,4 +1,4 @@
-"""A local-only, version-pinned adapter to the running desktop renderer.
+"""A local-only, identity-bound adapter to the running desktop renderer.
 
 Discovery owns process verification. This module never launches an application,
 opens a debug port, creates a target, or replays a request after losing a reply.
@@ -16,10 +16,10 @@ import uuid
 import aiohttp
 
 from bridge.clients.codex.ipc import IPCConnectionError, IPCError
-from bridge.resources import source_text
+from bridge.desktop_compatibility import BUILDS, DEFAULT_VERSION, runtime_source
 
 
-REVIEWED_VERSION = "26.1120.50957"
+REVIEWED_VERSION = DEFAULT_VERSION
 _LOG = logging.getLogger(__name__)
 
 
@@ -61,6 +61,7 @@ class ModernDesktopIPC:
 
     def __init__(self, config, on_event=None, on_disconnect=None, *, verify=None):
         self.config = dict(config)
+        self.capabilities = None
         self.path = f"desktop-cdp:{self.config.get('pid')}:{self.config.get('port')}"
         self.on_event = on_event or (lambda event: None)
         self.on_disconnect = on_disconnect or (lambda: None)
@@ -94,7 +95,8 @@ class ModernDesktopIPC:
         self._disconnect_queued = False
 
     def _trusted(self):
-        if (self.config.get("version") != REVIEWED_VERSION
+        if (not isinstance(self.config.get("version"), str)
+                or (self.config["version"] not in BUILDS and not self.config.get("profile"))
                 or type(self.config.get("port")) is not int
                 or not 1 <= self.config["port"] <= 65535
                 or type(self.config.get("pid")) is not int
@@ -254,10 +256,12 @@ class ModernDesktopIPC:
                 await self._pin_context()
                 await self._command("Runtime.addBinding", {
                     "name": self._binding, "executionContextId": self._context_id})
-                script = source_text("clients/codex/desktop_runtime.js")
+                version = self.config["version"]
+                script = runtime_source(version, BUILDS.get(version) or self.config["profile"])
                 self._install_started = True
                 options = json.dumps({"bindingName": self._binding,
-                                      "generation": self._generation})
+                                      "generation": self._generation,
+                                      "appVersion": self.config["version"]})
                 status = await self._evaluate(
                     script + "\n;await globalThis.installGaogeMobileDesktop(" + options + ")",
                     statement=True)
@@ -376,12 +380,19 @@ class ModernDesktopIPC:
     def _validate_status(self, status):
         if (not isinstance(status, dict) or status.get("ready") is not True
                 or type(status.get("version")) is not int or status["version"] != 1
-                or status.get("appVersion") != REVIEWED_VERSION
+                or status.get("appVersion") != self.config["version"]
                 or status.get("generation") != self._generation
                 or status.get("hostId") != "local"
                 or status.get("ownerId") != "gaoge-runtime:" + self._generation):
             raise _error("当前 Codex 桌面适配器身份不匹配，请重新连接。",
                          "desktop_runtime_incompatible")
+        caps = status.get('capabilities')
+        if (not isinstance(caps, dict) or set(caps) != {
+                'send', 'settings', 'attachments', 'edit', 'interrupt', 'history', 'approve'}
+                or any(type(value) is not bool for value in caps.values())
+                or (self.capabilities is not None and self.capabilities != caps)):
+            raise _error('桌面功能已变化，请重新连接。', 'desktop_runtime_incompatible')
+        self.capabilities = dict(caps)
 
     async def _keepalive(self):
         try:
@@ -469,6 +480,10 @@ class ModernDesktopIPC:
         if not isinstance(event, dict) or event.get("generation") != self._generation:
             return
         if event.get("type") == "disconnect":
+            if (event.get("code") == "desktop_snapshot_incompatible"
+                    and (self.config.get("profile") or {}).get("layout")):
+                from bridge.platforms.windows.codex_cdp import reject_desktop_contract
+                reject_desktop_contract(self.config)
             self._invalidate(_error("桌面窗口、账户或执行器已变化，请重新连接。"))
             return
         identifier, revision, state = event.get("conversationId"), event.get("revision"), event.get("state")

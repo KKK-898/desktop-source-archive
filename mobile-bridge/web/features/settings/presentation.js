@@ -95,8 +95,13 @@ if(typeof document!=='undefined')(()=>{
   }
   toggle.onclick=()=>setCollapsed(!collapsed);
   message.addEventListener('input',resizeMessage);
-  const composerSize=new ResizeObserver(()=>get('chat').style.setProperty('--composer-height',Math.ceil(composer.getBoundingClientRect().height)+'px'));
+  const desktopQueue=get('desktop-queue');
+  const composerSize=new ResizeObserver(()=>{
+    const activeComposer=composer.hidden&&desktopQueue?desktopQueue:composer;
+    get('chat').style.setProperty('--composer-height',Math.ceil(activeComposer.getBoundingClientRect().height)+'px');
+  });
   composerSize.observe(composer);
+  if(desktopQueue)composerSize.observe(desktopQueue);
   const pageState=new MutationObserver(()=>document.body.classList.toggle('chat-detail',!get('app').hidden&&get('app').classList.contains('chat-open')));
   pageState.observe(get('app'),{attributes:true,attributeFilter:['hidden','class']});
   document.querySelectorAll('[data-open-appearance]').forEach(button=>button.onclick=()=>{get('appearance-dialog').showModal();window.loadNotificationDefaults?.();});

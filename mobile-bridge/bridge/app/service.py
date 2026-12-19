@@ -15,12 +15,14 @@ import unicodedata
 from pathlib import Path
 
 from bridge.resources import source_text
+from bridge.desktop_compatibility import DESKTOP_QUEUE_ERRORS
 
 from bridge.features.terminals.manager import TerminalManager
 from bridge.features.sessions.side_chat import SideChats
 from bridge.features.sessions import linux_permissions
 from bridge.clients.codex.ipc import DesktopIPC, IPCError, IPCConnectionError, validate_stream_version
 from bridge.clients.codex.desktop_connection import DesktopConnection
+from bridge.clients.codex import desktop_queue
 from bridge.clients.codex.app_server import AppServerError, AppServerUnavailable
 from bridge.clients.codex.cli_session import CliSessions
 from bridge.clients.codex.transport import ipc_endpoint
@@ -46,6 +48,25 @@ from bridge.clients.codex.remote import upload_file
 OWNER_PROBE_TIMEOUT = 20
 DESKTOP_ACTIVATION_TIMEOUT = 20
 OWNER_PROBE_TIMEOUT_ERROR = '等待 Codex 桌面会话连接超时；操作未发送，请检查电脑端后重新连接。'
+
+
+def _unsupported_desktop_create_queue(error, host):
+    """Allow local thread creation only when a verified desktop queue is usable."""
+    if (os.name != 'nt' or host != 'local' or
+            getattr(error, 'code', None) not in DESKTOP_QUEUE_ERRORS):
+        return None
+    advertised = getattr(error, 'queue_executable', None)
+    if not isinstance(advertised, str) or not os.path.isabs(advertised):
+        return None
+    try:
+        from bridge.platforms.windows.codex_cdp import running_queue_executable
+        current = running_queue_executable()
+        if (not current or os.path.normcase(os.path.realpath(current)) !=
+                os.path.normcase(os.path.realpath(advertised))):
+            return None
+        return current if desktop_queue.available(current) else None
+    except (OSError, TypeError, ValueError, subprocess.SubprocessError):
+        return None
 
 
 class LiveSession:
@@ -76,6 +97,7 @@ class LiveSession:
         self.retry_at = 0
         self.history_retry_at = 0
         self.history_refreshing = False
+        self.desktop_queue_available = False
         self.error = None
         self.protocol_error = None
         self.transport_error = None
@@ -196,7 +218,7 @@ class Bridge:
         self.lock = threading.RLock()
         self.ipc = DesktopConnection(ipc_path or ipc_endpoint(codex_home), self._event,
                                      self._disconnected,
-                                     modern_allowed=host == 'local' and ipc_path is None)
+                                     modern_allowed=host == 'local' and ipc_path is None, data_dir=self.data_dir)
         self.side_chats = SideChats(codex_bin, self.codex_home, self.data_dir, host,
                                    executable_getter=executable_getter)
         self.closed = threading.Event()
@@ -549,9 +571,15 @@ class Bridge:
                 if not entry.get('id'):
                     raise CreationError('上次创建结果尚不确定，请先刷新聊天列表并检查电脑 App，避免重复创建')
             else:
+                creation_executable = None
                 if kind == 'desktop':
                     self.ipc.allow_retry()
-                    self.ipc.connect()
+                    try:
+                        self.ipc.connect()
+                    except IPCConnectionError as error:
+                        creation_executable = _unsupported_desktop_create_queue(error, project['host'])
+                        if not creation_executable:
+                            raise
                 entry = {'project': project_key, 'title': title, 'kind': kind,
                          'cwd': project['cwd'], 'host': project['host'], 'at': time.time()}
                 self.creations[request_id] = entry
@@ -577,7 +605,8 @@ class Bridge:
                 elif project['host'] == 'local':
                     try:
                         cwd = project['cwd'] or independent_directory(self.data_dir, request_id)
-                        thread_id = create_empty(self.catalog_reader.executable, self.codex_home, cwd, title)
+                        thread_id = create_empty(creation_executable or self.catalog_reader.executable,
+                                                 self.codex_home, cwd, title)
                     except CreationUnavailable:
                         # No process started: retrying this request cannot create
                         # a duplicate. Keep uncertain post-start results recorded.
@@ -939,20 +968,26 @@ class Bridge:
     def _access(self, origin, session=None):
         desktop = origin != 'cli'
         connected = bool(session and session.connected)
-        writable = desktop or connected
+        caps = getattr(self.ipc, 'capabilities', None) if connected and session.runtime == 'desktop' else None
+        modern = isinstance(caps, dict)
+        writable = caps['send'] if modern else desktop or connected
         reconnect = desktop or bool(session and session.desktop_owner_probe == 'found') or self.cli_sessions.available()
         cli_controls = connected and origin == 'cli'
         goal = ((self.host == 'local' and self._goal_runtime_available())
                 if not session or session.runtime != 'cli' else session.native_goal_supported is True)
+        settings = caps['settings'] if modern else desktop or cli_controls
         return {'source': origin, 'runtime': (session.runtime if connected else None),
-                'readOnly': not writable, 'canSend': writable, 'canInterrupt': writable,
-                'canApprove': writable, 'canReconnect': reconnect,
-                'canConfigure': desktop, 'canChangePermissions': desktop or cli_controls,
-                'canChangeModel': desktop or cli_controls,
-                'canSelectSkills': desktop or cli_controls,
-                'canUseModes': desktop or cli_controls,
+                'readOnly': not (writable or settings), 'canSend': writable,
+                'canAttach': writable and (not modern or caps['attachments']),
+                'canSteer': writable and not modern,
+                'canLoadHistory': not modern or caps['history'],
+                'canInterrupt': caps['interrupt'] if modern else writable,
+                'canApprove': caps['approve'] if modern else writable, 'canReconnect': reconnect,
+                'canConfigure': desktop, 'canChangePermissions': settings,
+                'canChangeModel': settings,
+                'canSelectSkills': writable, 'canUseModes': writable,
                 'canUseGoal': (desktop and self.host == 'local') or cli_controls and goal,
-                'canUseSideChat': desktop, 'canEditMessages': desktop,
+                'canUseSideChat': desktop, 'canEditMessages': desktop and (not modern or caps['edit']),
                 'reason': None if reconnect else '未找到可用的 Codex CLI 后台服务或已安装的服务包；请先在电脑上安装或更新 Codex CLI，并运行一次。'}
 
     def _require_desktop_feature(self, thread_id):
@@ -1177,6 +1212,10 @@ class Bridge:
 
     def upload(self, thread_id, identifier, name, data):
         self.store.get(thread_id)  # Uploads do not activate a desktop chat.
+        with self.lock:
+            session = self.live.get(thread_id)
+        if session and session.access and session.access.get('canAttach') is False:
+            raise ValueError('此会话暂不支持附件')
         return self.uploads.put(thread_id, identifier, name, data)
 
     @operation
@@ -1265,7 +1304,8 @@ class Bridge:
         if isinstance(self.store, RemoteStore):
             return
         with session.condition:
-            if (session.origin != 'cli' or session.connected or session.connecting or session.saved_view is None or
+            if ((session.origin != 'cli' and not session.desktop_queue_available) or
+                    session.connected or session.connecting or session.saved_view is None or
                     session.history_refreshing or self.closed.is_set() or
                     time.monotonic() < session.history_retry_at):
                 return
@@ -1412,6 +1452,15 @@ class Bridge:
         session = self.session(thread_id, attach=False, background=True)
         with session.activation_lock:
             if session.connected:
+                return session
+            if (not session.protocol_error and
+                    getattr(session.transport_error, "code", None) in DESKTOP_QUEUE_ERRORS and
+                    self._desktop_queue_executable(session, revalidate=True)):
+                activation = self._request_desktop_queue_activation(thread_id)
+                if activation["activationStatus"] == "failed":
+                    raise IPCError(activation["activationError"])
+                # Explicitly opening a queued chat does not establish the
+                # unavailable live-control transport or submit another message.
                 return session
             with session.condition:
                 session.transport_error = None
@@ -1772,6 +1821,7 @@ class Bridge:
         view["goalTransport"] = 'cli' if session.connected and session.runtime == 'cli' else self.goal_transport
         view["goalRuntimeAvailable"] = goal_available
         view["goalActivationIds"] = sorted(self._goal_activation_ids(thread_id))
+        view["desktopQueueAvailable"] = self._update_desktop_queue_availability(session)
         with session.condition:
             artifacts = artifact_paths(session.state or {}, self.store.home) if self.host == "local" else {}
         view["files"] = [{"id": k, "name": v["name"], "reference": v["reference"], "references": v["references"], "image": v["image"]} for k, v in artifacts.items()]
@@ -1779,6 +1829,122 @@ class Bridge:
         self._submission_meta(session, view)
         view["forkedFrom"] = self._fork_origin(thread_id)
         return view
+
+    def _update_desktop_queue_availability(self, session):
+        # The executable probe can start a process, so run it outside the
+        # session lock before handing the result to either chat reader.
+        executable = self._desktop_queue_executable(session)
+        with session.condition:
+            available = executable is not None and not session.connected
+            session.desktop_queue_available = available
+        if available:
+            self._refresh_saved_async(session)
+        return available
+
+    def _desktop_queue_executable(self, session, *, revalidate=False):
+        """Return a verified GUI's queue CLI only for explicit fallback states."""
+        if (os.name != "nt" or self.host != "local" or
+                isinstance(self.store, RemoteStore)):
+            return None
+        with session.condition:
+            if session.connected or session.origin != "desktop":
+                return None
+            failure = session.transport_error
+        if failure is None or getattr(failure, "code", None) not in DESKTOP_QUEUE_ERRORS:
+            return None
+        executable = getattr(failure, "queue_executable", None)
+        if not executable:
+            return None
+        try:
+            if revalidate:
+                from bridge.platforms.windows.codex_cdp import running_queue_executable
+                current = running_queue_executable()
+                if (not current or os.path.normcase(os.path.realpath(current)) !=
+                        os.path.normcase(os.path.realpath(executable))):
+                    return None
+                executable = current
+            return executable if desktop_queue.available(executable) else None
+        except (OSError, TypeError, ValueError, subprocess.SubprocessError):
+            return None
+
+    @operation
+    def enqueue_desktop(self, thread_id, text, submission_id):
+        """Queue once, then ask the existing desktop to load its original chat."""
+        try:
+            uuid.UUID(submission_id)
+        except (ValueError, TypeError, AttributeError):
+            raise ValueError("消息标识无效") from None
+        if not isinstance(text, str) or not text.strip() or len(text) > 100000:
+            raise ValueError("请输入 1–100000 字的消息")
+        session = self.session(thread_id, attach=True, background=False)
+        with session.action_lock:
+            with session.condition:
+                if session.connected:
+                    raise IPCError("桌面连接已恢复，请直接使用手机发送。")
+            executable = self._desktop_queue_executable(session, revalidate=True)
+            if not executable:
+                raise IPCError("当前 Codex 桌面版本不支持此发送方式，请先检查手机组件更新。")
+            key = thread_id + ":" + submission_id
+            with self.submit_lock:
+                prior = self.submissions.get(key)
+                if prior:
+                    if prior.get("text") != text or prior.get("mode") != "desktop-queue":
+                        raise ValueError("同一消息标识不能用于不同内容")
+                    if prior.get("status") in ("desktop-queued", "unknown"):
+                        return self._desktop_queue_receipt(prior, submission_id, duplicate=True)
+                self.submissions[key] = {
+                    "text": text, "mode": "desktop-queue", "status": "unknown",
+                    "at": time.time(),
+                }
+                self._save_ledger()
+            try:
+                queue_id = desktop_queue.enqueue(
+                    executable, self.codex_home, thread_id, text)
+            except desktop_queue.QueueRejected as exc:
+                with self.submit_lock:
+                    self.submissions.pop(key, None)
+                    self._save_ledger()
+                raise ValueError(str(exc)) from None
+            except desktop_queue.QueueUnconfirmed:
+                # Loading the original chat may let an uncertain queued write
+                # finish. Never enqueue the message a second time.
+                pass
+            else:
+                with self.submit_lock:
+                    entry = self.submissions[key]
+                    entry["status"] = "desktop-queued"
+                    entry["queueId"] = queue_id
+                    self._save_ledger()
+            # This is a navigation request to the existing desktop, not a
+            # second app-server/daemon. An unloaded chat has no queue consumer.
+            # A successful protocol launch is not proof of execution.
+            activation = self._request_desktop_queue_activation(thread_id)
+            with self.submit_lock:
+                entry = self.submissions[key]
+                entry.update(activation)
+                self._save_ledger()
+                result = self._desktop_queue_receipt(entry, submission_id)
+            with session.condition:
+                session.changed()
+            return result
+
+    def _request_desktop_queue_activation(self, thread_id):
+        try:
+            self._open_desktop(thread_id, self.host)
+        except (OSError, ValueError, CreationError, subprocess.SubprocessError):
+            return {
+                "activationStatus": "failed",
+                "activationError": "无法自动打开电脑上的原聊天。请先查看该聊天确认消息状态，不要重复发送。",
+            }
+        return {"activationStatus": "requested"}
+
+    @staticmethod
+    def _desktop_queue_receipt(entry, submission_id, *, duplicate=False):
+        return {
+            "status": entry["status"], "duplicate": duplicate, "id": submission_id,
+            **{name: entry[name] for name in ("activationStatus", "activationError")
+               if name in entry},
+        }
 
     def _latest_created_goal_objective(self, thread_id):
         with self.submit_lock:
@@ -1825,8 +1991,10 @@ class Bridge:
                 if not old or command_entry['at'] >= old.get('at', 0):
                     merged[command_id] = command_entry
         activation_ids = self._goal_activation_ids(session.id)
-        view["submissions"] = [{"id": k, "text": v["text"], "status": v["status"], **({'attachments': v['attachmentNames']} if v.get('attachmentNames') else {})}
-                               for k, v in entries if v["status"] in ("queued", "unknown")
+        view["submissions"] = [{"id": k, "text": v["text"], "status": v["status"],
+                               **{name: v[name] for name in ("activationStatus", "activationError") if name in v},
+                               **({'attachments': v['attachmentNames']} if v.get('attachmentNames') else {})}
+                               for k, v in entries if v["status"] in ("queued", "unknown", "desktop-queued")
                                and k not in activation_ids]
         view["goalSubmission"] = None
         goal = view.get('goal')
@@ -2096,6 +2264,7 @@ class Bridge:
         # retained separately from the paged message text.
         if mode != 'detail':
             result['meta']['draftAccountIdentity'] = self._draft_account_identity(authoritative_view)
+            result['meta']['desktopQueueAvailable'] = self._update_desktop_queue_availability(session)
         file_state = {'cwd': cwd, 'turns': [
             {'items': [{'type': 'agentMessage', 'text': text} for text in texts]},
             {'items': media_items},
@@ -2620,6 +2789,10 @@ class Bridge:
                 return result
         session = self._target(thread_id)
         access = self._access(session.origin, session)
+        if not access['canSend'] or (mode == 'steer' and not access['canSteer']):
+            raise ValueError('当前桌面暂不支持此发送方式')
+        if files and not access['canAttach']:
+            raise ValueError('此会话暂不支持附件')
         if work_mode is not None and not access['canUseModes']:
             raise ValueError('此会话暂不能切换工作模式')
         if skills and not access['canSelectSkills']:

@@ -13,7 +13,7 @@ const run = (name,fn) => test(name,{skip:!packagePath && ('Installed Codex is re
 // The modern host preserves shared state natively and must exercise its own
 // positive persistence contract instead of pretending startup clears projects.
 const nativeVersion = packagePath ? JSON.parse(require('@electron/asar').extractFile(packagePath, 'package.json')).version : null
-if (nativeVersion === '26.1111.21308') {
+if (require('./codex-api-split-native-fixture.cjs').contentOwner(nativeVersion)) {
   require('./codex-api-project-shared-state.test.cjs')
 } else {
 const fixture = packagePath ? nativeProjectStateFixture(packagePath) : null

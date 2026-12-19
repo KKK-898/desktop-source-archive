@@ -679,6 +679,8 @@ test('webpack entry discovery selects only one structural runtime among bounded 
   assert.equal(await h.run('codexUltraWebpackEntryUrl()'), '')
   h.run('document.scripts=Array.from({length:17},(_,i)=>({type:"module",src:"app://-/assets/"+i+".abc.js"}))')
   await assert.rejects(h.run('codexUltraWebpackEntryUrl()'), /module entry count/)
+  h.run('document.scripts=Array.from({length:33},(_,i)=>({type:"module",src:"app://-/assets/"+(i===32?348410:i)+".0123456789.js"}))')
+  await assert.rejects(h.run('codexUltraWebpackEntryUrl()'), /module entry count/)
   h.run('document.scripts=[{type:"module",src:"app://-/assets/104.abc.js"}];document.readyState="loading"')
   assert.equal(await h.run('codexUltraWebpackEntryUrl()'), '')
   h.run('document.readyState="interactive"')
@@ -894,7 +896,11 @@ for (const { responseFallback, auth, aggregate } of installedUltraCases) test(ag
   const server = http.createServer((request, response) => {
     const name = new URL(request.url, 'http://127.0.0.1').pathname.slice(1)
     if (!name) { response.end('<!doctype html><div id="root"></div>'); return }
-    if (/^assets\/10000[1-4]\.chunk\.js$/.test(name)) { response.writeHead(200, { 'content-type': 'text/javascript' }); response.end('export const __rspack_esm_ids=[];export const __webpack_modules__={};'); return }
+    if (/^assets\/10000[1-4]\.chunk\.js$/.test(name) || (name !== packaged.appName && Object.hasOwn(packaged.entrySources || {}, name))) {
+      response.writeHead(200, { 'content-type': 'text/javascript' })
+      response.end('export const __rspack_esm_ids=[];export const __webpack_modules__={};')
+      return
+    }
     const file = name.includes('..') || (!webpack && name.includes('/')) ? null : packaged.read(name)
     response.writeHead(file ? 200 : 404, { 'content-type': 'text/javascript' }); response.end(file || '')
   })
@@ -909,7 +915,7 @@ for (const { responseFallback, auth, aggregate } of installedUltraCases) test(ag
   await page.route('**/*', route => route.request().url().startsWith(origin + '/') ? route.continue() : route.abort())
   await page.goto(origin)
   await page.addScriptTag({ content: pickerSource + '\n' + runtimeSource })
-  await page.evaluate(async ({ appName, factorySource, initialSource, sharedSource, auth, webpack, configQuery, responseFallback, aggregate }) => {
+  await page.evaluate(async ({ appName, factorySource, initialSource, sharedSource, auth, webpack, configQuery, responseFallback, aggregate, entrySources }) => {
     const native = await import('/' + appName)
     if (responseFallback) {
       initialSource = initialSource.replace('.FIVE_MINUTES', '.ONE_MINUTE')
@@ -940,6 +946,9 @@ for (const { responseFallback, auth, aggregate } of installedUltraCases) test(ag
     const hosts = native.__fuel_Bln(scope, ['local'])
     const routeConfig = native.__fuel_Bln(scope, { data: { config: { model_provider: 'custom', model_catalog_json: '/synthetic/gaoge-model-catalog.json', model_providers: { custom: {} } } } })
     const config = native.__fuel_Aln(scope, (_host, { get }) => get(routeConfig))
+    const login = native.__fuel_Bln(scope, false)
+    const loginRequired = native.__fuel_Aln(scope, (_host, { get }) => get(login))
+    const threadProvider = native.__fuel_Bln(scope, null)
     let raw = { data: [
       ...testUltraModels.map((model, index) => ({ model, hidden: false, isDefault: index === 0,
         supportedReasoningEfforts: (aggregate ? ['medium', 'max'] : ['medium', 'max', 'ultra'])
@@ -947,10 +956,19 @@ for (const { responseFallback, auth, aggregate } of installedUltraCases) test(ag
       { model: testUnsupportedModel, hidden: false, isDefault: false,
         supportedReasoningEfforts: ['medium', 'max'].map(reasoningEffort => ({ reasoningEffort })) },
     ] }
+    window.modelListRequests = []
     const callback = new Function('bindings', factorySource)({
-      efforts, catalog, gate, hosts, config, sendRequest: async () => raw,
+      efforts, catalog, gate, hosts, config, sendRequest: async (method, options) => {
+        modelListRequests.push({ method, ...options })
+        return raw
+      },
+      scope, graphFamily: native.graphFamily, graphHelpers: native.graphHelpers, loginRequired,
+      threadHost: native.__fuel_Aln(scope, () => 'local'),
+      threadProvider: native.__fuel_Aln(scope, (_id, { get }) => get(threadProvider)),
+      threadHints: native.__fuel_Bln(scope, false),
     })
     const query = native.__fuel_queryFamily(scope, callback, { key: value => JSON.stringify(value) })
+    native.registerQuery?.(query)
     window.args = { additionalAvailableModels: [], authMethod: auth, enabledReasoningEfforts: null,
       hasConfiguredModelCatalog: true, hostId: 'local', includeUltraReasoningEffort: true,
       isCustomModelProvider: true, limit: 20, modelCatalogPath: '/synthetic/gaoge-model-catalog.json', modelProvider: 'custom' }
@@ -958,6 +976,8 @@ for (const { responseFallback, auth, aggregate } of installedUltraCases) test(ag
       ...(responseFallback || aggregate ? { modelReasoningEfforts: Object.fromEntries(testUltraModels.map(model => [model, ['medium', 'max', 'ultra']])) } : {}) }
     if (configQuery) for (const key of ['hasConfiguredModelCatalog', 'isCustomModelProvider', 'modelCatalogPath', 'modelProvider']) delete args[key]
     window.setNativeConfig = value => nativeScope.set(routeConfig, { data: { config: value } })
+    window.setNativeLoginRequired = value => nativeScope.set(login, value)
+    window.setNativeThreadProvider = value => nativeScope.set(threadProvider, value)
     window.selectedModel = testPrimaryModel
     window.selectedEffort = 'medium'
     window.showLimited = false
@@ -965,7 +985,8 @@ for (const { responseFallback, auth, aggregate } of installedUltraCases) test(ag
     function Picker({ kind, model, powerSelections, onSelectModel, reasoningEffort, onSelectPower }) {
       const available = powerSelections.filter(item => item.model === model)
       return React.createElement('div', { style: { display: kind === 'main' || (kind === 'limited' && showLimited) ? 'block' : 'none' } },
-        React.createElement('button', { id: kind, 'data-codex-intelligence-trigger': true,
+        React.createElement('button', { id: kind,
+          ...(entrySources ? { 'data-composer-navigation-target': 'reasoning' } : { 'data-codex-intelligence-trigger': true }),
           'data-selected-reasoning-effort': reasoningEffort }, available.map(item => item.reasoningEffort).join(',') || 'waiting'),
         ...available.map(item => React.createElement('button', { id: kind + '-' + item.reasoningEffort,
           key: item.id, onClick: () => onSelectPower(item) }, item.reasoningEffort)))
@@ -995,8 +1016,10 @@ for (const { responseFallback, auth, aggregate } of installedUltraCases) test(ag
       return client.invalidateQueries()
     }
     if (webpack) {
-      for (const name of ['100001.chunk.js','100002.chunk.js','100003.chunk.js','100004.chunk.js', appName.split('/').at(-1)]) {
-        const script = document.createElement('script'); script.type='module'; script.src='/assets/' + name; document.head.appendChild(script)
+      const scripts = entrySources ? Object.keys(entrySources) : ['assets/100001.chunk.js', 'assets/100002.chunk.js',
+        'assets/100003.chunk.js', 'assets/100004.chunk.js', appName]
+      for (const name of scripts) {
+        const script = document.createElement('script'); script.type='module'; script.src='/' + name; document.head.appendChild(script)
       }
     }
     window.codexAppAssetUrl = prefix => webpack ? (prefix === appName.split('/').at(-1) ? new URL('/'+appName, location.href).href : '')
@@ -1008,14 +1031,19 @@ for (const { responseFallback, auth, aggregate } of installedUltraCases) test(ag
       return native
     }
     const originalFetch = window.fetch
-    window.fetch = (url, options) => url === '/native-model-query-fixture.js'
+    const installedEntries = new Map(Object.entries(entrySources || {}).map(([name, source]) => [new URL('/' + name, location.href).href, source]))
+    window.fetch = (url, options) => installedEntries.has(url) ? Promise.resolve(new Response(installedEntries.get(url))) : url === '/native-model-query-fixture.js'
       ? Promise.resolve({ ok: true, text: async () => initialSource })
       : url === '/' + appName ? Promise.resolve({ ok: true, text: async () => sharedSource }) : originalFetch(url, options)
     renderNative()
-  }, { appName: packaged.appName, factorySource, initialSource, sharedSource, auth, webpack, configQuery: packaged.profile === '26.1103', responseFallback, aggregate })
+  }, { appName: packaged.appName, factorySource, initialSource, sharedSource, auth, webpack, configQuery: !!packaged.configHelperSource,
+    responseFallback, aggregate, entrySources: packaged.entrySources })
   await page.waitForFunction(() => document.getElementById('main')?.textContent === 'medium,max')
+    .catch(error => { error.message += ' Native render errors: ' + JSON.stringify(browserErrors); throw error })
   const nativeObserverCount = await page.evaluate(() => nativeClient.getQueryCache().getAll().reduce((count, query) => count + query.observers.length, 0))
   await page.evaluate(async () => { window.runtime = await installCodexUltraRuntime({ state: ultraState }) })
+  const installed = await page.evaluate(() => runtime.status())
+  assert.notEqual(installed.reason, 'unsupported-query', JSON.stringify({ installed, browserErrors }))
   await page.waitForFunction(() => document.getElementById('main')?.textContent === 'medium,max,ultra').catch(async error => {
     const diagnostic = await page.evaluate(() => ({ status: runtime.status(), main: document.getElementById('main')?.textContent,
       scopes: Array.from(codexUltraScopeChains()).map(chain => [...chain.values()].map(root => ({ queryClient: !!root.queryClient,
@@ -1072,12 +1100,38 @@ for (const { responseFallback, auth, aggregate } of installedUltraCases) test(ag
   await page.waitForFunction(() => document.getElementById('main')?.textContent === 'medium,max')
   await page.evaluate(() => { args = { ...args, includeUltraReasoningEffort: true }; renderNative() })
   await page.waitForFunction(() => document.getElementById('main')?.textContent === 'medium,max,ultra')
-  if (packaged.profile === '26.1103') {
+  if (packaged.configHelperSource) {
     await page.evaluate(() => setNativeConfig({ model_provider: 'openai', model_providers: {} }))
     await page.waitForFunction(() => document.getElementById('main')?.textContent === 'medium,max' && !runtime.status().verified)
     assert.equal(await page.evaluate(() => runtime.status().queryCount), 0)
     await page.evaluate(() => setNativeConfig({ model_provider: 'custom', model_catalog_json: '/synthetic/gaoge-model-catalog.json', model_providers: { custom: {} } }))
     await page.waitForFunction(() => document.getElementById('main')?.textContent === 'medium,max,ultra' && runtime.status().verified)
+  }
+  if (packaged.graphSources) {
+    assert.equal(await page.evaluate(async name => {
+      const registry = (await import('/' + name)).__webpack_require__
+      const changed = source => ({ __webpack_require__: { m: { ...registry.m, j44z: source }, c: registry.c } })
+      try {
+        await discoverCodexUltraGraphRuntime(changed(function unknownQuery() {}), true)
+        return false
+      } catch (error) { return /Unsupported Codex Ultra native signal dependencies/.test(error.message) }
+    }, packaged.appName), true, 'An unrelated query cannot use either adaptation even with declared capabilities')
+    await page.evaluate(() => setNativeLoginRequired(true))
+    await page.waitForFunction(() => !runtime.status().verified && runtime.status().queryCount === 0)
+    await page.evaluate(() => setNativeLoginRequired(false))
+    await page.waitForFunction(() => runtime.status().verified)
+    await page.evaluate(() => { args = { ...args, conversationId: 'isolated-thread', limit: undefined }; renderNative() })
+    await page.waitForFunction(() => runtime.status().verified && modelListRequests.some(entry =>
+      entry.method === 'model/list' && entry.limit === 100 && entry.cursor === null))
+    await page.evaluate(() => setNativeThreadProvider('other'))
+    await page.waitForFunction(() => !runtime.status().verified && modelListRequests.some(entry => entry.modelProvider === 'other')
+      && document.getElementById('main')?.textContent === 'medium,max')
+    await page.evaluate(() => setNativeThreadProvider(null))
+    await page.waitForFunction(() => runtime.status().verified)
+    await page.evaluate(() => { args = { ...args, teamCatalog: { accountId: 'isolated', userId: 'isolated' } }; renderNative() })
+    await page.waitForFunction(() => !runtime.status().verified && document.getElementById('main')?.textContent === 'medium,max')
+    await page.evaluate(() => { args = { ...args, teamCatalog: null }; renderNative() })
+    await page.waitForFunction(() => runtime.status().verified)
   }
   await page.evaluate(() => runtime.dispose())
   await page.waitForFunction(() => document.getElementById('main')?.textContent === 'medium,max')
@@ -1114,6 +1168,14 @@ for (const responseFallback of [false, true]) test(`aggregate public IDs keep th
   assert.equal(h.run('hasUltra()'), false)
   assert.equal(runtime.status().reason, 'setting-disabled')
   runtime.dispose()
+})
+
+test('aggregate declarations cannot extend locked or unavailable native models', () => {
+  const h = harness({ version: '26.1103' })
+  const retained = h.run(`[{isLocked:true},{isAvailable:false},{isDisabled:true},{disabledReason:'restricted'}].map(flags =>
+    codexUltraModelEfforts({model:'sample',supportedReasoningEfforts:['medium'],...flags},
+      {sample:['medium','ultra']},{}).map(level=>level.reasoningEffort).join(','))`)
+  assert.deepEqual(Array.from(retained), ['medium', 'medium', 'medium', 'medium'])
 })
 
 test('aggregate declarations never enable empty or none-only native reasoning capabilities', async () => {

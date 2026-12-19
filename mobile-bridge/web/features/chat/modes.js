@@ -38,14 +38,15 @@ class WorkModes {
   busy(){return !!(this.sending||this.cancelBusy||this.statusBusy);}
   render(view=this.view,sendMode=this.sendMode,sending=this.sending) {
     this.view=view;this.sendMode=sendMode;this.sending=!!sending;
-    const busy=this.busy();
-    const t=BridgeI18n.t,goalSupported=!!view&&(view.host==='local'
+    const busy=this.busy(),modesAllowed=view?.access?.readOnly!==true&&view?.access?.canUseModes!==false;
+    const t=BridgeI18n.t,goalSupported=!!view&&view.access?.readOnly!==true&&(view.host==='local'
       ?view.goalRuntimeAvailable!==false&&view.access?.canUseGoal!==false
       :view.goalRuntimeAvailable===true&&view.access?.canUseGoal===true);
     const goalUnavailableReason=view?.host!=='local'&&view?.access?.runtime==='desktop'?'目标模式暂不支持 SSH 主机':view?.access?.source==='cli'?'当前 Codex 会话暂不支持目标模式':view?.host!=='local'?'目标模式暂不支持 SSH 主机':'未找到桌面 App 的 Codex 运行时';
     this.select.value=this.selection||(view?.collaborationMode==='plan'?'plan':'default');
+    if(!modesAllowed)this.select.value='default';
     if(!goalSupported&&this.select.value==='goal')this.select.value='default';
-    this.select.disabled=!view||view.loadingHistory||view.activating||busy||sendMode==='steer';
+    this.select.disabled=!view||!modesAllowed||view.loadingHistory||view.activating||busy||sendMode==='steer';
     const goalOption=this.select.querySelector('[value=goal]');
     goalOption.disabled=!goalSupported||!!(view?.status==='active'||(view?.goal&&view.goal.status!=='complete')||['pending','unknown'].includes(view?.goalSubmission?.status));
     goalOption.title=t(goalSupported?'':goalUnavailableReason);

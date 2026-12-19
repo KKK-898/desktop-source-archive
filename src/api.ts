@@ -146,6 +146,9 @@ export interface UsageLog {
   service_tier?: string | null
   request_type?: string
   stream?: boolean
+  image_count?: number
+  image_output_tokens?: number
+  billing_mode?: string | null
   duration_ms?: number | null
   first_token_ms?: number | null
   created_at: string

@@ -44,41 +44,48 @@ function selectProjectFactoryCopy(id, copies, reviewed) {
 // test, NOT an Electron/app-server/UI end-to-end test.
 function nativeProjectsFixture(packagePath) {
   const apiFixture = nativeWebpackApiFixture(packagePath)
-  const files = asar.listPackage(packagePath).map(file => file.replace(/^[\\/]/, ''))
-  const candidates = new Map()
-  const splitHelpers = apiFixture.packageVersion === '26.1111.21308'
-  const needed = new Set([
-    'Wbxh', 'qj4H', 'ndjw', 'XsHM', 'XyS0', 's6B0', 'DZgh', 'pSzu', 'cpC0',
-    'V0vl', 'DVsG', 'Xqyo', 'UxLy', 'CnPR', 'h54q', 'FHI1', 'sHm2', 'gLQa',
-    'WVuR', 'pQ7w', 'RFDv', 'HI9o', 'CiYY', 'I3ol', 'ZRtB', 'N2rm', 'EIJx',
-    'yJ6f', 'bnxy', 'ZIaK', 'r8w8', 'E7Ps', 'Rrp3', 'Pfrd', 'dPHU', 'y5af', 'YTFQ', 'wHcA',
-    ...(splitHelpers ? ['tQ31', 'XNy1', 'hu8h'] : []),
-  ])
-  // Shared project helpers can move to another chunk without changing their
-  // factory IDs (26.1111). The AST below still admits only the reviewed IDs.
-  const mayContainFactory = new RegExp(`(?:^|[,{])\\s*["']?(?:${[...needed].join('|')})["']?\\s*\\(`)
-  const legacyMarkers = ['groups:Y,individualProjects:Y', 'thread-project-membership-host-ids', 'function(e){return a(e).replace(/', 'bnxy(e,t,n)']
-  for (const file of files) {
-    if (!/^webview[\\/]assets[\\/].*\.js$/.test(file)) continue
-    const source = asar.extractFile(packagePath, file).toString()
-    if (splitHelpers ? !mayContainFactory.test(source) : !legacyMarkers.some(marker => source.includes(marker))) continue
-    const tree = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS)
-    function visit(node) {
-      if (ts.isMethodDeclaration(node) && node.body && node.parameters.length === 3 && ts.isObjectLiteralExpression(node.parent)) {
-        const id = node.name.text
-        if (needed.has(id)) {
-          if (!candidates.has(id)) candidates.set(id, [])
-          candidates.get(id).push({ id, source: node.getText(tree), file })
+  const split = apiFixture.packageVersion === require('./codex-api-split-native-fixture.cjs').splitVersion
+  const modern = split && require('./codex-api-split-projects-fixture.cjs')
+  function legacyModules() {
+    const files = asar.listPackage(packagePath).map(file => file.replace(/^[\\/]/, ''))
+    const candidates = new Map()
+    const splitHelpers = apiFixture.packageVersion === '26.1111.21308'
+    const needed = new Set([
+      'Wbxh', 'qj4H', 'ndjw', 'XsHM', 'XyS0', 's6B0', 'DZgh', 'pSzu', 'cpC0',
+      'V0vl', 'DVsG', 'Xqyo', 'UxLy', 'CnPR', 'h54q', 'FHI1', 'sHm2', 'gLQa',
+      'WVuR', 'pQ7w', 'RFDv', 'HI9o', 'CiYY', 'I3ol', 'ZRtB', 'N2rm', 'EIJx',
+      'yJ6f', 'bnxy', 'ZIaK', 'r8w8', 'E7Ps', 'Rrp3', 'Pfrd', 'dPHU', 'y5af', 'YTFQ', 'wHcA',
+      ...(splitHelpers ? ['tQ31', 'XNy1', 'hu8h'] : []),
+    ])
+    // Shared project helpers can move to another chunk without changing their
+    // factory IDs (26.1111). The AST below still admits only the reviewed IDs.
+    const mayContainFactory = new RegExp(`(?:^|[,{])\\s*["']?(?:${[...needed].join('|')})["']?\\s*\\(`)
+    const legacyMarkers = ['groups:Y,individualProjects:Y', 'thread-project-membership-host-ids', 'function(e){return a(e).replace(/', 'bnxy(e,t,n)']
+    for (const file of files) {
+      if (!/^webview[\\/]assets[\\/].*\.js$/.test(file)) continue
+      const source = asar.extractFile(packagePath, file).toString()
+      if (splitHelpers ? !mayContainFactory.test(source) : !legacyMarkers.some(marker => source.includes(marker))) continue
+      const tree = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS)
+      function visit(node) {
+        if (ts.isMethodDeclaration(node) && node.body && node.parameters.length === 3 && ts.isObjectLiteralExpression(node.parent)) {
+          const id = node.name.text
+          if (needed.has(id)) {
+            if (!candidates.has(id)) candidates.set(id, [])
+            candidates.get(id).push({ id, source: node.getText(tree), file })
+          }
         }
+        ts.forEachChild(node, visit)
       }
-      ts.forEachChild(node, visit)
+      visit(tree)
     }
-    visit(tree)
+    assert.deepEqual([...needed].filter(id => !candidates.has(id)), [], 'Reviewed native project closure changed')
+    const records = new Map([...candidates].map(([id, copies]) => [id, splitHelpers
+      ? selectProjectFactoryCopy(id, copies, desktopCopies1111[id])
+      : copies.reduce((best, copy) => copy.source.length > best.source.length ? copy : best)]))
+    return records
   }
-  assert.deepEqual([...needed].filter(id => !candidates.has(id)), [], 'Reviewed native project closure changed')
-  const records = new Map([...candidates].map(([id, copies]) => [id, splitHelpers
-    ? selectProjectFactoryCopy(id, copies, desktopCopies1111[id])
-    : copies.reduce((best, copy) => copy.source.length > best.source.length ? copy : best)]))
+  const splitHelpers = require('./codex-api-split-native-fixture.cjs').contentOwner(apiFixture.packageVersion)
+  const records = split ? modern.projectModules(packagePath) : legacyModules()
   assert.match(records.get('Wbxh').source, /projectCatalog/)
   assert.match(records.get('Wbxh').source, /readMemberships\(\)/)
   assert.match(records.get('DZgh').source, /hasLoadedProjectSources/)
@@ -284,21 +291,25 @@ function nativeProjectsFixture(packagePath) {
 
     registry.n = value => () => value
     registry.j = 348410
-    for (const [id, record] of records) registry.m[id] = vm.runInThisContext('({' + record.source + '})')[id]
-    const globalKeys = registry('HI9o')
-    const membershipTools = registry('CiYY')
-    const orderTools = registry('I3ol')
-    const projectTools = registry('ZRtB')
-    const hosts = registry('N2rm')
-    const paths = registry('EIJx')
-    const worktrees = registry('yJ6f')
-    cache('DBCl', {
-      ...registry.c.DBCl.exports, Q2Y: globalKeys.Q2, yDt: globalKeys.yD,
-      DZs: membershipTools.DZ, Ko0: orderTools.Ko, ycq: projectTools.yc, PuL: projectTools.Pu,
-      ZJQ: hosts.ZJ, iwv: hosts.iw, qPI: paths.qP, n9x: worktrees.n9, YHz: worktrees.YH,
-      yIh: { safeParse: () => ({ success: false }) }, m20: '~', JXB: value => value,
-      aiU: { THREAD_SORT_KEY: 'thread-sort-key' },
-    })
+    for (const [id, record] of records) registry.m[id] = record.source.startsWith('function(')
+      ? vm.runInThisContext('('+record.source+')') : vm.runInThisContext('({' + record.source + '})')[id]
+    if (split) modern.configure({registry,cache,records,descriptor,constant,primitive,keys,entryMap})
+    else {
+      const globalKeys = registry('HI9o')
+      const membershipTools = registry('CiYY')
+      const orderTools = registry('I3ol')
+      const projectTools = registry('ZRtB')
+      const hosts = registry('N2rm')
+      const paths = registry('EIJx')
+      const worktrees = registry('yJ6f')
+      cache('DBCl', {
+        ...registry.c.DBCl.exports, Q2Y: globalKeys.Q2, yDt: globalKeys.yD,
+        DZs: membershipTools.DZ, Ko0: orderTools.Ko, ycq: projectTools.yc, PuL: projectTools.Pu,
+        ZJQ: hosts.ZJ, iwv: hosts.iw, qPI: paths.qP, n9x: worktrees.n9, YHz: worktrees.YH,
+        yIh: { safeParse: () => ({ success: false }) }, m20: '~', JXB: value => value,
+        aiU: { THREAD_SORT_KEY: 'thread-sort-key' },
+      })
+    }
     const services = registry.c.GaA7.exports.appServices
     Object.assign(services, {
       executionPaths: { read: async () => ({ codexHome: '/synthetic-home/.codex' }) },
@@ -317,11 +328,11 @@ function nativeProjectsFixture(packagePath) {
         write: (...args) => { observed.writes.push(args); throw Error('Unexpected native state write') },
       },
     })
-    const groupsDescriptor = registry('DZgh').sS
+    const groupsDescriptor = registry('DZgh')[split?'$':'sS']
     const sidebarMode = registry('pasN').l
-    const sidebarDescriptor = registry('sHm2').v
+    const sidebarDescriptor = registry('sHm2')[split?'O':'v']
     const emptyChatGptSource = { pinnedTargets: [], projects: [], pinnedProjects: [], chatTargets: [] }
-    const access = registry('eFn4')
+    const access = registry(split?'OFP1':'eFn4')
     async function settle(read) {
       for (let round = 0; round < 30; round++) {
         const result = read()
@@ -342,8 +353,9 @@ function nativeProjectsFixture(packagePath) {
       readGroups: () => settle(() => scope.get(groupsDescriptor, 'codex')),
       readSidebar: () => settle(() => scope.get(sidebarDescriptor, { sidebarMode: scope.get(sidebarMode) === 'codex' ? 'codex' : 'chatgpt', chatGptSource: emptyChatGptSource })),
       readMode: () => scope.get(sidebarMode),
-      readLocalAccess: () => scope.get(access.VJ),
-      readCloudAccess: () => scope.get(access.xI),
+      setDetail: value => registry('qixt')[split?'a':'aK'](scope,value),
+      readLocalAccess: () => scope.get(access[split?'V':'VJ']),
+      readCloudAccess: () => scope.get(access[split?'x':'xI']),
       readIdentity: () => scope.get(base.descriptors.realAuth),
     }
   }

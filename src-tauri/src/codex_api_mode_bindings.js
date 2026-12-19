@@ -314,7 +314,12 @@ function codexApiModeCommittedScopes(appScope, document) {
     const hooks = new Set();
     for (let hook = fiber.memoizedState; hook && !hooks.has(hook) && hooks.size < 256; hook = hook.next) {
       hooks.add(hook);
-      const scope = hook.memoizedState?.current;
+      const memo = hook.memoizedState;
+      // The split desktop's useScope hook now commits useMemo(handle,
+      // [node, token]). Only accept the exact node/token pair on this root.
+      const scope = Array.isArray(memo) && memo.length === 2 && Array.isArray(memo[1])
+        && memo[1].length === 2 && memo[1][0] === memo[0]?.node && memo[1][1] === appScope
+        ? memo[0] : memo?.current;
       if (valid(scope)) scopes.set(scope.node, scope);
     }
     if (fiber.child) stack.push(fiber.child);
@@ -328,7 +333,13 @@ function codexApiModeCommittedScopes(appScope, document) {
 function codexApiModeLocalOnboardingBindings(records, options = {}) {
   const stores = records.filter(record => typeof record?.source === 'string' && record.source.includes('Persisted atom store accessed before initialization')
     && record.source.includes('preservePendingPublishes') && record.source.includes('savedCustomSectionOperationIds'));
-  const store = stores.length === 1 ? stores[0].exports : null;
+  const raw = stores.length === 1 ? stores[0].exports : null;
+  const split = raw && ['A','K','c','N','T','J','j'].every(key => typeof raw[key] === 'function'
+    && stores[0].source.includes(key + ':' + Function.prototype.toString.call(raw[key])))
+    && Function.prototype.toString.call(raw.A).includes('preservePendingPublishes')
+    && Function.prototype.toString.call(raw.J).includes('!1,void 0,')
+    && Function.prototype.toString.call(raw.T).includes('.get(');
+  const store = split ? {A2:raw.A, Ki:raw.K, cz:raw.c, Nj:raw.N, TB:raw.T, JQ:raw.J, jx:raw.j} : raw;
   const supported = store && ['TB', 'JQ', 'jx', 'cz', 'Nj'].every(name => typeof store[name] === 'function')
     && /recordUpdate/.test(Function.prototype.toString.call(store.JQ))
     && /\.has\(/.test(Function.prototype.toString.call(store.TB));
@@ -342,12 +353,17 @@ function codexApiModeLocalOnboardingBindings(records, options = {}) {
   function persistenceContract(projectProbe = false) {
     try {
       const bridge = (options.window || globalThis.window)?.electronBridge;
+      if (split && typeof bridge?.desktopUserAgent === 'string') {
+        return /^Codex Desktop\/26\.1215\.40051 \([^)]+\)$/.test(bridge.desktopUserAgent) && supported
+          && bridge.getDesktopUserAgent == null ? 'content-owner' : null;
+      }
       const agent = bridge?.getDesktopUserAgent?.();
       const legacy = typeof agent === 'string' && /^Codex Desktop\/26\.1103\.(?:32239|60933) \([^)]+\)$/.test(agent);
       const modern = typeof agent === 'string' && /^Codex Desktop\/26\.1111\.21308 \([^)]+\)$/.test(agent);
       // The modern sidebar bootstrap reads projects; neither a completion
       // receipt nor a project-ownership probe needs that data.
-      if (modern) return projectProbe || modernStore ? 'content-owner' : null;
+      if (modern && !split) return projectProbe || modernStore ? 'content-owner' : null;
+      if (split) return null;
       if (!legacy) return null;
       const bootstrap = bridge?.getInitialSidebarBootstrap?.();
       if (!bootstrap || typeof bootstrap !== 'object') return null;
@@ -362,6 +378,8 @@ function codexApiModeLocalOnboardingBindings(records, options = {}) {
   }
   let lastApplied = '';
   return {
+    usesHostSettingsIdentity: () => split === true && persistenceContract() === 'content-owner',
+    hostGeneration: () => supported && store.cz() === 'host' ? store.Nj() : null,
     projectOwnerContract() {
       const contract = persistenceContract(true);
       return contract === 'renderer-owner' || contract === 'content-owner' ? contract : null;
@@ -466,40 +484,73 @@ function codexApiModeWebpackBindings(options) {
     const nativeSetter = one(setters, 'exported mode setter');
     const setterSource = Function.prototype.toString.call(nativeSetter);
     if (!setterSource.includes('{optimistic:!1}') || !setterSource.includes('logProductEvent')) unsupported('mode setter body');
-    const captured = [], stop = {};
-    let stopped = false;
-    try { nativeSetter({get(value) { captured.push(value); }, set(value, state) {
-      if (captured.length !== 2 || value !== captured[1] || state?.detailLevel !== 'STEPS_COMMANDS') unsupported('mode setter probe');
-      stopped = true; throw stop;
-    }}, 'STEPS_COMMANDS'); } catch (error) { if (error !== stop) throw error; }
-    if (!stopped) unsupported('mode setter write boundary');
-    const [modeDescriptor, optimisticDescriptor] = captured;
+    const splitRenderer = setterSource.includes('explicit:');
+    // In the split renderer the setter also reads settings query state. Do not
+    // execute that read on a fake scope. Resolve the reviewed exports directly
+    // and verify the setter, detail policy, access and service dependencies.
+    let modeDescriptor, optimisticDescriptor, authDescriptor, authInputDescriptor,
+      policyDescriptor, accessDescriptor, localAccessDescriptor, serviceExports, statsigDescriptor;
+    if (splitRenderer) {
+      const loaded = id => one(records.filter(record => record.id === id), id);
+      const policy = loaded('r8WG'), auth = loaded('CWeU'), access = loaded('OFP1'), stats = loaded('OMIV');
+      if (setterRecord.id !== 'qixt' || !setterRecord.source.includes('c=n("r8WG")')
+        || !setterRecord.source.includes('Q:()=>h') || !setterRecord.source.includes('h=a.u(u.u,({get:e})=>e(c.a))')
+        || !setterSource.includes('let n=e.get(h),r=e.get(c.K),a={detailLevel:t,explicit:d.v(e.get)};e.set(c.K,a)')
+        || !setterSource.includes('d.P(e,s.TV.conversationDetailMode,t,{optimistic:!1})')
+        || !policy.source.includes('s=n("OFP1")') || !policy.source.includes('K:m,O:h,P:g,_:f,a:_')
+        || !policy.source.includes('m=i.L(d.u,()=>null),g=i.u(d.u,({get:e})=>{let t=e(s.l);if("denied"===t.status&&"unsupported-auth"===t.reason)return"coding";let n=e(s.V);return p.E(n.status,"allowed","loading","error")?"preference":"everyday"}')
+        || !auth.source.includes('l=i.L(r.u,({scope:e})=>') || !auth.source.includes('authenticatedAccountId:i,authenticatedUserId:r')
+        || !auth.source.includes('P:l,h:u,t:c') || !access.source.includes('$:()=>S,p:()=>L,V:()=>R')
+        || !access.source.includes('l:()=>x,c:()=>A') || !access.source.includes('o=n("GaA7")')
+        || !access.source.includes('o.appServices?.accessInputs') || !access.source.includes('S=i.L(l.u,()=>({accountId:null,accountInfoError:!1,accountInfoLoading:!0,authLoading:!0,authMethod:null,plan:null,supportedSurface:!0,workCloudSupportedSurface:!0})')
+        || !stats.source.includes('let l=i.v(a.u,null)') || !stats.source.includes('M:l,O:function')
+        || !stats.source.includes('t.on("values_updated",') || !stats.source.includes('getFeatureGate')) unsupported('split renderer mode contract');
+      modeDescriptor = setterRecord.exports.Q;
+      optimisticDescriptor = policy.exports.K;
+      authDescriptor = auth.exports.P;
+      authInputDescriptor = access.exports.$;
+      policyDescriptor = policy.exports.P;
+      accessDescriptor = access.exports.l;
+      localAccessDescriptor = access.exports.V;
+      statsigDescriptor = stats.exports.M;
+      serviceExports = imported(access, 'o');
+    } else {
+      const captured = [], stop = {};
+      let stopped = false;
+      try { nativeSetter({get(value) { captured.push(value); }, set(value, state) {
+        if (captured.length !== 2 || value !== captured[1] || state?.detailLevel !== 'STEPS_COMMANDS') unsupported('mode setter probe');
+        stopped = true; throw stop;
+      }}, 'STEPS_COMMANDS'); } catch (error) { if (error !== stop) throw error; }
+      if (!stopped) unsupported('mode setter write boundary');
+      [modeDescriptor, optimisticDescriptor] = captured;
+      const authRecord = one(records.filter(record => record.source.includes('accountLoading:!0,accountStructure:null,accountUserId:')
+        && record.source.includes('authenticatedAccountId:') && record.source.includes('hasChatGptToken:')), 'authentication');
+      const authMatch = match(authRecord.source, /([\w$]+)=\(0,[\w$]+\.[\w$]+\)\([\w$]+\.[\w$]+,\(\{scope:([\w$]+)\}\)=>\{let [\w$]+=\2\.get\([\w$]+\);return\{accountId:null,accountLoading:!0,accountStructure:null,accountUserId:/g, 'authentication descriptor');
+      authDescriptor = exported(authRecord, authMatch[1]);
+      const inputRecord = one(records.filter(record => record.source.includes('accountInfoError:!1,accountInfoLoading:!0,authLoading:!0,authMethod:null,plan:null,supportedSurface:!0,workCloudSupportedSurface:!0')), 'access input');
+      const inputMatch = match(inputRecord.source, /([\w$]+)=\(0,[\w$]+\.[\w$]+\)\([\w$]+\.[\w$]+,\(\)=>\(\{accountId:null,accountInfoError:!1,accountInfoLoading:!0,authLoading:!0,authMethod:null,plan:null,supportedSurface:!0,workCloudSupportedSurface:!0\}/g, 'access input descriptor');
+      authInputDescriptor = exported(inputRecord, inputMatch[1]);
+      const policyRecord = one(records.filter(record => record.source.includes('workModeAccess!=null')
+        && record.source.includes('"preference":"everyday"') && record.source.includes('"unsupported-auth"')), 'mode policy');
+      const policyMatch = match(policyRecord.source, /([\w$]+)=\(0,[\w$]+\.[\w$]+\)\([\w$]+\.[\w$]+,\(\{get:([\w$]+)\}\)=>\{let [\w$]+=\2\(([\w$]+)\.([\w$]+)\);if\("denied"===[\w$]+\.status&&"unsupported-auth"===[\w$]+\.reason\)return"coding";let [\w$]+=\2\(\3\.([\w$]+)\);return"allowed"===[\w$]+\.status\|\|"loading"===[\w$]+\.status\|\|"error"===[\w$]+\.status\?"preference":"everyday"\}/g, 'mode policy descriptor');
+      policyDescriptor = exported(policyRecord, policyMatch[1]);
+      const accessExports = imported(policyRecord, policyMatch[3]);
+      accessDescriptor = accessExports[policyMatch[4]];
+      localAccessDescriptor = accessExports[policyMatch[5]];
+      const serviceMatch = match(policyRecord.source, /([\w$]+)\.appServices\?\.workModeAccess!=null/g, 'native app services');
+      serviceExports = imported(policyRecord, serviceMatch[1]);
+      const statsigRecord = one(records.filter(record => record.source.includes('getFeatureGate')
+        && record.source.includes('checkGate') && record.source.includes('"values_updated"')
+        && /let [\w$]+=\(0,[\w$]+\.[\w$]+\)\([\w$]+\.[\w$]+,null\)/.test(record.source)), 'identity context');
+      const statsigMatch = match(statsigRecord.source, /let ([\w$]+)=\(0,[\w$]+\.[\w$]+\)\([\w$]+\.[\w$]+,null\)/g, 'identity context descriptor');
+      statsigDescriptor = exported(statsigRecord, statsigMatch[1]);
+    }
     const appScope = modeDescriptor?.scope;
     if (appScope?.__scopeBrand !== 'AppScope' || typeof appScope.id !== 'symbol'
-      || optimisticDescriptor?.scope !== appScope || captured.some(value => typeof value?.resolve !== 'function')) unsupported('mode AppScope');
-    const authRecord = one(records.filter(record => record.source.includes('accountLoading:!0,accountStructure:null,accountUserId:')
-      && record.source.includes('authenticatedAccountId:') && record.source.includes('hasChatGptToken:')), 'authentication');
-    const authMatch = match(authRecord.source, /([\w$]+)=\(0,[\w$]+\.[\w$]+\)\([\w$]+\.[\w$]+,\(\{scope:([\w$]+)\}\)=>\{let [\w$]+=\2\.get\([\w$]+\);return\{accountId:null,accountLoading:!0,accountStructure:null,accountUserId:/g, 'authentication descriptor');
-    const authDescriptor = exported(authRecord, authMatch[1]);
-    const inputRecord = one(records.filter(record => record.source.includes('accountInfoError:!1,accountInfoLoading:!0,authLoading:!0,authMethod:null,plan:null,supportedSurface:!0,workCloudSupportedSurface:!0')), 'access input');
-    const inputMatch = match(inputRecord.source, /([\w$]+)=\(0,[\w$]+\.[\w$]+\)\([\w$]+\.[\w$]+,\(\)=>\(\{accountId:null,accountInfoError:!1,accountInfoLoading:!0,authLoading:!0,authMethod:null,plan:null,supportedSurface:!0,workCloudSupportedSurface:!0\}/g, 'access input descriptor');
-    const authInputDescriptor = exported(inputRecord, inputMatch[1]);
-    const policyRecord = one(records.filter(record => record.source.includes('workModeAccess!=null')
-      && record.source.includes('"preference":"everyday"') && record.source.includes('"unsupported-auth"')), 'mode policy');
-    const policyMatch = match(policyRecord.source, /([\w$]+)=\(0,[\w$]+\.[\w$]+\)\([\w$]+\.[\w$]+,\(\{get:([\w$]+)\}\)=>\{let [\w$]+=\2\(([\w$]+)\.([\w$]+)\);if\("denied"===[\w$]+\.status&&"unsupported-auth"===[\w$]+\.reason\)return"coding";let [\w$]+=\2\(\3\.([\w$]+)\);return"allowed"===[\w$]+\.status\|\|"loading"===[\w$]+\.status\|\|"error"===[\w$]+\.status\?"preference":"everyday"\}/g, 'mode policy descriptor');
-    const policyDescriptor = exported(policyRecord, policyMatch[1]);
-    const accessExports = imported(policyRecord, policyMatch[3]);
-    const accessDescriptor = accessExports[policyMatch[4]], localAccessDescriptor = accessExports[policyMatch[5]];
-    const serviceMatch = match(policyRecord.source, /([\w$]+)\.appServices\?\.workModeAccess!=null/g, 'native app services');
-    const serviceExports = imported(policyRecord, serviceMatch[1]);
+      || optimisticDescriptor?.scope !== appScope || [modeDescriptor,optimisticDescriptor].some(value => typeof value?.resolve !== 'function')) unsupported('mode AppScope');
     const services = () => serviceExports?.appServices;
     if (typeof services()?.settings?.write !== 'function' || typeof services()?.settings?.read !== 'function'
       || typeof services()?.workModeAccess?.publish !== 'function') waiting('Awaiting native settings services');
-    const statsigRecord = one(records.filter(record => record.source.includes('getFeatureGate')
-      && record.source.includes('checkGate') && record.source.includes('"values_updated"')
-      && /let [\w$]+=\(0,[\w$]+\.[\w$]+\)\([\w$]+\.[\w$]+,null\)/.test(record.source)), 'identity context');
-    const statsigMatch = match(statsigRecord.source, /let ([\w$]+)=\(0,[\w$]+\.[\w$]+\)\([\w$]+\.[\w$]+,null\)/g, 'identity context descriptor');
-    const statsigDescriptor = exported(statsigRecord, statsigMatch[1]);
     for (const descriptor of [authDescriptor,authInputDescriptor,policyDescriptor,accessDescriptor,localAccessDescriptor,statsigDescriptor]) {
       if (descriptor?.scope !== appScope || typeof descriptor.resolve !== 'function') unsupported('cross-scope native descriptor');
     }
@@ -512,16 +563,21 @@ function codexApiModeWebpackBindings(options) {
       const user = typeof client?.getContext === 'function' ? client.getContext()?.user : null;
       const identity = user ? {userId:user.userID??null,accountId:user.customIDs?.account_id??null,
         authMethod:typeof user.custom?.auth_method==='string'?user.custom.auth_method:null,stableId:user.customIDs?.stableID??null}:null;
-      return {authMethod:auth?.authMethod??null,authLoading:auth?.authLoading!==false,
+      const input = scope.get(authInputDescriptor);
+      const mixed = splitRenderer && auth?.authMethod === 'apikey' && (input?.authMethod !== 'apikey'
+        || input.authLoading !== false || input.accountId != null || auth.authenticatedUserId != null
+        || auth.accountUserId != null || auth.userId != null || identity?.userId != null);
+      return {authMethod:auth?.authMethod??null,authLoading:auth?.authLoading!==false || mixed,
         authAccountId:auth?.accountId??null,authenticatedAccountId:auth?.authenticatedAccountId??null,
         hasChatGptToken:auth?.hasChatGptToken===true,identity,detailLevel:scope.get(modeDescriptor),policy:scope.get(policyDescriptor),
-        access:scope.get(accessDescriptor),localAccess:scope.get(localAccessDescriptor),authInput:scope.get(authInputDescriptor)};
+        access:scope.get(accessDescriptor),localAccess:scope.get(localAccessDescriptor),authInput:input};
     };
     const setCoding = async scope => {
       const before=read(scope), input=before.authInput;
       if(before.authLoading||before.authMethod!=='apikey'||before.authAccountId!=null||before.authenticatedAccountId!=null||before.hasChatGptToken
         ||before.identity?.authMethod!=='apikey'||before.identity?.accountId!=null) throw new Error('Native API authentication is not ready');
       if(!input||typeof input!=='object'||input.accountId!=null) throw new Error('Native API access input is not ready');
+      if (splitRenderer && (input.authMethod!=='apikey'||input.authLoading!==false)) throw new Error('Native API access input is not ready');
       if(input.authMethod!=='apikey'||input.authLoading!==false) scope.set(authInputDescriptor,{...input,authMethod:'apikey',authLoading:false});
       if(read(scope).policy==='everyday') throw new Error('Native access policy still requires everyday mode');
       await nativeSetter(scope,'STEPS_COMMANDS'); return read(scope);
@@ -541,13 +597,33 @@ function codexApiModeWebpackBindings(options) {
           if(!props||!['codex','work'].includes(props.mode)||typeof props.codexAvailable!=='boolean'||typeof props.onModeSelect!=='function'
             ||props.onNewChat!=null||props.disabled===true||typeof owner.type!=='function')continue;
           const body=Function.prototype.toString.call(owner.type);
+          if(splitRenderer && body.includes('sidebarElectron.productMode.trigger') && body.includes('onCloseAutoFocus:')
+            && body.includes('["work","codex"]:["work"]') && body.includes('.codexDescription')
+            && /codexAvailable:[\w$]+,disabled:[\w$]+,mode:[\w$]+,onDismissCoachmark:[\w$]+,onModeSelect:[\w$]+,onNewChat:[\w$]+,showWorkBranding:[\w$]+/.test(body))return true;
           if(body.includes('sidebarElectron.productMode.trigger')&&body.includes('sidebarElectron.productMode.work.description.recommended')
             &&body.includes('sidebarElectron.productMode.codex.description.developer')&&body.includes('onCloseAutoFocus:')
             &&/codexAvailable:[\w$]+,disabled:[\w$]+,mode:[\w$]+,navigationHeading:[\w$]+,onModeSelect:[\w$]+,onNewChat:[\w$]+,workModeAccess:[\w$]+/.test(body))return true;
         }return false;}if(fiber.sibling&&fiber!==current)stack.push([fiber.sibling,parent]);if(fiber.child)stack.push([fiber.child,fiber]);}
       return false;
     };
-    return {error:null,get appServices(){return services()},appScope,scopes,read,setCoding,isModeControlEvent,
+    // In this renderer the private content-owner key no longer belongs to
+    // applicationState.read. The public settings service compares the supplied
+    // identity against its own active execution identity before returning an
+    // effective detail level. Never treat a configured preference as proof.
+    const projectIdentity = () => {
+      if (!splitRenderer) return null;
+      const owners = scopes().map(read);
+      if (owners.length !== 1) return null;
+      const value = owners[0], input = value.authInput, id = value.identity;
+      if (value.authMethod !== 'apikey' || value.authLoading || value.authAccountId != null
+        || value.authenticatedAccountId != null || value.hasChatGptToken || id?.authMethod !== 'apikey'
+        || id.accountId != null || id.userId != null || !id.stableId || typeof id.stableId !== 'string'
+        || input?.authMethod !== 'apikey' || input.authLoading !== false || input.accountId != null
+        || value.detailLevel !== 'STEPS_COMMANDS' || !['coding','preference'].includes(value.policy)
+        || value.localAccess?.status !== 'allowed' || value.localAccess.accountId != null) return null;
+      return id;
+    };
+    return {error:null,get appServices(){return services()},appScope,scopes,read,setCoding,isModeControlEvent,projectIdentity,
       localOnboarding:codexApiModeLocalOnboardingBindings(records, options),
       modeDescriptor,optimisticDescriptor,authDescriptor,authInputDescriptor,statsigDescriptor,policyDescriptor,accessDescriptor,localAccessDescriptor};
   } catch(error) {return {error:String(error?.message||error),pending:error?.code==='API_MODE_NATIVE_PENDING'};}

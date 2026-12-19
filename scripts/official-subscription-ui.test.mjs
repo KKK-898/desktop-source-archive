@@ -23,14 +23,15 @@ function prepared(body) {
   const inviter = body.inviter_email || body.inviterEmail || ''
   const email = body.account_email || body.accountEmail
   const plan = body.plan_id || body.planId
+  const enabled = email !== 'disabled@example.test'
   return {
-    config: { enabled: true, online_payment_only: true, allow_stacking: true, excess_not_refundable: true },
+    config: { enabled, online_payment_only: true, allow_stacking: true, excess_not_refundable: true },
     account_email: email, plan_id: plan,
     relation: email === 'bound@example.test' ? { status: 'qualified', inviter_email: 'existing@example.test' }
-      : email === 'skipped@example.test' ? { status: 'skipped' }
-      : inviter ? { status: 'preview', inviter_email: inviter } : null,
+      : inviter ? { status: 'preview', inviter_email: inviter }
+      : email === 'skipped@example.test' ? { status: 'skipped' } : null,
     reward_preview: { plan_id: plan, invitee_amount: 50, inviter_amount: 50 },
-    coupons: [
+    coupons: !enabled ? [] : [
       { id: 42, plan_id: 'pro25x', face_amount: 50, status: 'available', beneficiary: 'inviter' },
       { id: 43, plan_id: 'pro5x', face_amount: 500, status: 'available', beneficiary: 'inviter' },
       { id: 44, plan_id: 'pro25x', face_amount: 4000, status: 'available', beneficiary: 'inviter' },
@@ -185,12 +186,36 @@ test('official subscription browser regression', { timeout: 120000 }, async (t) 
       await checkout.getByRole('button', { name: '下一步' }).click()
       await page.waitForFunction(() => window.__qaSelection?.ready && window.__qaSelection.inviterEmail === '' && window.__qaSelection.payableAmount === 3800)
       assert.equal(await summaryPanel.locator('.referral-stats').count(), 0, 'switching accounts clears previous invitation data')
-      for (const email of ['bound@example.test', 'skipped@example.test']) {
+      const switchAccount = async (email) => {
         await page.evaluate((email) => { window.__qaProps.accountEmail = email; window.__qaProps.sessionJson = JSON.stringify({user:{email},accessToken:'synthetic-test-only'}) }, email)
+      }
+      await switchAccount('skipped@example.test')
+      const inviter = checkout.getByLabel('邀请人 ChatGPT 邮箱（选填）')
+      const next = checkout.getByRole('button', { name: '下一步' })
+      await inviter.waitFor()
+      assert.equal(await page.evaluate(() => window.__qaSelection.ready), false)
+      await next.click()
+      await page.waitForFunction(() => window.__qaSelection?.ready && window.__qaSelection.payableAmount === 3800)
+      assert.equal(await page.evaluate(() => window.__qaSelection.inviterEmail), '')
+      await checkout.getByRole('button', { name: '修改邀请人' }).click()
+      await inviter.fill('invalid@example.test')
+      await next.click()
+      await checkout.getByRole('alert').waitFor()
+      assert.equal(await inviter.inputValue(), 'invalid@example.test')
+      assert.equal(await page.evaluate(() => window.__qaSelection.ready), false)
+      await inviter.fill('friend@example.test')
+      await next.click()
+      await page.waitForFunction(() => window.__qaSelection?.ready && window.__qaSelection.payableAmount === 3750)
+      assert.equal(await page.evaluate(() => window.__qaSelection.inviterEmail), 'friend@example.test')
+      for (const email of ['bound@example.test', 'disabled@example.test']) {
+        await switchAccount(email)
+        await checkout.getByText(email === 'bound@example.test' ? /已绑定邀请人/ : /邀请优惠活动已关闭/).waitFor()
         await page.waitForFunction(() => window.__qaSelection?.ready)
-        assert.equal(await checkout.getByLabel('邀请人 ChatGPT 邮箱（选填）').count(), 0, 'existing relations never show inviter input')
-        assert.equal(await checkout.getByRole('button', { name: '下一步' }).count(), 0)
+        assert.equal(await inviter.count(), 0, 'only a qualified relation or a disabled campaign bypasses the inviter step')
+        assert.equal(await next.count(), 0)
         assert.equal(await checkout.getByRole('button', { name: '修改邀请人' }).count(), 0)
+        assert.equal(await page.evaluate(() => window.__qaSelection.inviterEmail), '')
+        assert.equal(await page.evaluate(() => window.__qaSelection.payableAmount), 3800)
       }
       assert.ok(calls.some((call) => call.body.plan_id === 'pro25x' && call.body.inviter_email === 'friend@example.test'))
       assert.deepEqual(errors, [])
@@ -241,7 +266,7 @@ test('official subscription browser regression', { timeout: 120000 }, async (t) 
       await page.locator('.official-identify-dialog').getByRole('button', { name: '打开 GPT 登录需要订阅的账号', exact: true }).click()
       await page.locator('.official-identify-dialog').getByRole('button', { name: '已打开登录，进行下一步', exact: true }).click()
       await page.locator('.official-identify-dialog').getByRole('button', { name: '点击获取 Session', exact: true }).click()
-      await page.getByPlaceholder('请把文本全部复制到框内', { exact: true }).fill(JSON.stringify({user:{email:'buyer@example.test'},accessToken:'synthetic-test-only'}))
+      await page.getByPlaceholder('请把文本全部复制到框内', { exact: true }).fill(JSON.stringify({user:{email:'skipped@example.test'},accessToken:'synthetic-test-only'}))
       await page.locator('.official-identify-dialog').getByRole('button', { name: '确定', exact: true }).click()
       await page.getByRole('button', { name: '确定订阅', exact: true }).click()
       const dialog = page.locator('.official-payment-dialog')
@@ -260,9 +285,10 @@ test('official subscription browser regression', { timeout: 120000 }, async (t) 
       })
       const checkoutCalls = calls.filter((call) => call.path.endsWith('/payment/orders'))
       assert.equal(checkoutCalls.length, 1, 'first click creates one order and opens payment')
-      assert.equal(checkoutCalls[0].body.official_subscription_session.account_email, 'buyer@example.test')
+      assert.equal(checkoutCalls[0].body.official_referral.inviter_email, 'friend@example.test')
+      assert.equal(checkoutCalls[0].body.official_subscription_session.account_email, 'skipped@example.test')
       assert.equal(checkoutCalls[0].body.official_subscription_session.session_json,
-        JSON.stringify({user:{email:'buyer@example.test'},accessToken:'synthetic-test-only'}))
+        JSON.stringify({user:{email:'skipped@example.test'},accessToken:'synthetic-test-only'}))
       await page.getByRole('dialog').filter({ hasText: '刷新状态' }).waitFor()
       await page.getByRole('dialog').filter({ hasText: '刷新状态' }).getByRole('button', { name: '取消支付', exact: true }).click()
       await page.getByRole('button', { name: '我的订阅信息', exact: true }).first().click()
@@ -279,7 +305,7 @@ test('official subscription browser regression', { timeout: 120000 }, async (t) 
     })
 
     const siteRoot = process.env.GAOGE_SUBSCRIPTION_SITE_DIR || path.resolve(root, '../facai888/apps/subscription-site/dist-baseline')
-    await t.test('website four tiers, responsive layout and Pro 25x referral checkout', { skip: !existsSync(path.join(siteRoot, 'index.html')) }, async () => {
+    await t.test('website four tiers, responsive layout and Pro 50x referral checkout', { skip: !existsSync(path.join(siteRoot, 'index.html')) }, async () => {
       staticServer = createHttpServer(async (req, res) => {
         const pathname = new URL(req.url, 'http://localhost').pathname
         const file = path.resolve(siteRoot, '.' + (pathname === '/' ? '/index.html' : pathname))
@@ -304,8 +330,8 @@ test('official subscription browser regression', { timeout: 120000 }, async (t) 
       })
       assert.equal(await page.locator('.plan-card').count(), 4)
       assert.match(await page.locator('.plan-card.pro20x').innerText(), /\$200/)
-      assert.match(await page.locator('.plan-card.pro20x').innerText(), /Pro 10x/)
-      assert.doesNotMatch(await page.locator('#plans').innerText(), /Pro 20x/)
+      assert.match(await page.locator('.plan-card.pro5x').innerText(), /Pro 10x/)
+      assert.match(await page.locator('.plan-card.pro20x').innerText(), /Pro 20x/)
       assert.match(await page.locator('.plan-card.pro25x').innerText(), /\$500/)
       for (const width of [1600, 960, 390]) {
         await page.setViewportSize({ width, height: 1000 })
@@ -318,7 +344,7 @@ test('official subscription browser regression', { timeout: 120000 }, async (t) 
       for (const action of ['confirm-risk', 'open-login', 'after-login', 'open-session']) await page.locator(`[data-action="${action}"]`).click()
       await page.locator('#sessionText').fill(JSON.stringify({ user: { email: 'buyer@example.test' }, accessToken: 'synthetic-test-only' }))
       await page.locator('[data-action="identify-session"]').click()
-      assert.match(await page.locator('#dialogDesc').innerText(), /Pro 25x/)
+      assert.match(await page.locator('#dialogDesc').innerText(), /Pro 50x/)
       await page.locator('[data-action="open-referral"]').click()
       await page.locator('#inviterEmail').fill('friend@example.test')
       assert.match(await page.locator('.referral-benefit').innerText(), /¥50/)
@@ -327,15 +353,23 @@ test('official subscription browser regression', { timeout: 120000 }, async (t) 
       assert.ok(calls.some((call) => call.body.planId === 'pro25x' && call.body.inviterEmail === 'friend@example.test'))
       await page.screenshot({ path: path.join(artifacts, 'website-pro25x-checkout.png'), fullPage: true })
       await page.locator('#closeDialogButton').click()
-      for (const email of ['bound@example.test', 'skipped@example.test']) {
+      for (const email of ['bound@example.test', 'disabled@example.test', 'skipped@example.test']) {
         await page.locator('[data-plan-id="pro25x"]').click()
         await page.locator('#riskInput').fill('我同意')
         for (const action of ['confirm-risk', 'open-login', 'after-login', 'open-session']) await page.locator(`[data-action="${action}"]`).click()
         await page.locator('#sessionText').fill(JSON.stringify({ user: { email }, accessToken: 'synthetic-test-only' }))
         await page.locator('[data-action="identify-session"]').click()
         await page.locator('[data-action="open-referral"]').click()
-        await page.locator('[data-action="open-payment-method"]').waitFor()
-        assert.equal(await page.locator('#inviterEmail').count(), 0, 'website skips inviter input for an existing relation')
+        if (email === 'skipped@example.test') {
+          await page.locator('#inviterEmail').fill('friend@example.test')
+          await page.locator('[data-action="prepare-referral"]').click()
+          await page.locator('[data-action="back-referral"]').waitFor()
+          assert.match(await page.locator('.referral-bound-note').innerText(), /friend@example\.test/)
+        } else {
+          await page.locator('[data-action="open-payment-method"]').waitFor()
+          assert.equal(await page.locator('#inviterEmail').count(), 0)
+          assert.equal(await page.locator('[data-action="back-referral"]').count(), 0)
+        }
         await page.locator('#closeDialogButton').click()
       }
       assert.deepEqual(errors, [])

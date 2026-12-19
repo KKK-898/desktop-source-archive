@@ -7,7 +7,8 @@ var CODEX_NATIVE_FAST_RUNTIME_VERSION = 1;
 function installCodexNativeFastRuntime(state) {
   const root = typeof window === 'object' ? window : globalThis;
   const previous = root.__gaogeCodexNativeFastRuntime;
-  if (previous?.version === CODEX_NATIVE_FAST_RUNTIME_VERSION && !previous.disposed) {
+  if (previous?.version === CODEX_NATIVE_FAST_RUNTIME_VERSION && !previous.disposed
+    && (previous.managed || typeof createCodexManagedFast !== 'function')) {
     previous.update(state);
     return previous;
   }
@@ -20,6 +21,8 @@ function installCodexNativeFastRuntime(state) {
   let prepared = false;
   let installed = false;
   const native = () => root.__codexPlusNativeFastUnlock;
+  const managed = typeof createCodexManagedFast === 'function'
+    ? createCodexManagedFast(root, () => disposed ? null : current) : null;
   const ownedHelper = root.__GAOGE_OWNS_NATIVE_FAST_HELPER__ === true ? native() : null;
   let externalPolicy = null;
   const ownAllow = (host, auth) => !disposed && current.enabled && host === 'local'
@@ -94,15 +97,20 @@ function installCodexNativeFastRuntime(state) {
     && modules.some(item => item.patchedSource.includes('window.__codexPlusNativeFastCompiled="v1";'));
   const runtime = {
     version: CODEX_NATIVE_FAST_RUNTIME_VERSION,
+    managed,
     get disposed() { return disposed; },
     update(value) {
       const next = { enabled: value?.enabled === true,
+        provider: value?.provider, models: Array.isArray(value?.models) ? [...value.models] : [],
+        scopeKey: value?.scopeKey,
         localApiConfigured: value?.localApiConfigured === true };
-      if (next.enabled !== current.enabled || next.localApiConfigured !== current.localApiConfigured) {
+      if (next.enabled !== current.enabled || next.localApiConfigured !== current.localApiConfigured
+        || next.scopeKey !== current.scopeKey || next.provider !== current.provider
+        || next.models.length !== current.models?.length || next.models.some((model, i) => model !== current.models[i])) {
         generation += 1;
         prepared = false;
+        current = next;
       }
-      current = next;
       syncPolicy();
       if (!next.enabled) reason = 'disabled';
       else if (compiled()) reason = 'compiled';
@@ -139,7 +147,8 @@ function installCodexNativeFastRuntime(state) {
       reason = 'preparing';
       pending = (async () => {
         try {
-          const result = await native().prepareDocumentModules(options);
+          const result = managed?.usesSplitGraph([...(options?.document ?? root.document)?.scripts ?? []])
+            ? await managed.prepare(options) : await native().prepareDocumentModules(options);
           if (disposed || !current.enabled) return failure('disabled');
           if (revision !== generation) { reason = 'awaiting-restart'; return failure('state-changed'); }
           if (result?.ok !== true || result.diagnostics?.rewriters?.fast !== 'patched'

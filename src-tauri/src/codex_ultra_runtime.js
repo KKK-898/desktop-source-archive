@@ -1,6 +1,6 @@
 // Local, reversible model-query adaptation using declared catalog capabilities.
 // Never changes an account-wide flag, application files, or desktop opt-in.
-var CODEX_ULTRA_RUNTIME_VERSION = 9;
+var CODEX_ULTRA_RUNTIME_VERSION = 10;
 var CODEX_ULTRA_RUNTIME_QUERY_SHAPE = '({additionalAvailableModels:e,authMethod:t,enabledReasoningEfforts:n,hasConfiguredModelCatalog:r,hostId:i,includeUltraReasoningEffort:a,isCustomModelProvider:o,limit:s,modelCatalogPath:c,modelProvider:l},{get:u,queryClient:d,scope:f})=>{let p=Pd?.daybreakPreferences!=null&&i===`local`&&t===`apikey`,m=p?zc(u,`api_key_daybreak_preference`)?.apiKeySession:void 0,h=m!=null&&u(dHe,i),g=yee(i,t,s,p?m??`unavailable`:void 0),_=n==null?u(GRi):new Set([...n,`persistent`]),v=u(BRi),y=a&&u(kc,`1186680773`);return{queryKey:[...g,...o?[l]:[],...c==null?[]:[c]],enabled:u(Ie).includes(i),refetchOnWindowFocus:!0,staleTime:Qg.FIVE_MINUTES,queryFn:({queryKey:e})=>{let t=d.getQueryData(e)==null?`interactive`:`background`;return o&&d.removeQueries({exact:!0,queryKey:g}),jg(f,i).sendRequest(`model/list`,{includeHidden:!0,cursor:null,limit:s},{priority:t})},select:({data:n})=>ARi({additionalAvailableModels:new Set(e),apiKeyDaybreakSupported:h,authMethod:t,availableModels:v.availableModels,defaultModel:v.defaultModel,enabledReasoningEfforts:_,hasConfiguredModelCatalog:r,includeUltraReasoningEffort:y,isCustomModelProvider:o,models:n,useHiddenModels:v.useHiddenModels})}}';
 // 26.1013 adds a team catalog and a cancellation signal. Keep its native query
 // identity/enablement intact; team consumers are never eligible for our hook.
@@ -222,7 +222,11 @@ function codexUltraWebpackEntryUrls() {
           && /\/assets\/[\w-]+\.[\w-]+\.js$/.test(url.pathname);
       } catch (_) { return false; }
     })));
-  if (urls.length > 16) throw new Error('Unsupported Codex Ultra module entry count');
+  // Split 26.1215 ships 24 numeric, content-addressed module tags. Retain
+  // the smaller legacy bound for all other documents and the shared byte cap.
+  const split = urls.length <= 32 && urls.every(url => /\/assets\/\d+\.[a-f0-9]{10}\.js$/.test(url))
+    && /\/assets\/348410\.[a-f0-9]{10}\.js$/.test(urls.at(-1));
+  if (urls.length > 16 && !split) throw new Error('Unsupported Codex Ultra module entry count');
   return urls;
 }
 
@@ -272,6 +276,42 @@ async function codexUltraWebpackEntryUrl(options = {}) {
       }, options.assetTimeoutMs ?? 3000); }),
     ]);
   } finally { clearTimeout(timeout); }
+}
+
+// Codex 26.1215 exposes the model query family itself, backed by Maitai's
+// signal graph. Verify the exact cached factories for the family, constructor,
+// reader, native filter, effort enumeration and route keys. No module is
+// initialized here. Only a cache lifetime change may use the response path.
+async function discoverCodexUltraGraphRuntime(module, allowResponseFallback) {
+  const registry = module?.__webpack_require__;
+  if (!registry?.m?.j44z || !registry.m.RqCy) return null;
+  const ids = ['RqCy', 'SapL', 'zKOh', 'Pmpt', 'e7z6', 'Xvtr', 'FQih', 'dl1g', 'Q4dB', 's7KD', 'j44z'];
+  const factories = ids.map(id => registry.m[id]), modules = ids.map(id => registry.c?.[id]);
+  if (factories.some(factory => typeof factory !== 'function') || modules.some(item => !item || item.error)) {
+    throw new Error('Codex Ultra native signal dependencies are not loaded');
+  }
+  const sources = factories.map(factory => Function.prototype.toString.call(factory));
+  const input = sources.at(-1);
+  const stable = input.replace(/staleTime:w\.D\.[A-Z_]+,queryFn:/, 'staleTime:w.D.FIVE_MINUTES,queryFn:');
+  const responseFallback = input !== stable;
+  if (responseFallback && !allowResponseFallback) throw new Error('Unsupported Codex Ultra signal query lifetime');
+  sources[sources.length - 1] = stable;
+  const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(sources.join('\n')));
+  const digest = Array.from(new Uint8Array(hash), byte => byte.toString(16).padStart(2, '0')).join('');
+  if (digest !== 'bba78fb2ae2ed511ec2da1a426353ec94dcb396d8effd6408f8a718ea0e8642a'
+      || ids.some((id, index) => registry.m[id] !== factories[index] || registry.c[id] !== modules[index])) {
+    throw new Error('Unsupported Codex Ultra native signal dependencies');
+  }
+  const nativeFamily = registry.c.j44z.exports.z;
+  const createQuery = registry.c.RqCy.exports.R;
+  const context = registry.c.Pmpt.exports.Z;
+  if (nativeFamily?.kind !== 'readable-family' || typeof context !== 'function' || typeof createQuery !== 'function'
+      || createQuery !== registry.c.SapL.exports.R || registry.c.RqCy.exports.O !== registry.c.zKOh.exports.v) {
+    throw new Error('Unsupported Codex Ultra native signal ownership');
+  }
+  const start = input.indexOf('queryFn:async(') + 8;
+  return { createQuery, contract: { nativeFamily, context, configInQuery: true, defaultUltra: true, responseFallback,
+    queryFn: codexUltraCanonical(input.slice(start, input.indexOf(',select:d(M,', start))) } };
 }
 
 function discoverCodexUltraWebpackRuntime(module, allowResponseFallback = false) {
@@ -358,6 +398,11 @@ function codexUltraEffortEntries(value) {
   });
 }
 
+function codexUltraUnavailableModel(model) {
+  return model?.disabled === true || model?.locked === true || model?.isLocked === true || model?.isDisabled === true
+    || model?.isAvailable === false || model?.disabledReason != null;
+}
+
 function codexUltraModelEfforts(model, declarations, overrides) {
   const nativeLists = ['supportedReasoningEfforts', 'supported_reasoning_levels', 'supported_reasoning_efforts']
     .flatMap(key => Array.isArray(model?.[key]) ? [model[key]] : []);
@@ -366,7 +411,7 @@ function codexUltraModelEfforts(model, declarations, overrides) {
   // A stale positive ceiling can be extended, but these must not be enabled by
   // another route's declaration or by a saved catalog from before a downgrade.
   if (nativeLists.length && native.every(entry => entry.reasoningEffort === 'none')) return native;
-  const declared = typeof model?.model === 'string' && declarations && Object.hasOwn(declarations, model.model)
+  const declared = !codexUltraUnavailableModel(model) && typeof model?.model === 'string' && declarations && Object.hasOwn(declarations, model.model)
     ? declarations[model.model] : [];
   const efforts = codexUltraEffortEntries([...native, ...(Array.isArray(declared) ? declared : [])]);
   return typeof model?.model === 'string' && overrides && Object.hasOwn(overrides, model.model)
@@ -451,6 +496,10 @@ async function installCodexUltraRuntime(options) {
     if (!contract?.configInQuery) return true;
     if (configReads.length !== 1) return false;
     const route = codexUltraProjectedConfig(configReads[0]);
+    if (contract.nativeFamily && (original.enabled !== true || !Array.isArray(original.queryKey)
+        || original.queryKey[0] !== 'models' || original.queryKey[1] !== 'list'
+        || original.queryKey[2] !== 'local' || original.queryKey[3] !== args.authMethod
+        || original.queryKey.some(item => item && typeof item === 'object'))) return false;
     return route?.provider === state.provider && catalogs.includes(catalogPath(route.catalog))
       && original.queryKey.at(-2) === route.provider && catalogPath(original.queryKey.at(-1)) === catalogPath(route.catalog);
   };
@@ -458,6 +507,13 @@ async function installCodexUltraRuntime(options) {
     && codexUltraCanonical(Function.prototype.toString.call(select)) === contract?.select;
   const fail = failure => { reason = 'unsupported-query'; error = String(failure?.message || failure || ''); };
   const validateOptions = native => {
+    if (contract?.nativeFamily) {
+      if (typeof native?.select !== 'function' || typeof native.queryFn !== 'function'
+          || codexUltraCanonical(Function.prototype.toString.call(native.queryFn)) !== contract.queryFn) {
+        throw new Error('Unsupported Codex Ultra graph query options');
+      }
+      return;
+    }
     if (contract?.responseFallback) {
       if (typeof native?.select !== 'function' || typeof native.queryFn !== 'function'
           || !Array.isArray(native.queryKey) || !['models', 'model/list', 'model-list', 'list-models-for-host', 'available-models'].includes(native.queryKey[0])
@@ -476,10 +532,14 @@ async function installCodexUltraRuntime(options) {
     // native dependencies (including the remote flag), network behavior and
     // scope. The override exists only in this exact callback invocation.
     const configReads = [];
+    const selectors = [];
     const original = descriptor.getOptions(contract?.configInQuery ? { ...context, get: (setting, ...keys) => {
       const value = context.get(setting, ...keys);
       if (keys.length === 2 && keys[0] === args.hostId && keys[1]?.enabled === false
           && Object.keys(keys[1]).length === 1) configReads.push(value?.data?.config);
+      if (contract.nativeFamily && !contract.responseFallback && keys.length === 1
+          && typeof value === 'function' && keys[0]?.authMethod === args.authMethod
+          && Array.isArray(keys[0].enabledReasoningEfforts)) selectors.push({ value, options: keys[0] });
       return value;
     } } : context);
     const managed = isManaged(args) && isManagedConfig(args, original, configReads);
@@ -491,14 +551,22 @@ async function installCodexUltraRuntime(options) {
     validateOptions(original);
     let gateReads = 0;
     let allowed = args.enabledReasoningEfforts == null ? null : Array.from(args.enabledReasoningEfforts).includes('ultra');
-    const local = contract?.responseFallback ? original : descriptor.getOptions({ ...context, get: (setting, ...keys) => {
+    if (contract.nativeFamily && !contract.responseFallback) {
+      // The exact graph query routes its options through a dedicated native
+      // selector family. Only that selector can authorize the effort list.
+      if (selectors.length !== 1 || selectors[0].value !== original.select) {
+        throw new Error('Unsupported Codex Ultra selector ownership');
+      }
+      allowed = selectors[0].options.enabledReasoningEfforts.includes('ultra');
+    }
+    const local = contract?.responseFallback || contract?.nativeFamily ? original : descriptor.getOptions({ ...context, get: (setting, ...keys) => {
       if (keys.length === 1 && keys[0] === '1186680773') { gateReads += 1; return true; }
       const value = context.get(setting, ...keys);
       if (args.enabledReasoningEfforts == null && value instanceof Set) allowed = value.has('ultra');
       return value;
     } });
     validateOptions(local);
-    if ((!contract?.responseFallback && gateReads !== (includesUltra(args) ? 1 : 0))
+    if ((!contract?.responseFallback && !contract?.nativeFamily && gateReads !== (includesUltra(args) ? 1 : 0))
         || JSON.stringify(original.queryKey) !== JSON.stringify(local.queryKey)) {
       throw new Error('Codex Ultra native query identity changed');
     }
@@ -521,21 +589,26 @@ async function installCodexUltraRuntime(options) {
     record.error = '';
     return { ...original, queryFn: async (...request) => {
       const input = await Reflect.apply(original.queryFn, original, request);
-      return disposed || !record.managed || !isManaged(args) ? input : normalizeResponse(input);
+      return disposed || !record.managed || !isManaged(args) || input?.isTeamCatalog === true ? input : normalizeResponse(input);
     }, select: input => {
-      if (disposed || !isManaged(args)) return original.select(input);
+      if (disposed || !record.managed || !isManaged(args) || input?.isTeamCatalog === true) {
+        record.verified = false; record.observed = false; record.models = [];
+        return original.select(input);
+      }
       try {
         const normalized = codexUltraModelResponse(input, declarations, overrides);
         let result = local.select(normalized);
         const nativeModels = Array.isArray(normalized?.data) ? normalized.data : normalized?.models;
         if (!Array.isArray(nativeModels) || !Array.isArray(result?.models)) throw new Error('Unsupported Codex model-list response');
         const capabilities = new Map(nativeModels.map(model => [model.model, model]));
-        if (contract?.responseFallback && includesUltra(args) && allowed === true) {
+        if ((contract?.responseFallback || contract?.nativeFamily) && includesUltra(args) && allowed === true) {
           const replacements = new Map();
           const models = result.models.map(model => {
             const capability = capabilities.get(model.model);
+            if (contract.nativeFamily && contract.responseFallback && (!Object.hasOwn(declarations, model.model)
+                || !codexUltraEffortEntries(declarations[model.model]).some(entry => entry.reasoningEffort === 'ultra'))) return model;
             if (!codexUltraModelEfforts(capability, declarations, overrides).some(entry => entry.reasoningEffort === 'ultra')
-                || model.disabled === true || model.locked === true
+                || codexUltraUnavailableModel(model)
                 || model.supportedReasoningEfforts?.some(entry => entry.reasoningEffort === 'ultra')) return model;
             const updated = { ...model, supportedReasoningEfforts: [...(model.supportedReasoningEfforts || []),
               codexUltraModelEfforts(capability, declarations, overrides).find(entry => entry.reasoningEffort === 'ultra')] };
@@ -598,7 +671,9 @@ async function installCodexUltraRuntime(options) {
         const existing = wrappedMembers.get(member);
         if (existing) return member;
         const owner = currentChain.get(family.scope?.id) || node;
-        if (!(owner?.familyBindings instanceof Map) || !owner.store) throw new Error('Codex Ultra query owner is unavailable');
+        if (!(owner?.familyBindings instanceof Map) || !(contract.nativeFamily ? owner.graph : owner.store)) {
+          throw new Error('Codex Ultra query owner is unavailable');
+        }
         const descriptor = member?.value;
         if (descriptor?.queryKind !== 'query' || typeof descriptor.getOptions !== 'function') return member;
         change.roots.set(owner, currentChain);
@@ -720,6 +795,7 @@ async function installCodexUltraRuntime(options) {
         visited.add(query);
         trackPublisher(query, client, record);
         const original = query.state?.data;
+        if (original?.isTeamCatalog === true) continue;
         const patched = normalizeResponse(original);
         const updatedAt = query.state?.dataUpdatedAt;
         if (patched === original) {
@@ -807,7 +883,9 @@ async function installCodexUltraRuntime(options) {
           contract = inspectCodexUltraRuntimeSource(source, allowResponseFallback);
           createQuery = discoverCodexUltraQueryFactory(source, shared, module);
         } else {
-          const discovered = discoverCodexUltraWebpackRuntime(module, allowResponseFallback);
+          const discovered = await discoverCodexUltraGraphRuntime(module, allowResponseFallback)
+            || discoverCodexUltraWebpackRuntime(module, allowResponseFallback);
+          if (disposed || generation !== currentGeneration) return;
           contract = discovered.contract; createQuery = discovered.createQuery;
         }
         assetUrl = url; entrySignature = entries;
@@ -819,6 +897,7 @@ async function installCodexUltraRuntime(options) {
         visited.add(root);
         for (const [family, members] of Array.from(root.familyBindings)) {
           if (!(members instanceof Map)) continue;
+          if (contract.nativeFamily && (family !== contract.nativeFamily || root.token !== family.scope)) continue;
           let found = changes.has(family);
           if (!found) for (const [key, member] of members) {
             if (typeof key !== 'string' || key.length > 16000) continue;
@@ -827,8 +906,10 @@ async function installCodexUltraRuntime(options) {
             const descriptor = member?.value;
             if (!isManaged(args) || (!contract.configInQuery && !Object.prototype.hasOwnProperty.call(args, 'includeUltraReasoningEffort'))
                 || descriptor?.queryKind !== 'query' || typeof descriptor.getOptions !== 'function') continue;
-            const inspected = localOptions(descriptor, args, { get: (value, ...keys) => (contract.configInQuery ? codexUltraNativeConfigGet : codexUltraNativeGet)(root, chain, value, ...keys),
-              queryClient: root.queryClient, scope: undefined }, null);
+            const context = contract.nativeFamily ? contract.context(chain, root, undefined, { enabled: false })
+              : { get: (value, ...keys) => (contract.configInQuery ? codexUltraNativeConfigGet : codexUltraNativeGet)(root, chain, value, ...keys),
+                queryClient: root.queryClient, scope: undefined };
+            const inspected = localOptions(descriptor, args, context, null);
             if (inspected) { found = true; break; }
           }
           if (found) attachFamily(family, root, chain);
@@ -866,7 +947,8 @@ async function installCodexUltraRuntime(options) {
           // Read this member's existing native snapshot, after TanStack's
           // structural sharing. It may contain a third object that is neither
           // the old snapshot nor the object returned from select.
-          const snapshot = record.root.store.get(descriptor.resolve(record.root, record.chain));
+          const signal = descriptor.resolve(record.root, record.chain);
+          const snapshot = contract.nativeFamily ? signal.get() : record.root.store.get(signal);
           return Array.isArray(snapshot?.data?.models) && snapshot.data.models.includes(model);
         } catch (_) { return false; }
       };

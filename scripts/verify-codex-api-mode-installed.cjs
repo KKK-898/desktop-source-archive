@@ -2,6 +2,7 @@ const fs = require('node:fs')
 const path = require('node:path')
 const crypto = require('node:crypto')
 const { spawnSync } = require('node:child_process')
+const { contentOwner, splitVersion, splitPath } = require('./codex-api-split-native-fixture.cjs')
 const { installedAsar } = require('./verify-codex-ultra-installed.cjs')
 
 function assertApiModePassed(result, format = 'esm', projectContract = 'renderer-owner') {
@@ -92,11 +93,20 @@ function assertApiModePassed(result, format = 'esm', projectContract = 'renderer
 
 function verifyInstalledApiMode({ env = process.env, run = spawnSync, files = fs, log = console.log } = {}) {
   const packagePath = installedAsar({ env, run, files })
-  const digest = () => crypto.createHash('sha256').update(files.readFileSync(packagePath)).digest('hex')
+  const digest = (filename = packagePath) => crypto.createHash('sha256').update(files.readFileSync(filename)).digest('hex')
   const before = digest()
+  const rendererPath = splitPath(packagePath)
+  const rendererDigest = () => {
+    const stat = files.lstatSync(rendererPath,{throwIfNoEntry:false})
+    if (!stat) return null
+    if (!stat.isFile() || !stat.size) throw new Error('Expected installed webview.asar to be a nonempty regular file.')
+    return digest(rendererPath)
+  }
+  const rendererBefore = rendererDigest()
   const format = require('@electron/asar').listPackage(packagePath).some(name => /app-initial-[^\\/]+\.js$/.test(name)) ? 'esm' : 'webpack'
   const packageVersion = JSON.parse(require('@electron/asar').extractFile(packagePath, 'package.json')).version
-  const projectContract = packageVersion === '26.1111.21308' ? 'content-owner' : 'renderer-owner'
+  if ((packageVersion === splitVersion) !== Boolean(rendererBefore)) throw new Error('Unreviewed API renderer layout: ' + packageVersion)
+  const projectContract = contentOwner(packageVersion) ? 'content-owner' : 'renderer-owner'
   const tests = format === 'webpack' ? [
     'scripts/codex-api-mode-webpack.test.cjs', 'scripts/codex-api-onboarding.test.cjs',
     'scripts/codex-api-onboarding-host-receipt.test.cjs', 'scripts/codex-projects-native.test.cjs',
@@ -112,8 +122,12 @@ function verifyInstalledApiMode({ env = process.env, run = spawnSync, files = fs
   if (result.stdout) log(result.stdout.trimEnd())
   if (result.stderr) log(result.stderr.trimEnd())
   assertApiModePassed(result, format, projectContract)
-  if (digest() !== before) throw new Error('Codex updated during API mode verification; rerun against the current installation.')
+  const current = installedAsar({env,run,files})
+  if ((process.platform === 'win32' ? current.toLowerCase() !== packagePath.toLowerCase() : current !== packagePath)
+      || digest() !== before || rendererDigest() !== rendererBefore) throw new Error('Codex updated during API mode verification; rerun against the current installation.')
   const evidence = { installedApiModeVerified: true, format, packagePath, packageVersion, projectContract, sha256: before,
+    installationSource: env.CODEX_NATIVE_APP_ASAR?.trim() ? 'explicit-package' : 'registered-package',
+    ...(rendererBefore ? {rendererPath, rendererSha256:rendererBefore} : {}),
     coverage: { nativeModeContract: true, nativeSharedOnboarding: format === 'webpack', nativeProjectSidebar: format === 'webpack', nativeProjectMigration: format === 'webpack', nativeProjectMainState: format === 'webpack', nativeProjectScopeGuard: format === 'webpack', nativeProjectExitCheckpoint: format === 'webpack' && projectContract === 'renderer-owner', nativeGracefulExit: format === 'webpack', nativeInitialProjectMerge: format === 'webpack' && projectContract === 'renderer-owner', nativeSharedProjectPersistence: format === 'webpack' && projectContract === 'content-owner', legacyRestoreAssertionsExecuted: format === 'webpack' && projectContract === 'renderer-owner', liveUiRoundTrip: false } }
   log(JSON.stringify(evidence))
   return evidence

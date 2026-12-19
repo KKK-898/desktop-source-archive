@@ -81,7 +81,11 @@ function codexUltraVisiblePickerState() {
   // choices remain rendered by the shared picker.
   // 26.1029 may veto model selection through an opaque callback. Do not invoke
   // it during diagnostics or certify choices whose actual eligibility is unknown.
-  const localSelectionBlocked = (props, model) => Boolean(props?.daybreak?.isSaving
+  const localSelectionBlocked = (props, model) => Boolean(props?.daybreak?.isSaving || props?.isTeamCatalog === true
+    || props?.reasoningEffortDisabled === true || props?.showReasoningEffortControls === false
+    || props?.models?.some(candidate => candidate?.model === model && (candidate.disabled === true
+      || candidate.isDisabled === true || candidate.locked === true || candidate.isLocked === true
+      || candidate.isAvailable === false || candidate.disabledReason != null))
     || props?.modelOptions?.some(option => option?.model?.model === model
       && option.disabledReason != null));
   const readOwner = ancestors => {
@@ -116,8 +120,7 @@ function codexUltraVisiblePickerState() {
         return { props, model: props.model, selectedModelData: localModelData(props, props.model),
           guardUnverified: typeof props.onBeforeSelectModel === 'function' && props.reasoningEffort !== 'ultra',
           disabled: props.disabled === true
-          || props.reasoningEffortDisabled === true || props.daybreak?.disabled === true
-          || props.showReasoningEffortControls === false || localSelectionBlocked(props, props.model) };
+          || props.daybreak?.disabled === true || localSelectionBlocked(props, props.model) };
       }
     }
     return null;
@@ -132,8 +135,10 @@ function codexUltraVisiblePickerState() {
         result.unresolvedCount += 1;
         continue;
       }
-      const available = owner.disabled ? [] : owner.props.powerSelections
+      const available = owner.disabled || element.disabled === true || element.getAttribute('aria-disabled') === 'true'
+        ? [] : owner.props.powerSelections
         .filter(option => option?.model === owner.model && option.isLocked !== true
+          && option.isAvailable !== false && option.disabled !== true && option.isDisabled !== true && option.disabledReason == null
           && !(owner.props.selectionMode !== 'model'
             && owner.props.lockedModelSlug === option.model)
           && efforts.has(option.reasoningEffort))

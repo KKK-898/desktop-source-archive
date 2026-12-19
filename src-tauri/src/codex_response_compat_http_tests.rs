@@ -226,8 +226,8 @@ mod response_compat_http_regressions {
                 sse_event(json!({"type":"response.failed","response":{
                 "status":"failed","output":[],"error":screenshot_error()}})),
             ] {
-                let accepted =
-                    sse_event(json!({"type":"response.created","response":{"id":"new"}}));
+                let accepted = sse_event(json!({"type":"response.created","response":{"id":"new"}}))
+                    + &sse_event(json!({"type":"response.completed","response":{"id":"new","status":"completed","output":[]}}));
                 let reply = MockReply {
                     status,
                     chunk_size: 7,
@@ -264,13 +264,16 @@ mod response_compat_http_regressions {
             json!({"type":"response.output_text.delta","delta":"already answered"}),
             json!({"type":"response.output_item.added","item":{"type":"custom_tool_call"}}),
         ] {
-            let body = sse_event(value) + &sse_pair_error();
+            let accepted = sse_event(value);
+            let body = accepted.clone() + &sse_pair_error();
             let (response, requests, result) = forward_fixture_with_replies(
                 vec![MockReply::sse(body.clone())],
                 json!({"input":custom_input()}),
             );
             result.unwrap();
-            assert!(response.ends_with(&body));
+            assert!(response.contains(&accepted));
+            assert!(response.contains("event: response.failed"));
+            assert!(response.contains("No tool output found for custom tool call ctc_missing."));
             assert_eq!(requests.len(), 1);
             assert_eq!(requests[0]["input"], custom_input());
         }
@@ -283,13 +286,13 @@ mod response_compat_http_regressions {
             MockReply::json(429, "quota exceeded".into()),
             MockReply::json(400, json!({"error":screenshot_error()}).to_string()),
         ] {
-            let expected = second.body.clone();
+            let expected = if second.status == 429 { "quota exceeded" } else { "No tool output found" };
             let (response, requests, result) = forward_fixture_with_replies(
                 vec![MockReply::sse(sse_pair_error()), second],
                 json!({"input":custom_input()}),
             );
             result.unwrap();
-            assert!(response.ends_with(&expected));
+            assert!(response.contains(expected) && response.contains("Synthetic"));
             assert_eq!(response.matches("HTTP/1.1").count(), 1);
             assert_eq!(requests.len(), 2);
         }
@@ -315,11 +318,12 @@ mod response_compat_http_regressions {
                 ..MockReply::sse(sse_pair_error())
             },
         ] {
-            let expected = reply.body.clone();
+            let status = reply.status;
             let (response, requests, result) =
                 forward_fixture_with_replies(vec![reply], json!({"input":custom_input()}));
             result.unwrap();
-            assert!(response.ends_with(&expected));
+            assert!(response.starts_with(&format!("HTTP/1.1 {status}")));
+            assert!(response.contains("No tool output found") && response.contains("Synthetic"));
             assert_eq!(requests.len(), 1);
         }
     }
@@ -334,8 +338,10 @@ mod response_compat_http_regressions {
             }],
             json!({"input":custom_input()}),
         );
-        assert!(result.is_err());
-        assert!(response.ends_with(&body));
+        result.unwrap();
+        assert!(response.contains(&body));
+        assert_eq!(response.matches("event: response.failed").count(), 1);
+        assert!(response.contains("Synthetic"));
         assert_eq!(response.matches("HTTP/1.1").count(), 1);
         assert_eq!(requests.len(), 1);
     }
@@ -352,7 +358,8 @@ mod response_compat_http_regressions {
                 payload.clone(),
             );
             result.unwrap();
-            assert!(response.ends_with(&sse_pair_error()));
+            assert!(response.contains("event: response.failed"));
+            assert!(response.contains("No tool output found"));
             assert_eq!(requests.len(), 1);
             assert_eq!(requests[0]["input"], payload["input"]);
         }
@@ -480,6 +487,8 @@ mod response_compat_http_regressions {
         for status in [200, 401, 403, 429, 500, 503] {
             let (response, requests) =
                 forward_fixture_with_input(vec![(status, tool_rejection())], tool_input());
+            // A body with error.message under a misleading 200 is still an error.
+            let status = if status == 200 { 502 } else { status };
             assert!(response.starts_with(&format!("HTTP/1.1 {status}")));
             assert_eq!(requests.len(), 1);
             assert_eq!(requests[0]["input"], tool_input());
@@ -516,8 +525,15 @@ mod response_compat_http_regressions {
         ] {
             let (response, requests) = forward_fixture(vec![(status, body.clone())]);
             assert!(response.starts_with(&format!("HTTP/1.1 {status}")));
-            assert!(response.contains("x-mock-result: preserved"));
-            assert!(response.ends_with(&body));
+            if status == 200 {
+                assert!(response.contains("x-mock-result: preserved"));
+                assert!(response.ends_with(&body));
+            } else {
+                assert!(!response.contains("x-mock-result: preserved"));
+                assert!(response.contains("Synthetic") && response.contains("gpt-5.4"));
+                assert!(response.contains(&format!("HTTP {status}")));
+                assert!(response.len() < 4096);
+            }
             assert_eq!(requests.len(), 1);
             assert_eq!(requests[0]["input"][0]["type"], "web_search_call");
         }
@@ -527,7 +543,7 @@ mod response_compat_http_regressions {
     fn repeated_search_rejection_never_creates_an_infinite_retry_loop() {
         let (response, requests) = forward_fixture(vec![(400, rejection()), (400, rejection())]);
         assert!(response.starts_with("HTTP/1.1 400"));
-        assert!(response.ends_with(&rejection()));
+        assert!(response.contains("Responses input item type 'web_search_call' is not supported."));
         assert_eq!(requests.len(), 2);
     }
 }

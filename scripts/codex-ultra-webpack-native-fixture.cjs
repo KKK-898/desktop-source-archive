@@ -2,6 +2,16 @@ const assert = require('node:assert/strict')
 const asar = require('@electron/asar')
 const ts = require('typescript')
 const crypto = require('node:crypto')
+const path = require('node:path')
+
+const digest = sources => crypto.createHash('sha256').update(sources.join('\n')).digest('hex')
+// The split renderer uses a graph-backed Maitai store. Pin all 170 framework
+// factories together, including React, QueryObserver and the scope providers.
+// A new or changed dependency fails before any browser module can be served.
+const graphDigest = 'a1418b130a5968599db2be4b91655ac000f5c544378313c0c9abf313c7f72bb8'
+const graphProfile = { id: '26.1215', initial: 'j44z', roots: ['PsLZ', 'V69c', 'YgBJ', 'RqCy'],
+  queryFamily: ['RqCy', 'O'], querySignal: ['RqCy', 'R'], hooks: 'RqCy',
+  scopeProvider: ['RqCy', 'U'], queryProvider: ['RqCy', 'u'], preload: [], config: 'OeLR' }
 
 // Reviewed framework/library closures in Codex 26.1029 and 26.1103. This is a
 // fail-closed test fixture, not a general application loader. App services,
@@ -63,6 +73,12 @@ function nativeFactoryRecord(member, tree, file) {
 }
 
 function nativeWebpackFixture(packagePath) {
+  const split = !asar.listPackage(packagePath).some(file => /webview[\\/]assets[\\/].*\.js$/.test(file))
+  if (split) {
+    const metadata = JSON.parse(asar.extractFile(packagePath, 'package.json').toString())
+    assert.equal(metadata.name, 'openai-codex-electron', 'Expected an installed Codex app archive')
+    packagePath = path.join(path.dirname(packagePath), 'webview.asar')
+  }
   const files = asar.listPackage(packagePath).map(file => file.replace(/^[\\/]/, ''))
     .filter(file => /webview[\\/]assets[\\/].*\.js$/.test(file))
   const sourceFiles = files.map(file => ({ file, source: asar.extractFile(packagePath, file).toString() }))
@@ -90,14 +106,14 @@ function nativeWebpackFixture(packagePath) {
     if (optional) return null
     throw new Error(`Installed webpack module ${id} was not found; this package requires fixture review`)
   }
-  const profiles = FRAMEWORK_PROFILES.map(profile => ({ profile, initial: moduleSource(profile.initial, true) }))
+  const profiles = (split ? [graphProfile] : FRAMEWORK_PROFILES).map(profile => ({ profile, initial: moduleSource(profile.initial, true) }))
     .filter(candidate => candidate.initial)
   assert.equal(profiles.length, 1, 'Installed webpack query ownership requires one reviewed framework profile')
   const { profile, initial } = profiles[0]
   const closure = new Map(), loaderProperties = new Set()
   function include(id) {
     if (closure.has(id)) return
-    assert.ok(REVIEWED_FRAMEWORK_MODULES.has(id) || Object.hasOwn(REVIEWED_261111_MODULES, id), `Unreviewed framework dependency ${id}; refusing application initialization`)
+    if (!split) assert.ok(REVIEWED_FRAMEWORK_MODULES.has(id) || Object.hasOwn(REVIEWED_261111_MODULES, id), `Unreviewed framework dependency ${id}; refusing application initialization`)
     const record = moduleSource(id)
     if (Object.hasOwn(REVIEWED_261111_MODULES, id)) {
       assert.equal(crypto.createHash('sha256').update(record.source).digest('hex'), REVIEWED_261111_MODULES[id],
@@ -134,7 +150,11 @@ function nativeWebpackFixture(packagePath) {
     inspect(record.node.body)
     for (const dependency of dependencies) include(dependency)
   }
-  ;[...FRAMEWORK_ROOTS, ...profile.roots].forEach(include)
+  ;(split ? profile.roots : [...FRAMEWORK_ROOTS, ...profile.roots]).forEach(include)
+  if (split) {
+    assert.equal(digest([...closure.keys()].sort().map(id => closure.get(id).source)), graphDigest,
+      'Unreviewed native graph dependencies, refusing framework initialization')
+  }
   const implementedProperties = new Set(['d', 'n', 'o', 'r', 'j', 'g', 'nmd'])
   for (const property of loaderProperties) assert.ok(implementedProperties.has(property), `Unreviewed webpack loader helper ${property}`)
 
@@ -142,7 +162,46 @@ function nativeWebpackFixture(packagePath) {
   const modelFilterSource = moduleSource('Xvtr').source
   const configHelperSource = profile.config ? moduleSource(profile.config).source : undefined
   const configBridgeSource = profile.config ? moduleSource('wCOm').source : undefined
-  const appName = 'assets/348410.synthetic.js'
+  const graphSources = split ? Object.fromEntries(['j44z', 'Xvtr', 'wCOm', 'OeLR', 'FQih', 'dl1g', 'Q4dB', 's7KD']
+    .map(id => [id, moduleSource(id).source])) : null
+  if (split) {
+    assert.equal(digest(Object.values(graphSources)), 'e79894d89cfbad4420222efa3aeb8c923a08f05b4ab4d93a1cef87ac676dfa79',
+      'Unreviewed native graph query, filter, route helpers or effort enumeration')
+    // Only the pure filter, validator, enumeration and query-key helpers
+    // execute. Configuration bridges and the app query factory stay inert.
+    for (const id of ['Xvtr', 'FQih', 'dl1g', 'Q4dB', 's7KD']) closure.set(id, moduleSource(id))
+  }
+  const bindings = split ? `
+const React = requireNative('PsLZ'), ReactDOM = requireNative('V69c');
+const QueryClient = requireNative('YgBJ').E, api = requireNative('RqCy');
+const scope = api.z, signal = (token, value) => api.E(token, graph => graph.signal$(null, value));
+const derived = api.l, family = (token, read) => api.Q(token, (graph, key, context) =>
+  graph.derived$(null, () => read(key, context)));
+export const graphFamily = api.T;
+export const graphHelpers = { filter: requireNative('Xvtr'), key: requireNative('Q4dB'), optional: requireNative('s7KD') };
+export const registerQuery = query => { cache.j44z.exports.z = query; };
+` : `
+const React = requireNative('zd8w');
+const ReactDOM = requireNative('i5yi');
+const scope = requireNative('tyzk').z;
+const signal = requireNative('hffr').v;
+const derived = requireNative('UQAX').u;
+const family = requireNative('jwtq').i1;
+const QueryClient = requireNative('suje').E;
+`
+  // Exercise the actual split document and runtime source in discovery.
+  // Only the isolated framework module is ever imported by the browser.
+  let appName = 'assets/348410.synthetic.js', entrySources
+  if (split) {
+    const html = asar.extractFile(packagePath, path.join('webview', 'index.html')).toString()
+    const tags = Array.from(html.matchAll(/<script type="module" src="\/(assets\/[\w.-]+\.js)">/g), match => match[1])
+    assert.equal(tags.length, (html.match(/<script type="module"/g) || []).length)
+    assert.equal(new Set(tags).size, tags.length)
+    entrySources = Object.fromEntries(tags.map(tag => [tag, asar.extractFile(packagePath, path.join('webview', tag)).toString()]))
+    const entries = tags.filter(tag => /\bas\s+__webpack_require__\b/.test(entrySources[tag]))
+    assert.equal(entries.length, 1, 'Expected one installed Rspack entry')
+    appName = entries[0]
+  }
   const browserModule = `// Isolated installed-package framework exports; no application entry code.\n
 const modules = {${[...closure.values()].map(record => record.source).join(',\n')},${initialSource}};
 // Model the installed Rspack entry signature without starting its application.
@@ -173,19 +232,13 @@ requireNative.r = exports => { Object.defineProperty(exports, '__esModule', { va
 requireNative.n = value => { const getter = value && value.__esModule ? () => value.default : () => value; requireNative.d(getter, { a: () => getter }); return getter; };
 // This origin is test-only, but deny even empty storage to native probes.
 Object.defineProperty(globalThis, 'localStorage', { configurable: true, get() { throw new Error('Native fixture storage is disabled'); } });
-const React = requireNative('zd8w');
-const ReactDOM = requireNative('i5yi');
-const scope = requireNative('tyzk').z;
-const signal = requireNative('hffr').v;
-const derived = requireNative('UQAX').u;
-const family = requireNative('jwtq').i1;
+${bindings}
 const queryFamily = requireNative('${profile.queryFamily[0]}').${profile.queryFamily[1]};
 ${profile.preload.map(id => `requireNative('${id}');`).join('\n')}
 // Retain real application factory provenance for discovery, but never execute it.
 cache[${JSON.stringify(profile.initial)}] = { exports: {} };
 const querySignal = requireNative('${profile.querySignal[0]}').${profile.querySignal[1]};
 const hooks = requireNative('${profile.hooks}');
-const QueryClient = requireNative('suje').E;
 const ScopeProvider = requireNative('${profile.scopeProvider[0]}').${profile.scopeProvider[1]};
 const QueryProvider = requireNative('${profile.queryProvider[0]}').${profile.queryProvider[1]};
 const initialized = () => {}; // Legacy adapter call: these modules initialize on require above.
@@ -195,9 +248,9 @@ export { requireNative as __webpack_require__, initialized as __fuel_uln, initia
   QueryClient as __fuel_queryClient, ScopeProvider as __fuel_vln, QueryProvider as __fuel_queryProvider };
 export const __fuel_react = () => React;
 export const __fuel_client = () => ReactDOM;
-export const __fuel_fln = hooks.gh;
-export const __fuel_hln = hooks._U;
-export const __fuel__ln = hooks.Ul;
+export const __fuel_fln = hooks.${split ? 'g' : 'gh'};
+export const __fuel_hln = hooks.${split ? 'i' : '_U'};
+export const __fuel__ln = hooks.${split ? 'y' : 'Ul'};
 `
   const payload = Buffer.from(browserModule)
   const moduleIds = [...closure.keys()]
@@ -209,7 +262,7 @@ export const __fuel__ln = hooks.Ul;
   sourceFiles.length = 0
   return {
     appName, format: 'webpack', profile: profile.id, initialSource, modelFilterSource, configHelperSource, configBridgeSource,
-    moduleIds,
+    moduleIds, graphSources, entrySources,
     read: payloadReader(appName, payload),
   }
 }

@@ -1,4 +1,4 @@
-var CODEX_API_MODE_RUNTIME_VERSION = 9;
+var CODEX_API_MODE_RUNTIME_VERSION = 10;
 
 // Legacy renderer-owner hosts require verified snapshot restore/CAS. Reviewed
 // content-owner hosts retain same-home local projects natively; never replay a
@@ -100,8 +100,22 @@ function createCodexApiLocalProjectsGuard(bindings, { getState, bridge }) {
           && (state.apiLocalProjects?.storage === 'native-shared') === nativeShared
           && bindings.appServices === services && bindings.localOnboarding === onboarding && onboarding.hostReady();
       };
+      const useSettingsIdentity = contract === 'content-owner' && onboarding.usesHostSettingsIdentity?.() === true;
+      const initialOwner = useSettingsIdentity ? bindings.projectIdentity?.() : null;
+      const generation = useSettingsIdentity ? onboarding.hostGeneration?.() : null;
       const check = async () => {
         if (!current()) throw new Error('API local project identity changed');
+        if (useSettingsIdentity) {
+          const matches = () => initialOwner?.authMethod === 'apikey' && initialOwner.accountId == null
+            && initialOwner.userId == null && Number.isSafeInteger(generation) && generation > 0
+            && onboarding.usesHostSettingsIdentity() === true && generation === onboarding.hostGeneration()
+            && stable(bindings.projectIdentity?.()) === stable(initialOwner);
+          if (!matches()) throw new Error('API local project owner changed or is unavailable');
+          const setting = await invoke(services.settings, 'read', ['conversationDetailMode', initialOwner]);
+          if (!current()) throw new Error('API local project identity changed');
+          if (!matches() || setting?.effective !== 'STEPS_COMMANDS') throw new Error('API local project owner changed or is unavailable');
+          return;
+        }
         const marker = await invoke(appState, 'read', [ownerKey]);
         const value = marker?.value;
         const apiOwner = contract === 'content-owner' ? value === 'signed-out' : value !== null && typeof value === 'object'

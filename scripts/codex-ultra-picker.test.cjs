@@ -110,6 +110,16 @@ test('disabled and locked current models have no selectable efforts', () => {
   assert.deepEqual(h.json().pickers.map(p=>p.efforts), [[],[],[]])
 })
 
+test('graph picker rejects unavailable options, disabled triggers and team catalog views', () => {
+  const h = harness()
+  h.run(`p=power();p.powerSelections[1].isAvailable=false;make(p);
+    p=local();p.isTeamCatalog=true;make(p);
+    p=local();p.models[0].isLocked=true;make(p);
+    make(local()).element.attrs['aria-disabled']='true';
+    make(local()).element.disabled=true`)
+  assert.deepEqual(h.json().pickers.map(p=>p.efforts), [['max'],[],[],[],[]])
+})
+
 test('scope roots are also read from the committed dependency context', () => {
   const h = harness()
   h.run(`a=make(power());a.provider.memoizedProps={};

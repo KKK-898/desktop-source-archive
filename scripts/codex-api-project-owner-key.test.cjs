@@ -29,7 +29,7 @@ function nodes(root, predicate) {
 function nativeOwnerKey(packagePath) {
   const version = JSON.parse(asar.extractFile(packagePath, 'package.json')).version
   const legacy = ['26.1103.32239', '26.1103.60933'].includes(version)
-  assert.ok(legacy || version === '26.1111.21308', 'Unreviewed native project owner contract: ' + version)
+  assert.ok(legacy || require('./codex-api-split-native-fixture.cjs').contentOwner(version), 'Unreviewed native project owner contract: ' + version)
   const files = asar.listPackage(packagePath).map(name => name.replace(/^[\\/]/, ''))
     .filter(name => /^\.vite[\\/]build[\\/].*\.js$/.test(name))
     .map(name => ({name, text: asar.extractFile(packagePath, name).toString()}))
@@ -74,14 +74,14 @@ function nativeOwnerKey(packagePath) {
   return {version, key: value.text}
 }
 
-async function observe(onboarding, answer, enabled = true) {
+async function observe(onboarding, answer, enabled = true, projectIdentity) {
   const snapshot = empty()
   const calls = []
   const call = (name, args) => { calls.push([name, ...args]); return answer(name, args) }
-  const services = Object.fromEntries(['applicationState', 'projectCatalog', 'threadProjectAssignments'].map(service => [service, new Proxy({}, {
+  const services = Object.fromEntries(['settings','applicationState', 'projectCatalog', 'threadProjectAssignments'].map(service => [service, new Proxy({}, {
     get: (_, method) => (...args) => call(`${service}.${method}`, args),
   })]))
-  const guard = create({appServices: services, localOnboarding: onboarding}, {
+  const guard = create({appServices: services, localOnboarding: onboarding, projectIdentity}, {
     getState: () => ({apiCodingModeEnabled: enabled, apiLocalProjects: snapshot}), bridge: (...args) => call('bridge', args),
   })
   await guard.synchronize(snapshot, () => true)
@@ -96,8 +96,27 @@ test('installed native project guard checks the active owner before accessing pr
   const h = f.create()
   await h.hydrate()
   const adapter = bind([h.record], {window: h.window})
-  const result = await observe(adapter, () => { throw Error('Owner observation complete') })
-  assert.deepEqual(result.calls, [['applicationState.read', key]], `First request must identify the current owner on host ${version}; no project data was supplied`)
+  if (f.split) {
+    assert.equal(key,f.ownerKey)
+    assert.equal(Object.values(f.globalKeys).includes(key),false)
+    const mode = require('./codex-api-mode-webpack-native-fixture.cjs').nativeWebpackApiFixture(packagePath).createHarness({configured:'STEPS_COMMANDS'})
+    const source = fs.readFileSync(path.join(__dirname,'../src-tauri/src/codex_api_mode_bindings.js'),'utf8')
+    const {projectIdentity} = vm.runInThisContext(source + '\ncodexApiModeWebpackBindings;')(mode)
+    const identity = projectIdentity()
+    assert.equal(identity.authMethod,'apikey')
+    const official={accountId:'synthetic',userId:'synthetic-user',authMethod:'chatgpt',stableId:identity.stableId}
+    mode.setIdentity(official)
+    assert.deepEqual((await observe(adapter,()=>assert.fail('official session'),true,projectIdentity)).calls,[])
+    await mode.settings.publish({...official,policy:'preference'})
+    assert.equal((await mode.settings.read('conversationDetailMode',identity)).effective,undefined)
+    assert.equal((await mode.settings.read('conversationDetailMode',official)).effective,'STEPS_COMMANDS')
+    const result = await observe(adapter, (_,args)=>mode.settings.read(...args), true, ()=>identity)
+    assert.deepEqual(result.calls,[['settings.read','conversationDetailMode',identity]])
+    assert.match(result.status.error,/owner changed/)
+  } else {
+    const result = await observe(adapter, () => { throw Error('Owner observation complete') })
+    assert.deepEqual(result.calls, [['applicationState.read', key]], `First request must identify the current owner on host ${version}; no project data was supplied`)
+  }
   assert.equal(h.publishes.length, 0)
 })
 

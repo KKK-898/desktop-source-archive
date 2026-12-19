@@ -11,7 +11,7 @@ const apiOrigin = 'https://api.usage.invalid'
 const nearMidnight = new Date('2026-11-28T23:55:00+08:00')
 const nextMorning = new Date('2026-11-30T08:00:00+08:00')
 
-test('usage dates follow the local calendar in the running app', async t => {
+test('usage records and local calendar in the running app', async t => {
   const { output } = await build({
     root: fileURLToPath(new URL('..', import.meta.url)),
     configFile: false, envDir: false, logLevel: 'error',
@@ -26,7 +26,7 @@ test('usage dates follow the local calendar in the running app', async t => {
   }
   t.after(() => browser.close())
 
-  async function openUsage(sub) {
+  async function openUsage(sub, extraLogs = []) {
     const page = await browser.newPage({ timezoneId: timezone })
     sub.after(() => page.close())
     page.setDefaultTimeout(6500)
@@ -57,7 +57,7 @@ test('usage dates follow the local calendar in the running app', async t => {
       const number = Number(query.page || 1)
       const total = 100 + Number(query.end_date.slice(-2))
       const data = summary ? { total_requests: total, total_tokens: total * 100 } : {
-        items: [{ id: 1, model: `${query.end_date}-page-${number}`, created_at: `${query.end_date}T00:00:00+08:00` }],
+        items: [{ id: 1, model: `${query.end_date}-page-${number}`, created_at: `${query.end_date}T00:00:00+08:00` }, ...extraLogs],
         total, page: number, pages: 3, page_size: 50,
       }
       return route.fulfill({ json: { code: 0, data } })
@@ -85,6 +85,48 @@ test('usage dates follow the local calendar in the running app', async t => {
     await assertPeriod('2026-11-22', '2026-11-28')
     return { page, usage, panel, start, end, queries, assertPeriod }
   }
+
+  await t.test('each request shows its own group and one three-line latency cell', async sub => {
+    const { page, panel } = await openUsage(sub, [
+      { id: 2, group: { id: 7, name: '历史分组' }, api_key: { group_id: 99 }, first_token_ms: 2780, duration_ms: 21230, output_tokens: 926 },
+      { id: 3, group_id: 42, first_token_ms: 3170, duration_ms: 172000, output_tokens: 8170 },
+      { id: 4, first_token_ms: 43620, duration_ms: 44460, output_tokens: 1872 },
+      { id: 5, image_count: 1, duration_ms: 34760, output_tokens: 120 },
+      { id: 6, first_token_ms: 60000, duration_ms: 300000, request_type: 'unknown', output_tokens: 50 },
+    ])
+    await page.setViewportSize({ width: 1250, height: 800 })
+    assert.deepEqual(await panel.locator('.new-theme-usage-head > span').allTextContents(),
+      ['API 密钥', '分组', '模型', 'Token', '费用', '耗时', '时间'])
+    assert.deepEqual(await panel.locator('.new-theme-usage-group').allTextContents(), ['历史分组', '分组 #42'])
+    const cells = panel.locator('.usage-latency')
+    assert.deepEqual(await cells.nth(1).locator('span').allTextContents(),
+      ['首字', '2.78s', '总耗时', '21.23s', '输出 TPS', '43.6 tok/s'])
+    assert.deepEqual(await cells.nth(2).locator('span').allTextContents(),
+      ['首字', '3.17s', '总耗时', '2m 52s', '输出 TPS', '47.5 tok/s'])
+    assert.deepEqual(await cells.nth(3).locator('span').allTextContents(),
+      ['首字', '43.62s', '总耗时', '44.46s', '输出 TPS', '42.1 tok/s'])
+    assert.deepEqual(await cells.nth(4).locator('span').allTextContents(),
+      ['首字', '-', '总耗时', '34.76s', '输出 TPS', '—'])
+    assert.deepEqual(await cells.nth(5).locator('span').allTextContents(),
+      ['首字', '1m 0s', '总耗时', '5m 0s', '输出 TPS', '—'])
+    assert.equal(await panel.locator('.new-theme-usage-table-scroll').evaluate(el => el.scrollWidth <= el.clientWidth), true)
+    const styles = await cells.evaluateAll(items => items.map(cell => ({
+      bar: getComputedStyle(cell, '::before').backgroundImage,
+      columns: [...cell.children].map(el => el.getBoundingClientRect().left),
+      first: getComputedStyle(cell.children[1]).color,
+      total: getComputedStyle(cell.children[3]).color,
+    })))
+    const [label, value] = styles[1].columns
+    assert.ok(label < value)
+    assert.deepEqual(styles[1].columns, [label, value, label, value, label, value])
+    assert.match(styles[1].bar, /^linear-gradient/)
+    assert.equal(styles[1].first, styles[1].total)
+    assert.equal(styles[2].first, styles[1].first)
+    assert.equal(styles[3].total, styles[1].total)
+    assert.equal(styles[4].bar, styles[1].bar)
+    assert.equal(new Set([styles[1].first, styles[2].total, styles[3].first, styles[5].total]).size, 4)
+    assert.equal(new Set(styles.slice(1, 4).map(style => style.bar)).size, 3)
+  })
 
   await t.test('midnight updates the maximum date, records and summary and resets pagination', async sub => {
     const { page, panel, end, assertPeriod } = await openUsage(sub)

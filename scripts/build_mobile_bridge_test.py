@@ -1,7 +1,9 @@
 """Fixture-only packaging checks; never builds or launches the user's gateway."""
 import importlib.util
 import json
+import os
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -22,6 +24,20 @@ class RuntimeCopyTests(unittest.TestCase):
         (self.source / 'gaoge-mobile-gateway').write_text('fixture', encoding='utf-8')
         self.parent = self.root / 'resources/mobile-bridge'
         self.parent.mkdir(parents=True)
+
+    def test_catalog_resource_uses_validated_manifest_directory_and_never_reuses_stale_data(self):
+        with patch.object(build, 'SOURCE', self.root), patch.dict(os.environ, {}, clear=True), \
+                patch.object(sys, 'path', [str(Path(__file__).resolve().parent), *sys.path]):
+            key = 'GAOGE_MOBILE_COMPONENT_MANIFEST_URL'
+            os.environ[key] = 'https://example.invalid:443/v2/mobile/latest.json'
+            resource = self.root / '.tmp/mobile-component-base.txt'
+            self.assertEqual(build.desktop_catalog_resources(), ['--add-data', str(resource) + ':resources'])
+            self.assertEqual(resource.read_bytes(), b'https://example.invalid/v2/mobile')
+            del os.environ[key]
+            self.assertEqual(build.desktop_catalog_resources(), [])
+            os.environ[key] = 'http://example.invalid/mobile/latest.json'
+            with self.assertRaises(ValueError):
+                build.desktop_catalog_resources()
 
     def symlink(self, link, target, directory=False):
         try:

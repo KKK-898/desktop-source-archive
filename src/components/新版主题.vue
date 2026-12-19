@@ -3,6 +3,7 @@ import { computed, defineAsyncComponent, nextTick, onMounted, onUnmounted, ref, 
 import packageMetadata from '../../package.json'
 import releaseLicenseText from '../../LICENSE?raw'
 import TutorialVideoDialog from './TutorialVideoDialog.vue'
+import UsageLatency from './UsageLatency.vue'
 import OfficialSubscriptionReferral from './OfficialSubscriptionReferral.vue'
 import OfficialSubscriptionSessionRecovery from './OfficialSubscriptionSessionRecovery.vue'
 import CodexConfigUpgradeDialog from './CodexConfigUpgradeDialog.vue'
@@ -17,6 +18,7 @@ import * as QRCode from 'qrcode'
 import { requireMatchingRechargeReceipt, requireOnlinePaymentConfig, sameRechargeQuote } from '../online-payment-config'
 import { describeClaudeRelay, getClaudeKeyGroups } from '../claude-relay-state'
 import {
+  IMAGE_GENERATION_DEFAULT_MODEL,
   IMAGE_GENERATION_MODELS,
   buildImageGenerationParameters,
   normalizeImageGenerationSelection,
@@ -69,7 +71,6 @@ import {
   MessageSquareText,
   Moon,
   PanelLeft,
-  PieChart,
   Play,
   Plus,
   ReceiptText,
@@ -77,7 +78,6 @@ import {
   Search,
   Settings2,
   ShieldCheck,
-  SlidersHorizontal,
   Smartphone,
   Sparkles,
   SquareTerminal,
@@ -626,7 +626,9 @@ type OfficialIdentifyStep = 'login' | 'login-opened' | 'session' | 'paste' | 'fa
 type CodexAccountRaw = Partial<GaogeDesktopCodexAccount> & Record<string, unknown>
 
 interface UsageDetailRow {
+  log: UsageLog
   apiKey: string
+  groupName: string
   model: string
   token: string
   tokenInput: string
@@ -635,8 +637,6 @@ interface UsageDetailRow {
   tokenLines: DetailLine[]
   cost: string
   costLines: DetailLine[]
-  firstToken: string
-  duration: string
   time: string
 }
 
@@ -971,10 +971,6 @@ const navMain: NavItem[] = [
     icon: Smartphone,
   },
   {
-    title: '添加 Key',
-    icon: KeyRound,
-  },
-  {
     title: '账号管理',
     icon: BookOpen,
   },
@@ -1011,7 +1007,7 @@ const projects: ProjectItem[] = [
   { name: 'AI 生图', icon: ImagePlus },
   { name: '短信接码台', icon: MessageSquareText },
   { name: '发票管理', icon: ReceiptText },
-  { name: '自定义接入', icon: PieChart },
+  { name: 'API Key', icon: KeyRound },
   { name: '项目外包', icon: FolderOpen },
 ]
 interface GroupOption {
@@ -2087,6 +2083,20 @@ const apiKeysNotice = ref('')
 const newApiKeyName = ref('')
 const selectedApiKeyGroupId = ref(0)
 const visibleApiKeyIds = ref<Record<number, boolean>>({})
+const apiKeySearchQuery = ref('')
+const apiKeyPage = ref(1)
+const apiKeyPageSize = ref(6)
+const apiKeyPageSizeOptions = [6, 10, 20]
+const lastCreatedApiKey = ref<{ id: number; name: string; key: string } | null>(null)
+type ApiKeyGuideTab = 'client' | 'sdk' | 'claude' | 'curl'
+const activeApiKeyGuideTab = ref<ApiKeyGuideTab>('client')
+const selectedApiKeyGuideSource = ref('placeholder')
+const apiKeyGuideTabs: Array<{ id: ApiKeyGuideTab; label: string; hint: string }> = [
+  { id: 'client', label: '客户端 / IDE', hint: 'OpenClaw、Hermes Agent、Cursor、Cherry Studio 等图形化客户端' },
+  { id: 'sdk', label: 'OpenAI SDK', hint: 'Python / Node.js 官方 OpenAI SDK 接入示例' },
+  { id: 'claude', label: 'Claude 兼容', hint: 'Claude Code、Anthropic SDK 与 /v1/messages 接口' },
+  { id: 'curl', label: 'curl / 生图接口', hint: '命令行快速测试对话接口与 Image2 生图接口' },
+]
 const showAddAccountDialog = ref(false)
 const showExportAccountsDialog = ref(false)
 const showAccountSettingsDialog = ref(false)
@@ -3681,23 +3691,95 @@ watch(
 watch(tutorialSearchQuery, () => {
   selectedTutorialTitle.value = ''
 })
-const compatUrls = computed<CompatUrlItem[]>(() => {
-  const config = getRuntimeDomainConfig()
-  const apiDomain = config.domains.api
-  return [
-    { label: '当前启用地址', value: config.relayOrigin, detail: `后台当前启用：${config.activeRole}` },
-    { label: '主用地址', value: apiDomain?.endpoints.main.url || '', detail: '主站配置候选地址' },
-    { label: '备用地址', value: apiDomain?.endpoints.backup.url || '', detail: '主站不可用时的备用候选地址' },
-    { label: '临时地址', value: apiDomain?.endpoints.temporary.url || '', detail: '主备不可用时的临时候选地址' },
-    { label: 'URL 兼容地址', value: currentClaudeBaseUrl(), detail: 'Claude 与通用兼容入口' },
-    { label: 'OpenAI /v1 兼容地址', value: currentCodexBaseUrl(), detail: 'OpenAI SDK 请使用带 /v1 的地址' },
-    { label: 'OpenAI 兼容生图地址', value: currentImageGenerationsUrl(), detail: '使用 Image2 Key；图生图请走 /images/edits' },
-  ].filter((item) => item.value)
+function deriveAlternateDomainOrigin(origin: string): string {
+  const trimmed = origin.trim().replace(/\/+$/, '')
+  if (!trimmed) return ''
+  try {
+    const parsed = new URL(trimmed)
+    if (parsed.hostname.endsWith('.com')) {
+      parsed.hostname = `${parsed.hostname.slice(0, -4)}.cc`
+      return parsed.origin
+    }
+    if (parsed.hostname.endsWith('.cc')) {
+      parsed.hostname = `${parsed.hostname.slice(0, -3)}.com`
+      return parsed.origin
+    }
+  } catch {
+    return ''
+  }
+  return ''
+}
+const compatActiveOrigin = computed(() => (
+  (runtimeConfigSnapshot.value.relayOrigin || getRuntimeDomainConfig().relayOrigin || '').trim().replace(/\/+$/, '')
+))
+const compatBackupOrigin = computed(() => {
+  const active = compatActiveOrigin.value
+  const config = runtimeConfigSnapshot.value
+  const preferredSuffix = active.toLowerCase().includes('.cc') ? '.com' : '.cc'
+  const otherServers = runtimeServers.value
+    .filter((server) => server.enabled !== false)
+    .map((server) => ({
+      name: server.name,
+      origin: (server.urls.apiOrigin || '').trim().replace(/\/+$/, ''),
+    }))
+    .filter((server) => server.origin && server.origin !== active)
+  const preferredServer = otherServers.find((server) => {
+    try {
+      return new URL(server.origin).hostname.toLowerCase().endsWith(preferredSuffix)
+    } catch {
+      return false
+    }
+  }) || otherServers[0]
+  if (preferredServer?.origin) return preferredServer.origin
+  const configuredBackup = (config.domains.api?.endpoints.backup.url || '').trim().replace(/\/+$/, '')
+  if (configuredBackup && configuredBackup !== active) return configuredBackup
+  return deriveAlternateDomainOrigin(active)
 })
-const compatImageExamples = computed<CompatExampleItem[]>(() => [
-  { label: '文生图请求', value: `POST ${currentImageGenerationsUrl()}`, detail: 'JSON：model、prompt、n、size、quality、response_format' },
-  { label: '图生图请求', value: `POST ${currentImageEditsUrl()}`, detail: 'FormData：model、prompt、n、size、重复 image 字段' },
-])
+const compatUrls = computed<CompatUrlItem[]>(() => {
+  const config = runtimeConfigSnapshot.value
+  const apiDomain = config.domains.api
+  const activeOrigin = compatActiveOrigin.value
+  const backupOrigin = compatBackupOrigin.value
+  const activeSuffix = activeOrigin.toLowerCase().includes('.cc') ? '.cc' : activeOrigin.toLowerCase().includes('.com') ? '.com' : ''
+  const backupSuffix = backupOrigin.toLowerCase().includes('.cc') ? '.cc' : backupOrigin.toLowerCase().includes('.com') ? '.com' : ''
+  const switchHint = activeSuffix && backupSuffix && activeSuffix !== backupSuffix
+    ? `当前主站为 ${activeSuffix}，自动切换 ${backupSuffix} 为备用接口`
+    : '主站不可用时可切换到此备用接口，支持相同路径与 Key'
+  const tempUrl = (apiDomain?.endpoints.temporary.url || '').trim().replace(/\/+$/, '')
+  const claudeBase = (config.compat?.anthropic || currentClaudeBaseUrl() || '').trim().replace(/\/+$/, '')
+  const openAiBase = (config.compat?.openai || currentCodexBaseUrl() || '').trim().replace(/\/+$/, '')
+  const imageGenUrl = (config.compat?.imageGenerations || currentImageGenerationsUrl() || '').trim().replace(/\/+$/, '')
+  const list: CompatUrlItem[] = [
+    {
+      label: '当前启用地址（主站）',
+      value: activeOrigin,
+      detail: `当前节点：${config.selectedServer?.name || apiKeyActiveNodeLabel.value}`,
+    },
+    ...(backupOrigin ? [{
+      label: '备用接口',
+      value: backupOrigin,
+      detail: switchHint,
+    }] : []),
+    ...(tempUrl && tempUrl !== activeOrigin && tempUrl !== backupOrigin ? [{
+      label: '临时地址',
+      value: tempUrl,
+      detail: '主备不可用时的临时候选地址',
+    }] : []),
+    { label: 'OpenAI /v1 兼容地址', value: openAiBase, detail: 'OpenAI SDK 与多数客户端请使用带 /v1 的地址' },
+    { label: 'URL 兼容地址', value: claudeBase, detail: 'Claude Code、Anthropic SDK 与自动拼接 /v1 的工具使用' },
+    { label: 'OpenAI 兼容生图地址', value: imageGenUrl, detail: '使用 Image2 Key；图生图请走 /images/edits' },
+  ]
+  return list.filter((item) => item.value)
+})
+const compatImageExamples = computed<CompatExampleItem[]>(() => {
+  const config = runtimeConfigSnapshot.value
+  const genUrl = config.compat?.imageGenerations || currentImageGenerationsUrl()
+  const editUrl = config.compat?.imageEdits || currentImageEditsUrl()
+  return [
+    { label: '文生图请求', value: `POST ${genUrl}`, detail: 'JSON：model、prompt、n、size、quality、response_format' },
+    { label: '图生图请求', value: `POST ${editUrl}`, detail: 'FormData：model、prompt、n、size、重复 image 字段' },
+  ]
+})
 const compatKeys = computed<CompatKeyItem[]>(() => [
   {
     key: 'codex',
@@ -3718,6 +3800,212 @@ const compatKeys = computed<CompatKeyItem[]>(() => [
     status: compatibleKeys.value.image2 ? '已读取' : '未读取',
   },
 ])
+const apiKeyGuideKeyOptions = computed(() => {
+  const options: Array<{ value: string; label: string; key: string }> = [
+    { value: 'placeholder', label: '使用占位符（sk-your-api-key）', key: 'sk-your-api-key' },
+  ]
+  for (const row of apiKeyRows.value) {
+    if (!row.key) continue
+    options.push({
+      value: `custom:${row.id}`,
+      label: `自建 · ${row.name}（${row.groupBadge}）`,
+      key: row.key,
+    })
+  }
+  const defaults: Array<{ key: CompatKey; label: string }> = [
+    { key: 'codex', label: '默认 · GPT Key' },
+    { key: 'claude', label: '默认 · Claude Key' },
+    { key: 'image2', label: '默认 · Image2 生图 Key' },
+  ]
+  for (const item of defaults) {
+    const value = compatibleKeys.value[item.key]?.trim()
+    if (value) {
+      options.push({
+        value: `default:${item.key}`,
+        label: item.label,
+        key: value,
+      })
+    }
+  }
+  return options
+})
+const apiKeyGuideActiveKey = computed(() => {
+  const matched = apiKeyGuideKeyOptions.value.find((item) => item.value === selectedApiKeyGuideSource.value)
+  return matched?.key || 'sk-your-api-key'
+})
+const apiKeyGuideUsingRealKey = computed(() => selectedApiKeyGuideSource.value !== 'placeholder' && apiKeyGuideActiveKey.value !== 'sk-your-api-key')
+const apiKeyGuideClientFields = computed(() => {
+  const config = runtimeConfigSnapshot.value
+  const openAiBase = config.compat?.openai || currentCodexBaseUrl() || 'https://你的服务地址/v1'
+  const claudeBase = config.compat?.anthropic || currentClaudeBaseUrl() || 'https://你的服务地址'
+  return [
+    {
+      label: '接口协议 / Provider',
+      value: 'OpenAI Compatible（OpenAI 兼容）',
+      copyValue: 'OpenAI Compatible',
+      note: '绝大多数第三方客户端、IDE 与 Agent 均选择此项',
+    },
+    {
+      label: 'Base URL（接口地址）',
+      value: openAiBase,
+      copyValue: openAiBase,
+      note: `若目标软件会自动拼接 /v1，请改填不带 /v1 的：${claudeBase}`,
+    },
+    {
+      label: 'API Key（访问密钥）',
+      value: apiKeyGuideActiveKey.value,
+      copyValue: apiKeyGuideActiveKey.value,
+      note: apiKeyGuideUsingRealKey.value ? '已代入所选真实密钥，可直接复制填入' : '替换为上方创建或下方列表中的 sk-... 密钥',
+    },
+    {
+      label: '示例模型名（Model）',
+      value: CODEX_MODEL,
+      copyValue: CODEX_MODEL,
+      note: `Claude 分组可填 ${CLAUDE_DEFAULT_MODEL}；生图分组可填 ${IMAGE_GENERATION_DEFAULT_MODEL}`,
+    },
+  ]
+})
+const apiKeyGuideSnippets = computed(() => {
+  const config = runtimeConfigSnapshot.value
+  const openAiBase = config.compat?.openai || currentCodexBaseUrl() || 'https://你的服务地址/v1'
+  const claudeBase = config.compat?.anthropic || currentClaudeBaseUrl() || 'https://你的服务地址'
+  const imageGenUrl = config.compat?.imageGenerations || currentImageGenerationsUrl() || `${openAiBase}/images/generations`
+  const key = apiKeyGuideActiveKey.value
+  const imageKey = compatibleKeys.value.image2?.trim() && apiKeyGuideUsingRealKey.value
+    ? compatibleKeys.value.image2.trim()
+    : key
+  return {
+    clientJson: JSON.stringify(
+      {
+        provider: 'openai-compatible',
+        baseUrl: openAiBase,
+        apiKey: key,
+        model: CODEX_MODEL,
+      },
+      null,
+      2,
+    ),
+    pythonSdk: [
+      'from openai import OpenAI',
+      '',
+      'client = OpenAI(',
+      `    base_url="${openAiBase}",`,
+      `    api_key="${key}",`,
+      ')',
+      '',
+      'response = client.chat.completions.create(',
+      `    model="${CODEX_MODEL}",`,
+      '    messages=[{"role": "user", "content": "你好，介绍一下你自己"}],',
+      ')',
+      'print(response.choices[0].message.content)',
+    ].join('\n'),
+    nodeSdk: [
+      "import OpenAI from 'openai'",
+      '',
+      'const client = new OpenAI({',
+      `  baseURL: '${openAiBase}',`,
+      `  apiKey: '${key}',`,
+      '})',
+      '',
+      'const res = await client.chat.completions.create({',
+      `  model: '${CODEX_MODEL}',`,
+      "  messages: [{ role: 'user', content: '你好，测试自定义 Key 接入' }],",
+      '})',
+      'console.log(res.choices[0]?.message?.content)',
+    ].join('\n'),
+    claudeEnv: [
+      `ANTHROPIC_BASE_URL="${claudeBase}"`,
+      `ANTHROPIC_AUTH_TOKEN="${key}"`,
+      `# 请确保使用的是「Claude 分组」的 API Key`,
+    ].join('\n'),
+    claudeCurl: [
+      `curl -X POST "${claudeBase}/v1/messages" \\`,
+      `  -H "x-api-key: ${key}" \\`,
+      '  -H "anthropic-version: 2023-06-01" \\',
+      '  -H "Content-Type: application/json" \\',
+      '  -d \'{',
+      `    "model": "${CLAUDE_DEFAULT_MODEL}",`,
+      '    "max_tokens": 512,',
+      '    "messages": [{"role": "user", "content": "你好，请回复接入成功"}]',
+      "  }'",
+    ].join('\n'),
+    chatCurl: [
+      `curl -X POST "${openAiBase}/chat/completions" \\`,
+      `  -H "Authorization: Bearer ${key}" \\`,
+      '  -H "Content-Type: application/json" \\',
+      '  -d \'{',
+      `    "model": "${CODEX_MODEL}",`,
+      '    "messages": [{"role": "user", "content": "你好，测试 API Key 是否可用"}]',
+      "  }'",
+    ].join('\n'),
+    imageCurl: [
+      `curl -X POST "${imageGenUrl}" \\`,
+      `  -H "Authorization: Bearer ${imageKey}" \\`,
+      '  -H "Content-Type: application/json" \\',
+      '  -d \'{',
+      `    "model": "${IMAGE_GENERATION_DEFAULT_MODEL}",`,
+      '    "prompt": "极简摄影风格，透明玻璃杯中的冰美式咖啡，晨光桌面",',
+      '    "size": "1024x1024",',
+      '    "quality": "medium",',
+      '    "n": 1',
+      "  }'",
+    ].join('\n'),
+  }
+})
+const apiKeyActiveNodeLabel = computed(() => {
+  const config = runtimeConfigSnapshot.value
+  if (config.selectedServer?.name) return config.selectedServer.name
+  const role = config.activeRole
+  if (role === 'main') return '主用节点'
+  if (role === 'backup') return '备用节点'
+  if (role === 'temporary') return '临时节点'
+  return role || '默认节点'
+})
+const compatPrimaryUrls = computed<CompatUrlItem[]>(() =>
+  compatUrls.value.filter((item) => item.label.includes('当前启用') || item.label.includes('备用接口')),
+)
+const compatProtocolUrls = computed<CompatUrlItem[]>(() =>
+  compatUrls.value.filter((item) => !item.label.includes('当前启用') && !item.label.includes('备用接口')),
+)
+function getCompatUrlTag(label: string) {
+  if (label.includes('当前启用')) return { text: '当前主站', tone: 'success' }
+  if (label.includes('备用接口')) return { text: '备用接口', tone: 'primary' }
+  if (label.includes('/v1')) return { text: 'OpenAI 推荐', tone: 'primary' }
+  if (label.includes('URL 兼容')) return { text: 'Claude / 通用', tone: 'accent' }
+  if (label.includes('生图')) return { text: 'Image2 生图', tone: 'teal' }
+  return { text: '候选线路', tone: 'neutral' }
+}
+function scrollToApiKeyViewer() {
+  document.getElementById('apikey-viewer-heading')?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+}
+function toggleApiKeyVisibility(id: number) {
+  visibleApiKeyIds.value = {
+    ...visibleApiKeyIds.value,
+    [id]: !visibleApiKeyIds.value[id],
+  }
+}
+async function refreshAllApiKeyData() {
+  await Promise.all([
+    loadApiKeys(),
+    loadCompatibleAccessKeys({ silent: true }),
+  ])
+}
+function handleApiKeyGuideTabKeydown(event: KeyboardEvent, currentIndex: number) {
+  const count = apiKeyGuideTabs.length
+  let nextIndex = currentIndex
+  if (event.key === 'ArrowRight') nextIndex = (currentIndex + 1) % count
+  else if (event.key === 'ArrowLeft') nextIndex = (currentIndex + count - 1) % count
+  else if (event.key === 'Home') nextIndex = 0
+  else if (event.key === 'End') nextIndex = count - 1
+  else return
+  event.preventDefault()
+  const target = apiKeyGuideTabs[nextIndex]
+  if (!target) return
+  activeApiKeyGuideTab.value = target.id
+  void nextTick(() => {
+    document.getElementById(`apikey-guide-tab-${target.id}`)?.focus()
+  })
+}
 const image2SelectedSize = computed(() => (
   image2SizeOptions.find((option) => option.id === image2SizePreset.value) ||
   image2SizeOptions.find((option) => option.value === image2Size.value) ||
@@ -3749,9 +4037,22 @@ const image2GenerationOptions = computed<ImageGenerationOptions>(() => ({
   frameCount: image2FrameCount.value,
   frameDurationMs: image2FrameDurationMs.value,
 }))
+const image2SelectedModelLabel = computed(() => (
+  image2ModelOptions.find((option) => option.value === image2Model.value)?.label || image2Model.value
+))
+const image2SelectedComplexityLabel = computed(() => (
+  image2ComplexityOptions.find((option) => option.value === image2Complexity.value)?.label || ''
+))
+const image2HasKey = computed(() => Boolean(compatibleKeys.value.image2))
 const image2CanGenerate = computed(() => !isImage2Generating.value)
 const image2KeyStatus = computed(() => compatibleKeys.value.image2 ? '已自动读取 Image2 Key' : '生成时自动读取 Image2 Key')
 const image2ReferenceCountText = computed(() => `${image2References.value.length}/${IMAGE2_MAX_REFERENCES}`)
+function getImage2SizeAspectKind(id: string): 'auto' | 'square' | 'landscape' | 'portrait' {
+  if (id === 'auto') return 'auto'
+  if (id.includes('landscape')) return 'landscape'
+  if (id.includes('portrait')) return 'portrait'
+  return 'square'
+}
 const apiKeyGroupOptions = groups
 const selectedApiKeyGroup = computed(() => (
   apiKeyGroupOptions.value.find((group) => group.id === selectedApiKeyGroupId.value) ||
@@ -3804,6 +4105,49 @@ const apiKeyRows = computed<ApiKeyRow[]>(() => apiKeys.value.map((item) => {
     isVisible,
   }
 }))
+const filteredApiKeyRows = computed(() => {
+  const query = apiKeySearchQuery.value.trim().toLowerCase()
+  if (!query) return apiKeyRows.value
+  return apiKeyRows.value.filter((row) => (
+    row.name.toLowerCase().includes(query)
+    || row.groupName.toLowerCase().includes(query)
+    || row.groupBadge.toLowerCase().includes(query)
+    || row.status.toLowerCase().includes(query)
+  ))
+})
+const apiKeyTotalPages = computed(() => Math.max(1, Math.ceil(filteredApiKeyRows.value.length / apiKeyPageSize.value)))
+const paginatedApiKeyRows = computed(() => {
+  const start = (apiKeyPage.value - 1) * apiKeyPageSize.value
+  return filteredApiKeyRows.value.slice(start, start + apiKeyPageSize.value)
+})
+const apiKeyRangeLabel = computed(() => {
+  const total = filteredApiKeyRows.value.length
+  if (!total) return '共 0 个 Key'
+  const start = (apiKeyPage.value - 1) * apiKeyPageSize.value + 1
+  const end = Math.min(total, apiKeyPage.value * apiKeyPageSize.value)
+  return `第 ${start}–${end} 项 · 共 ${total} 个 Key`
+})
+const apiKeyPageButtons = computed<Array<number | 'ellipsis-left' | 'ellipsis-right'>>(() => {
+  const total = apiKeyTotalPages.value
+  const current = apiKeyPage.value
+  if (total <= 7) return Array.from({ length: total }, (_, idx) => idx + 1)
+  const items: Array<number | 'ellipsis-left' | 'ellipsis-right'> = [1]
+  if (current > 3) items.push('ellipsis-left')
+  const start = Math.max(2, current - 1)
+  const end = Math.min(total - 1, current + 1)
+  for (let p = start; p <= end; p++) items.push(p)
+  if (current < total - 2) items.push('ellipsis-right')
+  items.push(total)
+  return items
+})
+watch([() => filteredApiKeyRows.value.length, apiKeyPageSize], () => {
+  if (apiKeyPage.value > apiKeyTotalPages.value) {
+    apiKeyPage.value = apiKeyTotalPages.value
+  }
+})
+watch(apiKeySearchQuery, () => {
+  apiKeyPage.value = 1
+})
 const rechargePlans = computed<OnlinePaymentPlan[]>(() => {
   if (onlinePaymentConfig.value?.enabled !== true || onlinePaymentConfigError.value) {
     return []
@@ -6867,8 +7211,13 @@ async function createNewApiKey() {
     const created = await createApiKey(name, group.id, authToken.value)
     newApiKeyName.value = ''
     selectedApiKeyGroupId.value = group.id
+    apiKeySearchQuery.value = ''
+    apiKeyPage.value = 1
     apiKeys.value = [created, ...apiKeys.value.filter((item) => item.id !== created.id)]
     visibleApiKeyIds.value = { ...visibleApiKeyIds.value, [created.id]: true }
+    if (created.key) {
+      lastCreatedApiKey.value = { id: created.id, name: created.name || name, key: created.key }
+    }
     await loadApiKeys({ silent: true })
     apiKeysNotice.value = `已创建 Key：${created.name || name}。`
   } catch (error) {
@@ -16213,6 +16562,10 @@ function formatApiKeyStatus(status?: string) {
 }
 
 function toUsageDetailRow(row: UsageLog): UsageDetailRow {
+  const groupId = row.group_id ?? row.group?.id
+  const groupName = row.group?.name?.trim() || (groupId
+    ? groups.value.find(group => group.id === groupId)?.name || `分组 #${groupId}`
+    : '')
   const inputTokens = Number(row.input_tokens || 0)
   const outputTokens = Number(row.output_tokens || 0)
   const cacheWriteTokens = Number(row.cache_creation_tokens || 0)
@@ -16225,7 +16578,9 @@ function toUsageDetailRow(row: UsageLog): UsageDetailRow {
   const originalCost = Number(row.total_cost || 0)
   const billedCost = Number(row.actual_cost ?? row.total_cost ?? 0)
   return {
+    log: row,
     apiKey: row.api_key?.name || '默认',
+    groupName,
     model: row.model || '-',
     token: formatInteger(totalTokens),
     tokenInput: formatCompactNumber(inputTokens),
@@ -16247,8 +16602,6 @@ function toUsageDetailRow(row: UsageLog): UsageDetailRow {
       { label: '原始费用', value: formatMoney(originalCost, 6) },
       { label: '计费费用', value: formatMoney(billedCost, 6), accent: true },
     ],
-    firstToken: formatDuration(row.first_token_ms),
-    duration: formatDuration(row.duration_ms),
     time: formatFullTime(row.created_at),
   }
 }
@@ -16805,8 +17158,9 @@ function setPage(page: string) {
     startOnlinePaymentConfigRefresh()
     void loadRechargeHistory()
     void resumePendingRechargeBonusQueue({ force: true })
-  } else if (page === '自定义接入') {
-    void loadCompatibleAccessKeys()
+  } else if (page === 'API Key') {
+    void loadApiKeys({ silent: true })
+    void loadCompatibleAccessKeys({ silent: true })
   } else if (page === '使用教程') {
     void loadTutorialPage()
   } else if (page === '发票管理') {
@@ -16973,6 +17327,10 @@ function handleDocumentKeydown(event: KeyboardEvent) {
   }
   if (image2PreviewImage.value) {
     closeImage2Preview()
+    return
+  }
+  if (isImage2SizeDialogOpen.value) {
+    isImage2SizeDialogOpen.value = false
     return
   }
   if (activeAnnouncementPopup.value) {
@@ -18572,67 +18930,6 @@ void [
 
         <MobileConnectionPanel v-else-if="activePage === '连接手机'" :account-token="authToken" />
 
-        <section v-else-if="activePage === '添加 Key'" class="new-theme-api-key-page" aria-label="添加 Key">
-          <div class="new-theme-page-head">
-            <div>
-              <span>添加 Key</span>
-              <strong>创建与查看 Key 钥匙</strong>
-            </div>
-            <div class="new-theme-page-actions">
-              <button type="button" :disabled="isApiKeysLoading" @click="loadApiKeys()">
-                <RefreshCcw :size="15" />
-                {{ isApiKeysLoading ? '刷新中' : '刷新' }}
-              </button>
-            </div>
-          </div>
-
-          <article class="new-theme-api-key-create">
-            <label>
-              <span>Key 名称</span>
-              <input v-model="newApiKeyName" type="text" :disabled="isApiKeysLoading" placeholder="例如：Codex 默认 Key" />
-            </label>
-            <label>
-              <span>账号分组</span>
-              <select v-model.number="selectedApiKeyGroupId" :disabled="isApiKeysLoading || apiKeyGroupOptions.length === 0">
-                <option v-for="group in apiKeyGroupOptions" :key="group.id" :value="group.id">
-                  {{ group.name }} · {{ group.badge }} · {{ group.rateText }}
-                </option>
-              </select>
-            </label>
-            <button type="button" :disabled="isApiKeysLoading || apiKeyGroupOptions.length === 0" @click="createNewApiKey">
-              <Plus :size="15" />
-              {{ isApiKeysLoading ? '处理中' : '创建 Key' }}
-            </button>
-          </article>
-
-          <div class="new-theme-api-key-grid">
-            <article v-for="row in apiKeyRows" :key="row.id" class="new-theme-api-key-card">
-              <div>
-                <span>{{ row.groupName }} · {{ row.groupBadge }} · {{ row.groupRateText }}</span>
-                <strong>{{ row.name }}</strong>
-                <small>{{ row.visibleValue }}</small>
-              </div>
-              <div class="new-theme-api-key-meta">
-                <span>{{ row.status }}</span>
-                <small>{{ row.createdAt }}</small>
-              </div>
-              <div class="new-theme-key-actions">
-                <button type="button" aria-label="复制" @click="copyApiKey(row)">
-                  <Copy :size="15" />
-                  复制
-                </button>
-                <button class="danger" type="button" aria-label="删除" :disabled="isApiKeysLoading" @click="deleteApiKeyRow(row)">
-                  <Trash2 :size="15" />
-                  删除
-                </button>
-              </div>
-            </article>
-            <p v-if="!apiKeyRows.length" class="new-theme-empty-copy">
-              暂无 Key，选择分组后创建一个即可使用。
-            </p>
-          </div>
-        </section>
-
         <section v-else-if="activePage === '账号管理'" class="new-theme-account-page" aria-label="账号管理">
           <div class="new-theme-account-toolbar">
             <p>账号管理只负责账号快照、额度查看与切换；登录方式请前往“使用 ChatGPT”。</p>
@@ -19488,17 +19785,19 @@ void [
               <div class="new-theme-usage-table">
                 <div class="new-theme-usage-row new-theme-usage-head">
                   <span>API 密钥</span>
+                  <span>分组</span>
                   <span>模型</span>
                   <span>Token</span>
                   <span>费用</span>
-                  <span>首 Token</span>
                   <span>耗时</span>
                   <span>时间</span>
                 </div>
-                <div v-for="row in usageDetailRows" :key="`${row.time}-${row.token}`" class="new-theme-usage-row">
-                  <span class="new-theme-muted-cell">{{ row.apiKey }}</span>
+                <div v-for="row in usageDetailRows" :key="row.log.id" class="new-theme-usage-row">
+                  <span class="new-theme-muted-cell" :title="row.apiKey">{{ row.apiKey }}</span>
+                  <span v-if="row.groupName" class="new-theme-usage-group" :title="row.groupName">{{ row.groupName }}</span>
+                  <span v-else>-</span>
                   <span>
-                    <strong>{{ row.model }}</strong>
+                    <strong :title="row.model">{{ row.model }}</strong>
                   </span>
                   <span class="new-theme-usage-token-cell">
                     <strong>{{ row.token }}</strong>
@@ -19536,8 +19835,7 @@ void [
                       </span>
                     </span>
                   </span>
-                  <span>{{ row.firstToken }}</span>
-                  <span>{{ row.duration }}</span>
+                  <UsageLatency :log="row.log" />
                   <span class="new-theme-time-cell">{{ row.time }}</span>
                 </div>
                 <div v-if="!usageDetailRows.length" class="new-theme-usage-row">
@@ -19575,12 +19873,37 @@ void [
         </section>
 
         <section v-else-if="activePage === 'AI 生图'" class="new-theme-image2-page" aria-label="AI 生图">
-          <div class="new-theme-page-head">
-            <div>
-              <span>AI 生图</span>
-              <strong>本地生成图片</strong>
+          <header class="new-theme-image2-toolbar">
+            <div class="new-theme-image2-brand">
+              <span class="new-theme-image2-brand-icon" aria-hidden="true">
+                <Sparkles :size="15" />
+              </span>
+              <div class="new-theme-image2-brand-copy">
+                <strong>AI 生图</strong>
+                <span>本地生成图片</span>
+              </div>
             </div>
-            <div class="new-theme-page-actions">
+
+            <div class="new-theme-image2-path-pill">
+              <FolderOpen :size="14" class="new-theme-image2-path-icon" aria-hidden="true" />
+              <div class="new-theme-image2-path-text">
+                <span>保存位置</span>
+                <strong
+                  :class="{ muted: !image2OutputDir }"
+                  :title="image2OutputDir || '请选择图片保存路径'"
+                >{{ image2OutputDir || '请选择图片保存路径' }}</strong>
+              </div>
+              <button
+                type="button"
+                class="new-theme-image2-path-btn"
+                :disabled="isImage2SelectingOutputDir"
+                @click="selectImage2OutputDir"
+              >
+                {{ isImage2SelectingOutputDir ? '选择中' : '选择保存位置' }}
+              </button>
+            </div>
+
+            <div class="new-theme-image2-toolbar-right">
               <label class="new-theme-image2-model-picker">
                 <span>模型</span>
                 <select v-model="image2Model" aria-label="选择生图模型" :disabled="isImage2Generating">
@@ -19589,187 +19912,299 @@ void [
                   </option>
                 </select>
               </label>
-              <span>{{ image2KeyStatus }}</span>
+              <span class="new-theme-image2-key-badge" :class="{ ready: image2HasKey }" :title="image2KeyStatus">
+                <i aria-hidden="true" />
+                {{ image2KeyStatus }}
+              </span>
             </div>
-          </div>
+          </header>
 
-          <div v-if="imageToolsMigrationFeedback.notice || imageToolsMigrationFeedback.warning" class="new-theme-image2-tools-feedback">
-            <p v-if="imageToolsMigrationFeedback.notice" class="new-theme-image2-feedback success">{{ imageToolsMigrationFeedback.notice }}</p>
-            <p v-if="imageToolsMigrationFeedback.warning" class="new-theme-image2-feedback error">{{ imageToolsMigrationFeedback.warning }}</p>
+          <div
+            v-if="imageToolsMigrationFeedback.notice || imageToolsMigrationFeedback.warning"
+            class="new-theme-image2-tools-feedback"
+          >
+            <p v-if="imageToolsMigrationFeedback.notice" class="new-theme-image2-feedback success" role="status">
+              <CheckCircle2 :size="15" aria-hidden="true" />
+              <span>{{ imageToolsMigrationFeedback.notice }}</span>
+            </p>
+            <p v-if="imageToolsMigrationFeedback.warning" class="new-theme-image2-feedback error" role="alert">
+              <CircleAlert :size="15" aria-hidden="true" />
+              <span>{{ imageToolsMigrationFeedback.warning }}</span>
+            </p>
           </div>
-
-          <article class="new-theme-image2-path-bar">
-            <div>
-              <span>图片保存位置</span>
-              <strong :class="{ muted: !image2OutputDir }">{{ image2OutputDir || '请选择图片保存路径' }}</strong>
-            </div>
-            <button type="button" :disabled="isImage2SelectingOutputDir" @click="selectImage2OutputDir">
-              <FolderOpen :size="16" />
-              {{ isImage2SelectingOutputDir ? '选择中' : '选择保存位置' }}
-            </button>
-          </article>
 
           <div class="new-theme-image2-workspace">
-            <aside class="new-theme-image2-control-panel">
-              <div class="new-theme-image2-section-head">
-                <span>
-                  <SlidersHorizontal :size="15" />
-                  生成设置
-                </span>
-                <small>{{ image2SelectedSize.detail }} · {{ image2SelectedQuality.label }}</small>
-              </div>
-
-              <div class="new-theme-image2-settings-grid">
-                <div class="new-theme-image2-prompt-card">
-                  <div class="new-theme-image2-option-grid">
-                    <label>
-                      <span>生成内容</span>
-                      <select v-model="image2OutputFormat" aria-label="生成内容" :disabled="isImage2Generating">
-                        <option value="png">静态图片</option>
-                        <option value="gif" :disabled="!image2Supports26">{{ image2Supports26 ? 'GIF 动图' : 'GIF 动图（需 Image 2.6）' }}</option>
-                      </select>
-                    </label>
-                    <label v-if="image2Supports26">
-                      <span>画面复杂度</span>
-                      <select v-model="image2Complexity" aria-label="画面复杂度" :disabled="isImage2Generating">
-                        <option v-for="option in image2ComplexityOptions" :key="option.value" :value="option.value">
-                          {{ option.label }}
-                        </option>
-                      </select>
-                    </label>
+            <aside class="new-theme-image2-control-panel" aria-label="生成设置">
+              <div class="new-theme-image2-control-body">
+                <div class="new-theme-image2-segment-group">
+                  <div class="new-theme-image2-format-tabs" role="radiogroup" aria-label="生成内容">
+                    <button
+                      type="button"
+                      role="radio"
+                      :aria-checked="!image2IsGif"
+                      :class="{ active: !image2IsGif }"
+                      :disabled="isImage2Generating"
+                      @click="image2OutputFormat = 'png'"
+                    >
+                      <ImageIcon :size="14" aria-hidden="true" />
+                      <span>静态图片</span>
+                    </button>
+                    <button
+                      type="button"
+                      role="radio"
+                      :aria-checked="image2IsGif"
+                      :class="{ active: image2IsGif }"
+                      :disabled="isImage2Generating || !image2Supports26"
+                      :title="image2Supports26 ? '生成可循环播放的 GIF 动图' : 'GIF 动图需选择 Image 2.6F 或 Image 2.6S'"
+                      @click="image2OutputFormat = 'gif'"
+                    >
+                      <Play :size="14" aria-hidden="true" />
+                      <span>GIF 动图</span>
+                      <em v-if="!image2Supports26" class="new-theme-image2-pill-tag">需 2.6</em>
+                    </button>
                   </div>
-                  <p v-if="image2IsGif" class="new-theme-image2-format-note">描述画面与连续动作，生成可循环播放的 GIF 动图。</p>
-                  <div v-else class="new-theme-image2-mode-grid">
+
+                  <p v-if="image2IsGif" class="new-theme-image2-format-callout">
+                    <Play :size="14" aria-hidden="true" />
+                    <span>描述画面与连续动作，生成可循环播放的 GIF 动图。</span>
+                  </p>
+                  <div v-else class="new-theme-image2-mode-grid" role="radiogroup" aria-label="生图模式">
                     <button
                       v-for="option in image2ModeOptions"
                       :key="option.value"
                       type="button"
+                      role="radio"
+                      :aria-checked="image2Mode === option.value"
                       :class="{ active: image2Mode === option.value }"
+                      :disabled="isImage2Generating"
                       @click="image2Mode = option.value"
                     >
-                      <component :is="option.icon" :size="16" />
-                      <span>{{ option.label }}</span>
-                      <small>{{ option.detail }}</small>
+                      <span class="new-theme-image2-mode-icon" aria-hidden="true">
+                        <component :is="option.icon" :size="15" />
+                      </span>
+                      <span class="new-theme-image2-mode-copy">
+                        <strong>{{ option.label }}</strong>
+                        <small>{{ option.detail }}</small>
+                      </span>
                     </button>
                   </div>
-
-                  <div v-if="!image2IsGif && image2Mode === 'image'" class="new-theme-image2-reference-block">
-                    <div class="new-theme-image2-reference-head">
-                      <span>参考图 {{ image2ReferenceCountText }}</span>
-                      <button v-if="image2References.length" type="button" @click="clearImage2References">
-                        清空
-                      </button>
-                    </div>
-                    <button
-                      type="button"
-                      class="new-theme-image2-upload"
-                      :disabled="isImage2SelectingReferences || image2References.length >= IMAGE2_MAX_REFERENCES"
-                      @click="selectImage2References"
-                    >
-                      <ImagePlus :size="17" />
-                      {{ isImage2SelectingReferences ? '读取中' : '上传参考图' }}
-                    </button>
-                    <div v-if="image2References.length" class="new-theme-image2-reference-grid">
-                      <figure v-for="image in image2References" :key="image.path">
-                        <img :src="image.previewUrl" :alt="image.name" loading="lazy">
-                        <figcaption>{{ image.name }}</figcaption>
-                        <button type="button" aria-label="移除参考图" @click="removeImage2Reference(image.path)">
-                          <X :size="13" />
-                        </button>
-                      </figure>
-                    </div>
-                  </div>
-
-                  <label class="new-theme-image2-field">
-                    <span>提示词</span>
-                    <textarea
-                      v-model="image2Prompt"
-                      rows="6"
-                      :placeholder="image2IsGif ? '描述主体、连续动作、起始与结束画面，让动作自然循环' : '描述画面主体、风格、光线、构图与细节'"
-                    />
-                  </label>
                 </div>
 
-                <div class="new-theme-image2-compact-settings">
-                  <div class="new-theme-image2-option-grid">
-                    <div v-if="!image2IsGif" class="new-theme-image2-option-field">
-                      <span>尺寸</span>
-                      <button type="button" class="new-theme-image2-size-trigger" @click="isImage2SizeDialogOpen = true">
+                <div v-if="!image2IsGif && image2Mode === 'image'" class="new-theme-image2-reference-block">
+                  <div class="new-theme-image2-reference-head">
+                    <span class="new-theme-image2-field-label">
+                      参考图
+                      <em>{{ image2ReferenceCountText }}</em>
+                    </span>
+                    <button
+                      v-if="image2References.length"
+                      type="button"
+                      class="new-theme-image2-clear-btn"
+                      @click="clearImage2References"
+                    >
+                      清空
+                    </button>
+                  </div>
+                  <button
+                    type="button"
+                    class="new-theme-image2-upload"
+                    :disabled="isImage2SelectingReferences || image2References.length >= IMAGE2_MAX_REFERENCES"
+                    @click="selectImage2References"
+                  >
+                    <Upload :size="15" aria-hidden="true" />
+                    <span>{{ isImage2SelectingReferences ? '读取中...' : '上传本地参考图' }}</span>
+                  </button>
+                  <div v-if="image2References.length" class="new-theme-image2-reference-grid">
+                    <figure v-for="image in image2References" :key="image.path">
+                      <img :src="image.previewUrl" :alt="image.name" loading="lazy">
+                      <figcaption :title="image.name">{{ image.name }}</figcaption>
+                      <button type="button" aria-label="移除参考图" @click="removeImage2Reference(image.path)">
+                        <X :size="12" />
+                      </button>
+                    </figure>
+                  </div>
+                </div>
+
+                <div class="new-theme-image2-prompt-section">
+                  <div class="new-theme-image2-label-row">
+                    <label for="image2-prompt-textarea" class="new-theme-image2-field-label">提示词</label>
+                    <small class="new-theme-image2-char-count">{{ image2Prompt.trim().length }} 字</small>
+                  </div>
+                  <div class="new-theme-image2-prompt-box">
+                    <textarea
+                      id="image2-prompt-textarea"
+                      v-model="image2Prompt"
+                      rows="4"
+                      :placeholder="image2IsGif ? '描述主体、连续动作、起始与结束画面，让动作自然循环' : '描述画面主体、风格、光线、构图与细节'"
+                    />
+                  </div>
+                </div>
+
+                <div class="new-theme-image2-params-section">
+                  <div v-if="!image2IsGif" class="new-theme-image2-param-block">
+                    <span class="new-theme-image2-field-label">尺寸</span>
+                    <button
+                      type="button"
+                      class="new-theme-image2-size-trigger"
+                      :disabled="isImage2Generating"
+                      @click="isImage2SizeDialogOpen = true"
+                    >
+                      <span
+                        class="new-theme-image2-aspect-glyph"
+                        :class="`is-${getImage2SizeAspectKind(image2SelectedSize.id)}`"
+                        aria-hidden="true"
+                      >
+                        <Sparkles v-if="getImage2SizeAspectKind(image2SelectedSize.id) === 'auto'" :size="13" />
+                        <i v-else />
+                      </span>
+                      <span class="new-theme-image2-size-copy">
                         <strong>{{ image2SelectedSize.label }}</strong>
                         <small>{{ image2SelectedSize.detail }}</small>
-                        <ChevronRight :size="15" />
+                      </span>
+                      <span class="new-theme-image2-size-chevron" aria-hidden="true">
+                        <em>更改</em>
+                        <ChevronRight :size="14" />
+                      </span>
+                    </button>
+                  </div>
+
+                  <div v-if="image2Supports26" class="new-theme-image2-param-block">
+                    <span class="new-theme-image2-field-label">画面复杂度</span>
+                    <div class="new-theme-image2-segmented" role="radiogroup" aria-label="画面复杂度">
+                      <button
+                        v-for="option in image2ComplexityOptions"
+                        :key="option.value"
+                        type="button"
+                        role="radio"
+                        :aria-checked="image2Complexity === option.value"
+                        :class="{ active: image2Complexity === option.value }"
+                        :disabled="isImage2Generating"
+                        @click="image2Complexity = option.value"
+                      >
+                        {{ option.label }}
                       </button>
                     </div>
-                    <label>
-                      <span>质量</span>
-                      <select v-model="image2Quality">
-                        <option v-for="option in image2QualityOptions" :key="option.value" :value="option.value">
-                          {{ option.label }}
-                        </option>
-                      </select>
-                    </label>
+                  </div>
+
+                  <div class="new-theme-image2-param-block">
+                    <span class="new-theme-image2-field-label">质量</span>
+                    <div class="new-theme-image2-segmented is-four" role="radiogroup" aria-label="质量">
+                      <button
+                        v-for="option in image2QualityOptions"
+                        :key="option.value"
+                        type="button"
+                        role="radio"
+                        :title="option.detail"
+                        :aria-checked="image2Quality === option.value"
+                        :class="{ active: image2Quality === option.value }"
+                        :disabled="isImage2Generating"
+                        @click="image2Quality = option.value"
+                      >
+                        {{ option.label }}
+                      </button>
+                    </div>
                   </div>
 
                   <template v-if="image2IsGif">
-                    <div class="new-theme-image2-option-grid">
-                      <label>
-                        <span>动图帧数</span>
-                        <input v-model.number="image2FrameCount" type="number" min="2" max="16" step="1" aria-label="动图帧数" :disabled="isImage2Generating">
+                    <div class="new-theme-image2-gif-grid">
+                      <label class="new-theme-image2-number-field">
+                        <span class="new-theme-image2-field-label">动图帧数</span>
+                        <div class="new-theme-image2-number-wrap">
+                          <input
+                            v-model.number="image2FrameCount"
+                            type="number"
+                            min="2"
+                            max="16"
+                            step="1"
+                            aria-label="动图帧数"
+                            :disabled="isImage2Generating"
+                          >
+                          <span>帧</span>
+                        </div>
                         <small>2–16 帧</small>
                       </label>
-                      <label>
-                        <span>每帧时长（毫秒）</span>
-                        <input v-model.number="image2FrameDurationMs" type="number" min="20" max="2000" step="10" aria-label="每帧时长（毫秒）" :disabled="isImage2Generating">
+                      <label class="new-theme-image2-number-field">
+                        <span class="new-theme-image2-field-label">每帧时长</span>
+                        <div class="new-theme-image2-number-wrap">
+                          <input
+                            v-model.number="image2FrameDurationMs"
+                            type="number"
+                            min="20"
+                            max="2000"
+                            step="10"
+                            aria-label="每帧时长（毫秒）"
+                            :disabled="isImage2Generating"
+                          >
+                          <span>ms</span>
+                        </div>
                         <small>数值越小，播放越快</small>
                       </label>
                     </div>
-                    <p class="new-theme-image2-format-note">预计单次循环 {{ image2GifDurationLabel }} · 尺寸自动匹配 · 每次生成 1 个动图</p>
+                    <p class="new-theme-image2-format-note">
+                      <Timer :size="13" aria-hidden="true" />
+                      <span>预计单次循环 {{ image2GifDurationLabel }} · 尺寸自动匹配 · 每次生成 1 个动图</span>
+                    </p>
                   </template>
+                </div>
+              </div>
 
-                  <div class="new-theme-image2-generate-combo">
+              <div v-if="image2Error || image2Notice" class="new-theme-image2-feedback-row">
+                <p v-if="image2Error" class="new-theme-image2-feedback error" role="alert">
+                  <CircleAlert :size="15" aria-hidden="true" />
+                  <span>{{ image2Error }}</span>
+                </p>
+                <p v-else-if="image2Notice" class="new-theme-image2-feedback success" role="status">
+                  <CheckCircle2 :size="15" aria-hidden="true" />
+                  <span>{{ image2Notice }}</span>
+                </p>
+              </div>
+
+              <footer class="new-theme-image2-action-footer">
+                <div v-if="!image2IsGif" class="new-theme-image2-count-dock">
+                  <span class="new-theme-image2-count-label">张数</span>
+                  <div class="new-theme-image2-count-buttons" role="group" aria-label="选择生成张数">
                     <button
+                      v-for="count in image2CountOptions"
+                      :key="count"
                       type="button"
-                      class="new-theme-image2-generate-main"
-                      :disabled="!image2CanGenerate"
-                      @click="generateImage2Local"
+                      :disabled="isImage2Generating"
+                      :aria-pressed="image2ImageCount === count"
+                      :class="{ active: image2ImageCount === count }"
+                      @click="image2ImageCount = count"
                     >
-                      <WandSparkles :size="17" />
-                      {{ isImage2Generating ? '生成中' : '开始生成' }}
+                      {{ count }}
                     </button>
-
-                    <div v-if="!image2IsGif" class="new-theme-image2-count-inline">
-                      <span>张数：</span>
-                      <div class="new-theme-image2-count-buttons" role="group" aria-label="选择生成张数">
-                        <button
-                          v-for="count in image2CountOptions"
-                          :key="count"
-                          type="button"
-                          :aria-pressed="image2ImageCount === count"
-                          :class="{ active: image2ImageCount === count }"
-                          @click="image2ImageCount = count"
-                        >
-                          {{ count }}
-                        </button>
-                      </div>
-                    </div>
                   </div>
                 </div>
-              </div>
 
-              <div class="new-theme-image2-feedback-row">
-                <p v-if="image2Error" class="new-theme-image2-feedback error">{{ image2Error }}</p>
-                <p v-else-if="image2Notice" class="new-theme-image2-feedback success">{{ image2Notice }}</p>
-              </div>
+                <button
+                  type="button"
+                  class="new-theme-image2-generate-main"
+                  :class="{ generating: isImage2Generating }"
+                  :disabled="!image2CanGenerate"
+                  @click="generateImage2Local"
+                >
+                  <WandSparkles :size="16" aria-hidden="true" />
+                  <span>{{ isImage2Generating ? '生成中...' : '开始生成' }}</span>
+                </button>
+              </footer>
             </aside>
 
-            <article class="new-theme-image2-preview-panel">
-              <div class="new-theme-image2-preview-head">
-                <div>
-                  <span>生成预览</span>
-                  <strong>{{ image2ActiveResult ? image2ActiveResult.fileName : '等待生成' }}</strong>
+            <article class="new-theme-image2-preview-panel" aria-label="生成预览">
+              <header class="new-theme-image2-preview-head">
+                <div class="new-theme-image2-preview-title">
+                  <span class="new-theme-image2-stage-dot" :class="{ active: Boolean(image2ActiveResult), busy: isImage2Generating }" aria-hidden="true" />
+                  <strong>{{ image2ActiveResult ? image2ActiveResult.fileName : '生成预览' }}</strong>
                 </div>
-                <small v-if="image2Results.length">{{ image2ActiveResultIndex + 1 }} / {{ image2Results.length }}</small>
-              </div>
+                <div class="new-theme-image2-preview-chips">
+                  <span class="new-theme-image2-spec-chip">{{ image2SelectedModelLabel }}</span>
+                  <span v-if="image2IsGif" class="new-theme-image2-spec-chip">GIF · {{ image2FrameCount }} 帧</span>
+                  <span v-else class="new-theme-image2-spec-chip">{{ image2SelectedSize.detail }}</span>
+                  <span class="new-theme-image2-spec-chip">{{ image2SelectedQuality.label }}</span>
+                  <span v-if="image2Supports26 && image2SelectedComplexityLabel" class="new-theme-image2-spec-chip">{{ image2SelectedComplexityLabel }}</span>
+                  <small v-if="image2Results.length" class="new-theme-image2-counter-chip">{{ image2ActiveResultIndex + 1 }} / {{ image2Results.length }}</small>
+                </div>
+              </header>
 
               <div
                 class="new-theme-image2-canvas"
@@ -19798,7 +20233,10 @@ void [
                     @click="openImage2Preview(image2ActiveResult)"
                   >
                     <img :src="image2ActiveResult.previewDataUrl" :alt="image2ActiveResult.fileName || '生成图片'">
-                    <span>点击查看原图</span>
+                    <span class="new-theme-image2-zoom-hint">
+                      <Search :size="13" aria-hidden="true" />
+                      点击查看原图
+                    </span>
                   </button>
                   <button
                     v-if="image2HasMultipleResults"
@@ -19807,7 +20245,7 @@ void [
                     aria-label="上一张"
                     @click="showPreviousImage2Result"
                   >
-                    <ChevronLeft :size="20" />
+                    <ChevronLeft :size="18" />
                   </button>
                   <button
                     v-if="image2HasMultipleResults"
@@ -19816,17 +20254,40 @@ void [
                     aria-label="下一张"
                     @click="showNextImage2Result"
                   >
-                    <ChevronRight :size="20" />
+                    <ChevronRight :size="18" />
                   </button>
                 </template>
-                <div v-else class="new-theme-image2-empty">
-                  <ImageIcon :size="28" />
+                <div v-else class="new-theme-image2-empty new-theme-image2-stage-empty">
+                  <div
+                    class="new-theme-image2-empty-frame"
+                    :class="`is-${image2IsGif ? 'auto' : getImage2SizeAspectKind(image2SelectedSize.id)}`"
+                    aria-hidden="true"
+                  >
+                    <span class="new-theme-image2-empty-orb">
+                      <WandSparkles :size="22" />
+                    </span>
+                  </div>
                   <strong>还没有生成图片</strong>
                   <span>选择保存位置，填写提示词后开始生成</span>
                 </div>
               </div>
 
-              <p v-if="image2ActiveResult" class="new-theme-image2-result-meta">
+              <div v-if="image2HasMultipleResults && !isImage2Generating" class="new-theme-image2-filmstrip" role="tablist" aria-label="切换预览图片">
+                <button
+                  v-for="(item, index) in image2Results"
+                  :key="item.path || item.fileName || index"
+                  type="button"
+                  role="tab"
+                  :aria-selected="index === image2ActiveResultIndex"
+                  :aria-label="`第 ${index + 1} 张：${item.fileName || '生成图片'}`"
+                  :class="{ active: index === image2ActiveResultIndex }"
+                  @click="image2ActiveResultIndex = index"
+                >
+                  <img :src="item.previewDataUrl" :alt="item.fileName || `生成图片 ${index + 1}`">
+                </button>
+              </div>
+
+              <p v-if="image2ActiveResult" class="new-theme-image2-result-meta" :title="formatImage2ResultDetail(image2ActiveResult)">
                 {{ formatImage2ResultDetail(image2ActiveResult) }}
               </p>
             </article>
@@ -19836,7 +20297,7 @@ void [
             <section class="new-theme-account-dialog new-theme-image2-size-dialog" role="dialog" aria-modal="true" aria-labelledby="image2-size-title">
               <header class="new-theme-dialog-head">
                 <div>
-                  <p>选择生成图片尺寸</p>
+                  <p>选择生成画幅比例与分辨率</p>
                   <h2 id="image2-size-title">图片尺寸</h2>
                 </div>
                 <button type="button" aria-label="关闭" @click="isImage2SizeDialogOpen = false">
@@ -19849,12 +20310,22 @@ void [
                   v-for="option in image2SizeOptions"
                   :key="option.id"
                   type="button"
-                  :class="{ active: image2SelectedSize.id === option.id }"
+                  :class="{ active: image2SelectedSize.id === option.id, 'is-auto': option.id === 'auto' }"
                   @click="selectImage2Size(option)"
                 >
-                  <span>{{ option.label }}</span>
-                  <small>{{ option.detail }}</small>
-                  <CheckCircle2 v-if="image2SelectedSize.id === option.id" :size="17" />
+                  <span
+                    class="new-theme-image2-aspect-glyph"
+                    :class="`is-${getImage2SizeAspectKind(option.id)}`"
+                    aria-hidden="true"
+                  >
+                    <Sparkles v-if="option.id === 'auto'" :size="14" />
+                    <i v-else />
+                  </span>
+                  <span class="new-theme-image2-size-card-copy">
+                    <strong>{{ option.label }}</strong>
+                    <small>{{ option.detail }}</small>
+                  </span>
+                  <CheckCircle2 v-if="image2SelectedSize.id === option.id" :size="16" class="new-theme-image2-size-check" />
                 </button>
               </div>
             </section>
@@ -19875,88 +20346,591 @@ void [
               <div class="new-theme-image2-original-frame">
                 <img :src="image2PreviewImage.previewDataUrl" :alt="image2PreviewImage.fileName || '生成图片原图'">
               </div>
-              <p class="new-theme-image2-original-meta">{{ formatImage2ResultDetail(image2PreviewImage) }}</p>
+              <p class="new-theme-image2-original-meta" :title="formatImage2ResultDetail(image2PreviewImage)">
+                {{ formatImage2ResultDetail(image2PreviewImage) }}
+              </p>
             </section>
           </div>
         </section>
 
-        <section v-else-if="activePage === '自定义接入'" class="new-theme-compat-page" aria-label="自定义接入">
-          <div class="new-theme-page-head">
-            <div>
-              <span>自定义接入</span>
-              <strong>使用 URL 以及 Key 进行自定义外接</strong>
-            </div>
-            <div class="new-theme-page-actions">
-              <button type="button" :disabled="isCompatibleKeysLoading" @click="loadCompatibleAccessKeys()">
-                <RefreshCcw :size="15" />
-                读取 Key
-              </button>
-            </div>
-          </div>
-          <p class="new-theme-compat-intro">
-            支持 OpenClaw、Hermes Agent 等外部工具，也支持编辑器 IDE 接入；只要工具支持 OpenAI 兼容的自定义模型接口，就可以使用这里的 URL 和 Key。
-          </p>
-
-          <div class="new-theme-compat-list">
-            <article v-for="item in compatUrls" :key="item.label" class="new-theme-compat-card">
-              <div>
-                <span>{{ item.label }}</span>
-                <strong>{{ item.value }}</strong>
-                <small>{{ item.detail }}</small>
+        <section v-else-if="activePage === 'API Key'" class="new-theme-api-key-hub" aria-label="API Key">
+          <header class="new-theme-apikey-hero">
+            <div class="new-theme-apikey-hero-main">
+              <span class="new-theme-apikey-hero-icon" aria-hidden="true">
+                <KeyRound :size="18" />
+              </span>
+              <div class="new-theme-apikey-hero-copy">
+                <h1>API Key 与自定义接入</h1>
+                <p>创建个人 API Key，按教程快速配置外部客户端、IDE 或脚本，并在下方管理全部密钥与接口地址。</p>
               </div>
-              <button type="button" aria-label="复制" @click="copyText(item.value, item.label)">
-                <Copy :size="16" />
-                复制
-              </button>
-            </article>
-          </div>
-
-          <div class="new-theme-page-head compact">
-            <div>
-              <span>生图请求示例</span>
-              <strong>Image2 兼容接口</strong>
             </div>
-          </div>
+            <div class="new-theme-apikey-hero-actions">
+              <button type="button" class="new-theme-apikey-stat-pill is-clickable" @click="scrollToApiKeyViewer">
+                已创建 {{ apiKeyRows.length }} 个 Key
+              </button>
+              <span class="new-theme-apikey-stat-pill is-node">
+                <i aria-hidden="true" />
+                {{ apiKeyActiveNodeLabel }}
+              </span>
+              <button
+                type="button"
+                class="new-theme-apikey-refresh-btn"
+                :disabled="isApiKeysLoading || isCompatibleKeysLoading"
+                @click="refreshAllApiKeyData"
+              >
+                <RefreshCcw :size="14" :class="{ 'official-spin': isApiKeysLoading || isCompatibleKeysLoading }" />
+                <span>{{ isApiKeysLoading || isCompatibleKeysLoading ? '刷新中' : '刷新全部' }}</span>
+              </button>
+            </div>
+          </header>
 
-          <div class="new-theme-compat-list">
-            <article v-for="item in compatImageExamples" :key="item.label" class="new-theme-compat-card">
-              <div>
-                <span>{{ item.label }}</span>
-                <strong>{{ item.value }}</strong>
-                <small>{{ item.detail }}</small>
+          <!-- 1. 创建 Key -->
+          <article class="new-theme-apikey-panel is-step-create" aria-labelledby="apikey-create-heading">
+            <div class="new-theme-apikey-section-head">
+              <div class="new-theme-apikey-step-title">
+                <span class="new-theme-apikey-step-emblem" aria-hidden="true">01</span>
+                <div>
+                  <span class="new-theme-apikey-kicker">第一步 · 创建密钥</span>
+                  <h2 id="apikey-create-heading">创建新的 API Key</h2>
+                </div>
               </div>
-              <button type="button" aria-label="复制" @click="copyText(item.value, item.label)">
-                <Copy :size="16" />
-                复制
-              </button>
-            </article>
-          </div>
-
-          <div class="new-theme-page-head compact">
-            <div>
-              <span>当前默认 KEY</span>
-              <strong>GPT、Claude 与 Image2 Key</strong>
+              <small>按需要选择所属模型分组与倍率，创建后即可直接复制使用</small>
             </div>
-          </div>
 
-          <div class="new-theme-key-grid">
-            <article v-for="item in compatKeys" :key="item.label" class="new-theme-key-card">
-              <div>
-                <span>{{ item.label }}</span>
-                <strong>{{ item.value }}</strong>
-                <small>{{ item.status }}</small>
+            <form class="new-theme-api-key-create" @submit.prevent="createNewApiKey">
+              <label for="apikey-create-name">
+                <span>Key 名称</span>
+                <input
+                  id="apikey-create-name"
+                  v-model="newApiKeyName"
+                  type="text"
+                  :disabled="isApiKeysLoading"
+                  placeholder="例如：Cursor / OpenClaw 专用 Key"
+                />
+              </label>
+              <label for="apikey-create-group">
+                <span>所属分组</span>
+                <select
+                  id="apikey-create-group"
+                  v-model.number="selectedApiKeyGroupId"
+                  :disabled="isApiKeysLoading || apiKeyGroupOptions.length === 0"
+                >
+                  <option v-for="group in apiKeyGroupOptions" :key="group.id" :value="group.id">
+                    {{ group.name }} · {{ group.badge }} · {{ group.rateText }}
+                  </option>
+                </select>
+              </label>
+              <button
+                type="submit"
+                class="new-theme-apikey-create-btn"
+                :disabled="isApiKeysLoading || apiKeyGroupOptions.length === 0"
+              >
+                <Plus :size="15" aria-hidden="true" />
+                <span>{{ isApiKeysLoading ? '处理中...' : '创建 Key' }}</span>
+              </button>
+            </form>
+
+            <div v-if="lastCreatedApiKey" class="new-theme-apikey-created-banner" role="status">
+              <div class="new-theme-apikey-created-copy">
+                <CheckCircle2 :size="16" aria-hidden="true" />
+                <div>
+                  <strong>已创建「{{ lastCreatedApiKey.name }}」</strong>
+                  <code>{{ lastCreatedApiKey.key }}</code>
+                </div>
               </div>
               <div class="new-theme-key-actions">
-                <button type="button" aria-label="显示或隐藏" @click="visibleCompatibleKeys[item.key] = !visibleCompatibleKeys[item.key]">
-                  <KeyRound :size="15" />
+                <button
+                  type="button"
+                  class="new-theme-apikey-btn is-copy"
+                  @click="copyText(lastCreatedApiKey.key, lastCreatedApiKey.name)"
+                >
+                  <Copy :size="13" aria-hidden="true" />
+                  <span>复制密钥</span>
                 </button>
-                <button type="button" aria-label="复制" @click="copyText(compatibleKeys[item.key], item.label)">
-                  <Copy :size="15" />
-                  复制
+                <button type="button" class="new-theme-apikey-btn" @click="scrollToApiKeyViewer">
+                  <span>去下方查看</span>
+                </button>
+                <button type="button" class="new-theme-apikey-btn is-icon" aria-label="关闭提示" @click="lastCreatedApiKey = null">
+                  <X :size="13" aria-hidden="true" />
                 </button>
               </div>
-            </article>
-          </div>
+            </div>
+          </article>
+
+          <!-- 2. 接入教程与示例 -->
+          <article class="new-theme-apikey-panel is-step-guide new-theme-apikey-guide-panel" aria-labelledby="apikey-guide-heading">
+            <div class="new-theme-apikey-section-head">
+              <div class="new-theme-apikey-step-title">
+                <span class="new-theme-apikey-step-emblem" aria-hidden="true">02</span>
+                <div>
+                  <span class="new-theme-apikey-kicker">
+                    <BookOpen :size="13" aria-hidden="true" />
+                    第二步 · 接入教程与示例
+                  </span>
+                  <h2 id="apikey-guide-heading">3 步完成自定义 API Key 接入</h2>
+                </div>
+              </div>
+              <label class="new-theme-apikey-sample-picker" for="apikey-guide-source">
+                <span>示例代入密钥</span>
+                <select id="apikey-guide-source" v-model="selectedApiKeyGuideSource">
+                  <option v-for="option in apiKeyGuideKeyOptions" :key="option.value" :value="option.value">
+                    {{ option.label }}
+                  </option>
+                </select>
+              </label>
+            </div>
+
+            <ol class="new-theme-apikey-steps">
+              <li>
+                <span class="new-theme-apikey-step-num">1</span>
+                <div>
+                  <strong>创建或复制密钥</strong>
+                  <p>在上方按分组创建 Key，或在底部密钥窗口中复制已有密钥。</p>
+                </div>
+              </li>
+              <li>
+                <span class="new-theme-apikey-step-num">2</span>
+                <div>
+                  <strong>填写兼容接口地址</strong>
+                  <p>OpenAI 兼容工具填带 <code>/v1</code> 地址；Claude 工具填通用 URL 地址。</p>
+                </div>
+              </li>
+              <li>
+                <span class="new-theme-apikey-step-num">3</span>
+                <div>
+                  <strong>填入模型名并验证</strong>
+                  <p>粘贴 Base URL 与 API Key 到客户端自定义模型即可开始调用。</p>
+                </div>
+              </li>
+            </ol>
+
+            <div class="new-theme-apikey-tabs-wrap">
+              <div class="new-theme-apikey-tabs-bar">
+                <div class="new-theme-apikey-tablist" role="tablist" aria-label="自定义接入示例类型">
+                  <button
+                    v-for="(tab, index) in apiKeyGuideTabs"
+                    :id="`apikey-guide-tab-${tab.id}`"
+                    :key="tab.id"
+                    type="button"
+                    role="tab"
+                    :aria-selected="activeApiKeyGuideTab === tab.id"
+                    :tabindex="activeApiKeyGuideTab === tab.id ? 0 : -1"
+                    @click="activeApiKeyGuideTab = tab.id"
+                    @keydown="handleApiKeyGuideTabKeydown($event, index)"
+                  >
+                    {{ tab.label }}
+                  </button>
+                </div>
+                <p class="new-theme-apikey-tab-hint">
+                  {{ apiKeyGuideTabs.find((item) => item.id === activeApiKeyGuideTab)?.hint }}
+                </p>
+              </div>
+
+              <div
+                role="tabpanel"
+                aria-labelledby="apikey-guide-tab-client"
+                :hidden="activeApiKeyGuideTab !== 'client'"
+              >
+                <div class="new-theme-apikey-tabpanel-inner">
+                  <div class="new-theme-apikey-field-table">
+                    <div v-for="field in apiKeyGuideClientFields" :key="field.label" class="new-theme-apikey-field-row">
+                      <div class="new-theme-apikey-field-copy">
+                        <span>{{ field.label }}</span>
+                        <code>{{ field.value }}</code>
+                        <small>{{ field.note }}</small>
+                      </div>
+                      <button
+                        type="button"
+                        class="new-theme-apikey-btn is-copy"
+                        @click="copyText(field.copyValue, field.label)"
+                      >
+                        <Copy :size="13" aria-hidden="true" />
+                        <span>复制</span>
+                      </button>
+                    </div>
+                  </div>
+
+                  <div class="new-theme-apikey-code-card">
+                    <div class="new-theme-apikey-code-head">
+                      <span>通用客户端配置示例（JSON）</span>
+                      <button type="button" class="new-theme-apikey-code-copy" @click="copyText(apiKeyGuideSnippets.clientJson, '客户端配置示例')">
+                        <Copy :size="13" aria-hidden="true" />
+                        <span>复制示例</span>
+                      </button>
+                    </div>
+                    <pre><code>{{ apiKeyGuideSnippets.clientJson }}</code></pre>
+                  </div>
+                </div>
+              </div>
+
+              <div
+                role="tabpanel"
+                aria-labelledby="apikey-guide-tab-sdk"
+                :hidden="activeApiKeyGuideTab !== 'sdk'"
+              >
+                <div class="new-theme-apikey-tabpanel-inner is-two-col">
+                  <div class="new-theme-apikey-code-card">
+                    <div class="new-theme-apikey-code-head">
+                      <span>Python · openai SDK</span>
+                      <button type="button" class="new-theme-apikey-code-copy" @click="copyText(apiKeyGuideSnippets.pythonSdk, 'Python 示例')">
+                        <Copy :size="13" aria-hidden="true" />
+                        <span>复制代码</span>
+                      </button>
+                    </div>
+                    <pre><code>{{ apiKeyGuideSnippets.pythonSdk }}</code></pre>
+                  </div>
+
+                  <div class="new-theme-apikey-code-card">
+                    <div class="new-theme-apikey-code-head">
+                      <span>Node.js / TypeScript · openai SDK</span>
+                      <button type="button" class="new-theme-apikey-code-copy" @click="copyText(apiKeyGuideSnippets.nodeSdk, 'Node.js 示例')">
+                        <Copy :size="13" aria-hidden="true" />
+                        <span>复制代码</span>
+                      </button>
+                    </div>
+                    <pre><code>{{ apiKeyGuideSnippets.nodeSdk }}</code></pre>
+                  </div>
+                </div>
+              </div>
+
+              <div
+                role="tabpanel"
+                aria-labelledby="apikey-guide-tab-claude"
+                :hidden="activeApiKeyGuideTab !== 'claude'"
+              >
+                <div class="new-theme-apikey-tabpanel-inner is-two-col">
+                  <div class="new-theme-apikey-code-card">
+                    <div class="new-theme-apikey-code-head">
+                      <span>Claude Code / Anthropic 环境变量</span>
+                      <button type="button" class="new-theme-apikey-code-copy" @click="copyText(apiKeyGuideSnippets.claudeEnv, 'Claude 环境变量')">
+                        <Copy :size="13" aria-hidden="true" />
+                        <span>复制配置</span>
+                      </button>
+                    </div>
+                    <pre><code>{{ apiKeyGuideSnippets.claudeEnv }}</code></pre>
+                  </div>
+
+                  <div class="new-theme-apikey-code-card">
+                    <div class="new-theme-apikey-code-head">
+                      <span>Anthropic Messages 接口示例（curl）</span>
+                      <button type="button" class="new-theme-apikey-code-copy" @click="copyText(apiKeyGuideSnippets.claudeCurl, 'Claude curl 示例')">
+                        <Copy :size="13" aria-hidden="true" />
+                        <span>复制命令</span>
+                      </button>
+                    </div>
+                    <pre><code>{{ apiKeyGuideSnippets.claudeCurl }}</code></pre>
+                  </div>
+                </div>
+              </div>
+
+              <div
+                role="tabpanel"
+                aria-labelledby="apikey-guide-tab-curl"
+                :hidden="activeApiKeyGuideTab !== 'curl'"
+              >
+                <div class="new-theme-apikey-tabpanel-inner is-two-col">
+                  <div class="new-theme-apikey-code-card">
+                    <div class="new-theme-apikey-code-head">
+                      <span>对话接口连通性测试（curl）</span>
+                      <button type="button" class="new-theme-apikey-code-copy" @click="copyText(apiKeyGuideSnippets.chatCurl, '对话 curl 示例')">
+                        <Copy :size="13" aria-hidden="true" />
+                        <span>复制命令</span>
+                      </button>
+                    </div>
+                    <pre><code>{{ apiKeyGuideSnippets.chatCurl }}</code></pre>
+                  </div>
+
+                  <div class="new-theme-apikey-code-card">
+                    <div class="new-theme-apikey-code-head">
+                      <span>Image2 文生图接口示例（curl）</span>
+                      <button type="button" class="new-theme-apikey-code-copy" @click="copyText(apiKeyGuideSnippets.imageCurl, '生图 curl 示例')">
+                        <Copy :size="13" aria-hidden="true" />
+                        <span>复制命令</span>
+                      </button>
+                    </div>
+                    <pre><code>{{ apiKeyGuideSnippets.imageCurl }}</code></pre>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div class="new-theme-apikey-tips">
+              <CircleAlert :size="15" aria-hidden="true" />
+              <div class="new-theme-apikey-tips-list">
+                <span><strong>遇到 404？</strong>部分软件会自动补 <code>/v1</code>，请改填不带 <code>/v1</code> 的「URL 兼容地址」。</span>
+                <span><strong>模型无权限？</strong>请确认 Key 所属分组与目标模型匹配（GPT / Claude / Image2 需使用各自对应分组）。</span>
+                <span><strong>线路切换：</strong>主站偶发超时可切至下方「备用接口」，主备域名自动互切且原有 Key 通用。</span>
+              </div>
+            </div>
+          </article>
+
+          <!-- 3. 查看接口 -->
+          <article class="new-theme-apikey-panel is-step-endpoints" aria-labelledby="apikey-endpoints-heading">
+            <div class="new-theme-apikey-section-head">
+              <div class="new-theme-apikey-step-title">
+                <span class="new-theme-apikey-step-emblem" aria-hidden="true">03</span>
+                <div>
+                  <span class="new-theme-apikey-kicker">第三步 · 查看接口</span>
+                  <h2 id="apikey-endpoints-heading">自定义接入地址与生图端点</h2>
+                </div>
+              </div>
+              <small>主站与备用接口（.com / .cc）会根据当前选择的服务器自动切换</small>
+            </div>
+
+            <div class="new-theme-compat-list is-domain-pair">
+              <article
+                v-for="item in compatPrimaryUrls"
+                :key="item.label"
+                class="new-theme-compat-card"
+                :class="item.label.includes('当前启用') ? 'is-main-domain' : 'is-backup-domain'"
+              >
+                <div class="new-theme-compat-card-copy">
+                  <div class="new-theme-compat-card-head">
+                    <span>{{ item.label }}</span>
+                    <em :class="`is-${getCompatUrlTag(item.label).tone}`">{{ getCompatUrlTag(item.label).text }}</em>
+                  </div>
+                  <code :title="item.value">{{ item.value }}</code>
+                  <small>{{ item.detail }}</small>
+                </div>
+                <button type="button" class="new-theme-apikey-btn is-copy" aria-label="复制" @click="copyText(item.value, item.label)">
+                  <Copy :size="14" aria-hidden="true" />
+                  <span>复制</span>
+                </button>
+              </article>
+            </div>
+
+            <div class="new-theme-apikey-endpoint-table">
+              <div class="new-theme-apikey-endpoint-table-head">
+                <strong>兼容协议与 Image2 生图端点</strong>
+                <span>按目标工具协议选择对应地址直接复制</span>
+              </div>
+              <div class="new-theme-apikey-endpoint-rows">
+                <div v-for="item in compatProtocolUrls" :key="item.label" class="new-theme-apikey-endpoint-row">
+                  <div class="new-theme-apikey-endpoint-meta">
+                    <div class="new-theme-compat-card-head">
+                      <span>{{ item.label }}</span>
+                      <em :class="`is-${getCompatUrlTag(item.label).tone}`">{{ getCompatUrlTag(item.label).text }}</em>
+                    </div>
+                    <small>{{ item.detail }}</small>
+                  </div>
+                  <code :title="item.value">{{ item.value }}</code>
+                  <button type="button" class="new-theme-apikey-btn is-copy" aria-label="复制" @click="copyText(item.value, item.label)">
+                    <Copy :size="13" aria-hidden="true" />
+                    <span>复制</span>
+                  </button>
+                </div>
+
+                <div v-for="item in compatImageExamples" :key="item.label" class="new-theme-apikey-endpoint-row">
+                  <div class="new-theme-apikey-endpoint-meta">
+                    <div class="new-theme-compat-card-head">
+                      <span>{{ item.label }}</span>
+                      <em class="is-teal">POST</em>
+                    </div>
+                    <small>{{ item.detail }}</small>
+                  </div>
+                  <code :title="item.value">{{ item.value }}</code>
+                  <button type="button" class="new-theme-apikey-btn is-copy" aria-label="复制" @click="copyText(item.value, item.label)">
+                    <Copy :size="13" aria-hidden="true" />
+                    <span>复制</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+          </article>
+
+          <!-- 4. 查看 Key（内置分页小窗口 + 快捷默认 Key） -->
+          <article class="new-theme-apikey-panel is-step-keys" aria-labelledby="apikey-viewer-heading">
+            <div class="new-theme-apikey-section-head">
+              <div class="new-theme-apikey-step-title">
+                <span class="new-theme-apikey-step-emblem" aria-hidden="true">04</span>
+                <div>
+                  <span class="new-theme-apikey-kicker">第四步 · 查看密钥</span>
+                  <h2 id="apikey-viewer-heading">我的 API Key 列表</h2>
+                </div>
+              </div>
+              <small>支持按名称/分组检索与翻页管理，密钥较多时也不会拉长整个页面</small>
+            </div>
+
+            <div class="new-theme-apikey-window">
+              <div class="new-theme-apikey-window-bar">
+                <div class="new-theme-apikey-window-title">
+                  <strong>已创建的密钥</strong>
+                  <span class="new-theme-apikey-count-badge">{{ filteredApiKeyRows.length }}</span>
+                </div>
+                <div class="new-theme-apikey-window-tools">
+                  <label class="new-theme-apikey-search" for="apikey-list-search">
+                    <Search :size="14" aria-hidden="true" />
+                    <input
+                      id="apikey-list-search"
+                      v-model="apiKeySearchQuery"
+                      type="search"
+                      placeholder="搜索 Key 名称或分组..."
+                    />
+                  </label>
+                  <button
+                    type="button"
+                    class="new-theme-apikey-btn"
+                    :disabled="isApiKeysLoading"
+                    @click="loadApiKeys()"
+                  >
+                    <RefreshCcw :size="13" :class="{ 'official-spin': isApiKeysLoading }" aria-hidden="true" />
+                    <span>{{ isApiKeysLoading ? '刷新中' : '刷新列表' }}</span>
+                  </button>
+                </div>
+              </div>
+
+              <div class="new-theme-apikey-window-body">
+                <div v-if="paginatedApiKeyRows.length" class="new-theme-api-key-grid">
+                  <article v-for="row in paginatedApiKeyRows" :key="row.id" class="new-theme-api-key-card">
+                    <div class="new-theme-api-key-card-top">
+                      <div class="new-theme-api-key-card-title">
+                        <strong :title="row.name">{{ row.name }}</strong>
+                        <span class="new-theme-api-key-status" :class="{ active: row.status === '正常' || row.status === '启用' || row.status === '可用' }">
+                          {{ row.status }}
+                        </span>
+                      </div>
+                      <span class="new-theme-api-key-group-tag" :title="`${row.groupName} · ${row.groupBadge} · ${row.groupRateText}`">
+                        {{ row.groupName }} · {{ row.groupBadge }} · {{ row.groupRateText }}
+                      </span>
+                    </div>
+
+                    <div class="new-theme-api-key-secret-box">
+                      <code :title="row.isVisible ? row.key : '点击右侧按钮可显示完整密钥'">{{ row.visibleValue }}</code>
+                    </div>
+
+                    <div class="new-theme-api-key-card-foot">
+                      <small>创建于 {{ row.createdAt }}</small>
+                      <div class="new-theme-key-actions">
+                        <button
+                          type="button"
+                          class="new-theme-apikey-btn"
+                          :aria-pressed="row.isVisible"
+                          :aria-label="row.isVisible ? '隐藏 Key' : '显示 Key'"
+                          :title="row.isVisible ? '隐藏完整密钥' : '显示完整密钥'"
+                          @click="toggleApiKeyVisibility(row.id)"
+                        >
+                          <KeyRound :size="13" aria-hidden="true" />
+                          <span>{{ row.isVisible ? '隐藏' : '查看' }}</span>
+                        </button>
+                        <button type="button" class="new-theme-apikey-btn is-copy" aria-label="复制" @click="copyApiKey(row)">
+                          <Copy :size="13" aria-hidden="true" />
+                          <span>复制</span>
+                        </button>
+                        <button
+                          type="button"
+                          class="new-theme-apikey-btn danger"
+                          aria-label="删除"
+                          :disabled="isApiKeysLoading"
+                          @click="deleteApiKeyRow(row)"
+                        >
+                          <Trash2 :size="13" aria-hidden="true" />
+                          <span>删除</span>
+                        </button>
+                      </div>
+                    </div>
+                  </article>
+                </div>
+                <div v-else class="new-theme-apikey-empty">
+                  <KeyRound :size="20" aria-hidden="true" />
+                  <strong>{{ apiKeySearchQuery.trim() ? '未找到匹配的 API Key' : '还没有自建 API Key' }}</strong>
+                  <span>{{ apiKeySearchQuery.trim() ? '尝试换一个关键词，或清空搜索查看全部密钥。' : '在页面顶部输入名称、选择目标分组后点击「创建 Key」即可生成。' }}</span>
+                </div>
+              </div>
+
+              <footer class="new-theme-apikey-window-pager">
+                <div class="new-theme-apikey-pager-info">
+                  <span>{{ apiKeyRangeLabel }}</span>
+                  <label class="new-theme-apikey-pagesize" for="apikey-page-size">
+                    <span>每页</span>
+                    <select id="apikey-page-size" v-model.number="apiKeyPageSize">
+                      <option v-for="size in apiKeyPageSizeOptions" :key="size" :value="size">{{ size }} 项</option>
+                    </select>
+                  </label>
+                </div>
+
+                <div class="new-theme-apikey-pager-controls" role="navigation" aria-label="API Key 分页">
+                  <button
+                    type="button"
+                    class="new-theme-apikey-page-btn"
+                    :disabled="apiKeyPage <= 1"
+                    @click="apiKeyPage = Math.max(1, apiKeyPage - 1)"
+                  >
+                    <ChevronLeft :size="14" aria-hidden="true" />
+                    <span>上一页</span>
+                  </button>
+
+                  <template v-for="item in apiKeyPageButtons" :key="item">
+                    <span v-if="typeof item !== 'number'" class="new-theme-apikey-page-ellipsis" aria-hidden="true">…</span>
+                    <button
+                      v-else
+                      type="button"
+                      class="new-theme-apikey-page-btn is-num"
+                      :class="{ active: apiKeyPage === item }"
+                      :aria-current="apiKeyPage === item ? 'page' : undefined"
+                      @click="apiKeyPage = item"
+                    >
+                      {{ item }}
+                    </button>
+                  </template>
+
+                  <button
+                    type="button"
+                    class="new-theme-apikey-page-btn"
+                    :disabled="apiKeyPage >= apiKeyTotalPages"
+                    @click="apiKeyPage = Math.min(apiKeyTotalPages, apiKeyPage + 1)"
+                  >
+                    <span>下一页</span>
+                    <ChevronRight :size="14" aria-hidden="true" />
+                  </button>
+                </div>
+              </footer>
+            </div>
+
+            <div class="new-theme-apikey-defaults">
+              <div class="new-theme-apikey-defaults-head">
+                <div>
+                  <strong>快捷默认 Key</strong>
+                  <span>GPT、Claude 与 Image2 自动分配的默认密钥</span>
+                </div>
+                <button
+                  type="button"
+                  class="new-theme-apikey-btn"
+                  :disabled="isCompatibleKeysLoading"
+                  @click="loadCompatibleAccessKeys()"
+                >
+                  <RefreshCcw :size="13" :class="{ 'official-spin': isCompatibleKeysLoading }" aria-hidden="true" />
+                  <span>{{ isCompatibleKeysLoading ? '读取中' : '读取默认 Key' }}</span>
+                </button>
+              </div>
+              <div class="new-theme-key-grid">
+                <article v-for="item in compatKeys" :key="item.label" class="new-theme-key-card">
+                  <div class="new-theme-key-card-copy">
+                    <div class="new-theme-key-card-label">
+                      <span>{{ item.label }}</span>
+                      <em :class="{ ready: item.status === '已读取' }">{{ item.status }}</em>
+                    </div>
+                    <code>{{ item.value }}</code>
+                  </div>
+                  <div class="new-theme-key-actions">
+                    <button
+                      type="button"
+                      class="new-theme-apikey-btn is-icon"
+                      :aria-pressed="visibleCompatibleKeys[item.key]"
+                      :aria-label="visibleCompatibleKeys[item.key] ? '隐藏默认 Key' : '显示默认 Key'"
+                      :title="visibleCompatibleKeys[item.key] ? '隐藏' : '显示'"
+                      @click="visibleCompatibleKeys[item.key] = !visibleCompatibleKeys[item.key]"
+                    >
+                      <KeyRound :size="14" aria-hidden="true" />
+                    </button>
+                    <button type="button" class="new-theme-apikey-btn is-copy" aria-label="复制" @click="copyText(compatibleKeys[item.key], item.label)">
+                      <Copy :size="13" aria-hidden="true" />
+                      <span>复制</span>
+                    </button>
+                  </div>
+                </article>
+              </div>
+            </div>
+          </article>
         </section>
 
         <section v-else-if="activePage === '发票管理'" class="new-theme-invoice-page" aria-label="发票管理">
@@ -27947,8 +28921,7 @@ button {
 .new-theme-usage-page,
 .new-theme-image2-page,
 .new-theme-sms-page,
-.new-theme-api-key-page,
-.new-theme-compat-page,
+.new-theme-api-key-hub,
 .new-theme-official-subscription-page,
 .new-theme-platform-subscription-page,
 .new-theme-subscription-info-page,
@@ -27967,10 +28940,17 @@ button {
   padding-right: 0.12rem;
 }
 
-.new-theme-api-key-page {
+.new-theme-api-key-hub {
+  flex: 0 0 auto;
+  min-height: auto;
+  overflow: visible;
   align-content: start;
   grid-auto-rows: auto;
-  padding-bottom: 0.35rem;
+  gap: 0.96rem;
+  padding-bottom: 1.2rem;
+  font-family: "Segoe UI", "Microsoft YaHei UI", "PingFang SC", "Hiragino Sans GB", -apple-system, BlinkMacSystemFont, sans-serif;
+  text-rendering: auto;
+  -webkit-font-smoothing: auto;
 }
 
 .new-theme-invoice-page,
@@ -29636,7 +30616,7 @@ button {
 }
 
 .new-theme-page-head,
-.new-theme-image2-path-bar,
+.new-theme-image2-toolbar,
 .new-theme-image2-control-panel,
 .new-theme-image2-preview-panel,
 .new-theme-sms-project-tabs,
@@ -29644,10 +30624,8 @@ button {
 .new-theme-sms-receive-panel,
 .new-theme-sms-history-panel,
 .new-theme-table-panel,
-.new-theme-api-key-create,
-.new-theme-api-key-card,
-.new-theme-compat-card,
-.new-theme-key-card,
+.new-theme-apikey-hero,
+.new-theme-apikey-panel,
 .new-theme-redeem-card,
 .new-theme-recharge-card,
 .new-theme-tutorial-intro,
@@ -29711,10 +30689,7 @@ button {
   white-space: nowrap;
 }
 
-.new-theme-page-actions button,
-.new-theme-api-key-create button,
-.new-theme-compat-card button,
-.new-theme-key-actions button {
+.new-theme-page-actions button {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -29730,10 +30705,7 @@ button {
   white-space: nowrap;
 }
 
-.new-theme-page-actions button:hover,
-.new-theme-api-key-create button:hover,
-.new-theme-compat-card button:hover,
-.new-theme-key-actions button:hover {
+.new-theme-page-actions button:hover {
   background: #f8fafc;
 }
 
@@ -30513,318 +31485,544 @@ button.new-theme-sms-table-row:hover:not(:disabled) {
 
 .new-theme-image2-page {
   display: flex;
-  align-items: stretch;
-  flex: 0 0 auto;
   flex-direction: column;
-  overflow: visible;
+  align-items: stretch;
+  flex: 1 1 auto;
+  width: 100%;
+  min-height: 0;
+  gap: 0.6rem;
+  overflow: hidden;
+  padding-right: 0;
 }
 
-.new-theme-image2-page .new-theme-page-actions {
-  display: inline-flex;
-  flex: 1 1 auto;
-  flex-direction: row;
+.new-theme-image2-toolbar {
+  display: flex;
   align-items: center;
-  justify-content: space-between;
-  min-width: 0;
   gap: 0.72rem;
+  flex: 0 0 auto;
+  min-height: 3.1rem;
+  padding: 0.45rem 0.68rem;
+  border-radius: 0.88rem;
+}
+
+.new-theme-image2-brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.54rem;
+  flex: 0 0 auto;
+  padding-right: 0.72rem;
+  border-right: 1px solid #e5ebf3;
+}
+
+.new-theme-image2-brand-icon {
+  display: grid;
+  place-items: center;
+  width: 1.95rem;
+  height: 1.95rem;
+  border-radius: 0.58rem;
+  color: #2563eb;
+  background: linear-gradient(135deg, rgba(37, 99, 235, 0.14), rgba(59, 130, 246, 0.06));
+  border: 1px solid rgba(37, 99, 235, 0.2);
+}
+
+.new-theme-image2-brand-copy {
+  display: grid;
+  gap: 0.06rem;
+  line-height: 1.15;
+}
+
+.new-theme-image2-brand-copy strong {
+  color: #0f172a;
+  font-size: 0.86rem;
+  font-weight: 840;
+  letter-spacing: -0.01em;
+}
+
+.new-theme-image2-brand-copy span {
+  color: #64748b;
+  font-size: 0.67rem;
+  font-weight: 680;
+}
+
+.new-theme-image2-path-pill {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 0.24rem 0.28rem 0.24rem 0.6rem;
+  border: 1px solid #e2e8f0;
+  border-radius: 0.68rem;
+  background: #f8fafc;
+}
+
+.new-theme-image2-path-icon {
+  flex: 0 0 auto;
+  color: #64748b;
+}
+
+.new-theme-image2-path-text {
+  display: flex;
+  align-items: baseline;
+  gap: 0.42rem;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.new-theme-image2-path-text span {
+  flex: 0 0 auto;
+  color: #64748b;
+  font-size: 0.7rem;
+  font-weight: 760;
+}
+
+.new-theme-image2-path-text strong {
+  overflow: hidden;
+  color: #0f172a;
+  font-size: 0.76rem;
+  font-weight: 720;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  user-select: text;
+}
+
+.new-theme-image2-path-text strong.muted {
+  color: #94a3b8;
+  font-weight: 600;
+}
+
+.new-theme-image2-path-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  min-height: 1.72rem;
+  padding: 0 0.62rem;
+  border: 1px solid #d7e0ec;
+  border-radius: 0.5rem;
+  color: #1e293b;
+  background: #ffffff;
+  font-size: 0.71rem;
+  font-weight: 760;
+  white-space: nowrap;
+  transition: background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+}
+
+.new-theme-image2-path-btn:hover:not(:disabled) {
+  border-color: #cbd5e1;
+  background: #f1f5f9;
+}
+
+.new-theme-image2-toolbar-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.52rem;
+  flex: 0 0 auto;
 }
 
 .new-theme-image2-model-picker {
   display: inline-flex;
-  flex-direction: row;
   align-items: center;
-  gap: 0.36rem;
+  gap: 0.38rem;
+  padding: 0.18rem 0.22rem 0.18rem 0.56rem;
+  border: 1px solid #e2e8f0;
+  border-radius: 0.68rem;
+  background: #f8fafc;
 }
 
 .new-theme-image2-model-picker > span {
   color: #64748b;
-  font-size: 0.72rem;
-  font-weight: 800;
+  font-size: 0.7rem;
+  font-weight: 780;
+  white-space: nowrap;
 }
 
 .new-theme-image2-model-picker select {
-  width: 10.8rem;
-  min-width: 10.8rem;
-  min-height: 1.88rem;
-  border: 1px solid #d7dee8;
-  border-radius: 0.58rem;
-  padding: 0 1.85rem 0 0.66rem;
-  color: #111827;
+  width: 8.4rem;
+  min-width: 8.4rem;
+  min-height: 1.72rem;
+  border: 1px solid #d7e0ec;
+  border-radius: 0.5rem;
+  padding: 0 1.45rem 0 0.56rem;
+  color: #0f172a;
   background: #ffffff;
-  font-size: 0.76rem;
-  font-weight: 800;
+  font-size: 0.75rem;
+  font-weight: 780;
+  color-scheme: light;
+  transition: border-color 0.14s ease, box-shadow 0.14s ease;
+}
+
+.new-theme-image2-model-picker select:focus-visible {
+  border-color: #3b82f6;
   outline: none;
+  box-shadow: 0 0 0 3px rgba(59, 130, 246, 0.16);
 }
 
-.new-theme-image2-model-picker select:focus {
-  border-color: rgba(37, 99, 235, 0.52);
-  box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.1);
+@supports (appearance: base-select) {
+  .new-theme-image2-model-picker select,
+  .new-theme-image2-model-picker select::picker(select) {
+    appearance: base-select;
+  }
+
+  .new-theme-image2-model-picker select {
+    display: inline-flex;
+    align-items: center;
+    padding: 0 0.56rem;
+  }
+
+  .new-theme-image2-model-picker select::picker(select) {
+    margin-top: 0.32rem;
+    padding: 0.28rem;
+    border: 1px solid #d7e0ec;
+    border-radius: 0.72rem;
+    background: #ffffff;
+    box-shadow: 0 14px 32px rgba(15, 23, 42, 0.14);
+  }
+
+  .new-theme-image2-model-picker select option {
+    padding: 0.4rem 0.58rem;
+    border-radius: 0.46rem;
+    color: #0f172a;
+    font-size: 0.76rem;
+    font-weight: 720;
+  }
+
+  .new-theme-image2-model-picker select option:hover {
+    background: #f1f5f9;
+  }
+
+  .new-theme-image2-model-picker select option:checked {
+    color: #1d4ed8;
+    background: rgba(37, 99, 235, 0.1);
+  }
 }
 
-.new-theme-image2-path-bar {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  align-items: center;
-  gap: 0.7rem;
-  padding: 0.72rem 0.78rem;
-}
-
-.new-theme-image2-path-bar div {
-  display: grid;
-  gap: 0.24rem;
-  min-width: 0;
-}
-
-.new-theme-image2-path-bar span,
-.new-theme-image2-section-head span,
-.new-theme-image2-reference-head span,
-.new-theme-image2-field span,
-.new-theme-image2-count-field span,
-.new-theme-image2-option-field span,
-.new-theme-image2-option-grid span,
-.new-theme-image2-preview-head span {
-  color: #64748b;
-  font-size: 0.74rem;
-  font-weight: 850;
-}
-
-.new-theme-image2-path-bar strong {
-  overflow: hidden;
-  color: #111827;
-  font-size: 0.86rem;
-  font-weight: 820;
-  line-height: 1.25;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.new-theme-image2-path-bar strong.muted {
-  color: #94a3b8;
-}
-
-.new-theme-image2-path-bar button,
-.new-theme-image2-reference-head button,
-.new-theme-image2-upload,
-.new-theme-image2-nav,
-.new-theme-image2-size-trigger,
-.new-theme-image2-count-buttons button {
+.new-theme-image2-key-badge {
   display: inline-flex;
   align-items: center;
-  justify-content: center;
   gap: 0.36rem;
-  border: 1px solid #dde3ec;
-  border-radius: 0.62rem;
-  color: #111316;
-  background: #ffffff;
-  font-weight: 820;
+  min-height: 2.1rem;
+  padding: 0 0.62rem;
+  border: 1px solid #e2e8f0;
+  border-radius: 0.68rem;
+  color: #64748b;
+  background: #f8fafc;
+  font-size: 0.7rem;
+  font-weight: 720;
   white-space: nowrap;
 }
 
-.new-theme-image2-path-bar button,
-.new-theme-image2-upload {
-  min-height: 2.08rem;
-  padding: 0 0.72rem;
-  font-size: 0.76rem;
+.new-theme-image2-key-badge i {
+  width: 0.44rem;
+  height: 0.44rem;
+  border-radius: 999px;
+  background: #94a3b8;
+  flex: 0 0 auto;
 }
 
-.new-theme-image2-path-bar button:hover:not(:disabled),
-.new-theme-image2-reference-head button:hover,
-.new-theme-image2-upload:hover:not(:disabled),
-.new-theme-image2-size-trigger:hover,
-.new-theme-image2-count-buttons button:hover {
-  background: #f8fafc;
+.new-theme-image2-key-badge.ready {
+  border-color: rgba(16, 185, 129, 0.28);
+  color: #047857;
+  background: rgba(16, 185, 129, 0.07);
+}
+
+.new-theme-image2-key-badge.ready i {
+  background: #10b981;
+  box-shadow: 0 0 0 3px rgba(16, 185, 129, 0.18);
+}
+
+.new-theme-image2-tools-feedback {
+  display: grid;
+  gap: 0.4rem;
+  flex: 0 0 auto;
 }
 
 .new-theme-image2-workspace {
-  display: flex;
-  flex: 0 0 auto;
-  flex-direction: column;
-  gap: 0.76rem;
+  display: grid;
+  grid-template-columns: minmax(22.5rem, 25.25rem) minmax(0, 1fr);
+  gap: 0.65rem;
+  flex: 1 1 auto;
   min-height: 0;
+  overflow: hidden;
 }
 
 .new-theme-image2-control-panel,
 .new-theme-image2-preview-panel {
-  flex: 0 0 auto;
-  min-width: 0;
-  min-height: max-content;
-}
-
-.new-theme-image2-control-panel {
-  display: grid;
-  align-content: start;
-  gap: 0.76rem;
-  overflow: visible;
-  padding: 0.86rem;
-}
-
-.new-theme-image2-preview-panel {
-  display: grid;
-  grid-template-rows: auto auto auto;
-  overflow: hidden;
-  padding: 0.82rem;
-}
-
-.new-theme-image2-section-head,
-.new-theme-image2-preview-head,
-.new-theme-image2-reference-head {
   display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 0.6rem;
+  flex-direction: column;
   min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  border-radius: 0.92rem;
 }
 
-.new-theme-image2-section-head span {
+.new-theme-image2-control-body {
+  display: flex;
+  flex-direction: column;
+  gap: 0.78rem;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 0.85rem 0.9rem;
+  color-scheme: light;
+}
+
+.new-theme-image2-segment-group {
+  display: grid;
+  gap: 0.54rem;
+}
+
+.new-theme-image2-format-tabs {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.24rem;
+  padding: 0.22rem;
+  border: 1px solid #e2e8f0;
+  border-radius: 0.72rem;
+  background: #f1f5f9;
+}
+
+.new-theme-image2-format-tabs button {
   display: inline-flex;
   align-items: center;
-  gap: 0.34rem;
-}
-
-.new-theme-image2-section-head small,
-.new-theme-image2-preview-head small {
+  justify-content: center;
+  gap: 0.36rem;
+  min-height: 2.04rem;
+  padding: 0 0.55rem;
+  border: 1px solid transparent;
+  border-radius: 0.54rem;
   color: #64748b;
-  font-size: 0.72rem;
+  background: transparent;
+  font-size: 0.76rem;
   font-weight: 760;
-  white-space: nowrap;
+  transition: background-color 0.14s ease, color 0.14s ease, border-color 0.14s ease, box-shadow 0.14s ease;
 }
 
-.new-theme-image2-settings-grid {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: 0.7rem;
-  align-items: start;
+.new-theme-image2-format-tabs button:hover:not(:disabled):not(.active) {
+  color: #1e293b;
+  background: rgba(255, 255, 255, 0.65);
 }
 
-.new-theme-image2-prompt-card,
-.new-theme-image2-compact-settings {
-  display: grid;
-  gap: 0.66rem;
-  min-width: 0;
+.new-theme-image2-format-tabs button.active {
+  border-color: #dce4f0;
+  color: #0f172a;
+  background: #ffffff;
+  box-shadow: 0 2px 6px rgba(15, 23, 42, 0.06);
+}
+
+.new-theme-image2-format-tabs button.active svg {
+  color: #2563eb;
+}
+
+.new-theme-image2-format-tabs button:disabled {
+  opacity: 0.54;
+}
+
+.new-theme-image2-pill-tag {
+  padding: 0.06rem 0.34rem;
+  border-radius: 999px;
+  color: #64748b;
+  background: rgba(148, 163, 184, 0.18);
+  font-size: 0.62rem;
+  font-style: normal;
+  font-weight: 760;
+}
+
+.new-theme-image2-format-callout {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  margin: 0;
+  padding: 0.56rem 0.68rem;
+  border: 1px solid rgba(37, 99, 235, 0.22);
+  border-radius: 0.68rem;
+  color: #1e40af;
+  background: rgba(37, 99, 235, 0.06);
+  font-size: 0.72rem;
+  font-weight: 680;
+  line-height: 1.45;
+}
+
+.new-theme-image2-format-callout svg {
+  flex: 0 0 auto;
+  color: #2563eb;
 }
 
 .new-theme-image2-mode-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 0.48rem;
+  gap: 0.46rem;
 }
 
 .new-theme-image2-mode-grid button {
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr);
+  display: flex;
   align-items: center;
-  gap: 0.16rem 0.42rem;
-  min-height: 3.65rem;
-  border: 1px solid #dde3ec;
-  border-radius: 0.78rem;
-  padding: 0.62rem;
-  color: #111827;
-  background: #ffffff;
+  gap: 0.52rem;
+  min-height: 3.12rem;
+  padding: 0.48rem 0.58rem;
+  border: 1px solid #e2e8f0;
+  border-radius: 0.72rem;
+  color: #0f172a;
+  background: #f8fafc;
   text-align: left;
+  transition: border-color 0.14s ease, background-color 0.14s ease, box-shadow 0.14s ease;
 }
 
-.new-theme-image2-mode-grid button svg {
-  grid-row: 1 / span 2;
-  color: #2563eb;
+.new-theme-image2-mode-icon {
+  display: grid;
+  place-items: center;
+  flex: 0 0 auto;
+  width: 1.88rem;
+  height: 1.88rem;
+  border-radius: 0.52rem;
+  color: #64748b;
+  background: #ffffff;
+  border: 1px solid #e2e8f0;
+  transition: color 0.14s ease, background-color 0.14s ease, border-color 0.14s ease;
 }
 
-.new-theme-image2-mode-grid button span {
+.new-theme-image2-mode-copy {
+  display: grid;
+  gap: 0.08rem;
+  min-width: 0;
+}
+
+.new-theme-image2-mode-copy strong {
   overflow: hidden;
-  font-size: 0.82rem;
-  font-weight: 850;
+  color: #0f172a;
+  font-size: 0.78rem;
+  font-weight: 800;
+  line-height: 1.2;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.new-theme-image2-mode-grid button small {
+.new-theme-image2-mode-copy small {
   overflow: hidden;
   color: #64748b;
-  font-size: 0.68rem;
-  font-weight: 730;
+  font-size: 0.65rem;
+  font-weight: 660;
+  line-height: 1.2;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.new-theme-image2-mode-grid button:hover,
-.new-theme-image2-mode-grid button.active {
-  border-color: rgba(37, 99, 235, 0.42);
-  background: linear-gradient(180deg, #f8fbff 0%, #ffffff 100%);
-}
-
-.new-theme-image2-field,
-.new-theme-image2-count-field,
-.new-theme-image2-option-field,
-.new-theme-image2-option-grid label {
-  display: grid;
-  gap: 0.34rem;
-  min-width: 0;
-}
-
-.new-theme-image2-field textarea,
-.new-theme-image2-option-grid select,
-.new-theme-image2-option-grid input,
-.new-theme-image2-size-trigger {
-  width: 100%;
-  min-width: 0;
-  border: 1px solid #dde3ec;
-  border-radius: 0.72rem;
-  color: #111827;
+.new-theme-image2-mode-grid button:hover:not(:disabled) {
+  border-color: #cbd5e1;
   background: #ffffff;
-  font-size: 0.8rem;
-  font-weight: 740;
-  outline: none;
 }
 
-.new-theme-image2-field textarea {
-  min-height: 7.5rem;
-  resize: vertical;
-  padding: 0.72rem;
-  line-height: 1.58;
+.new-theme-image2-mode-grid button.active {
+  border-color: rgba(37, 99, 235, 0.55);
+  background: linear-gradient(180deg, rgba(37, 99, 235, 0.07) 0%, #ffffff 100%);
+  box-shadow: 0 2px 10px rgba(37, 99, 235, 0.09);
 }
 
-.new-theme-image2-field textarea::placeholder {
+.new-theme-image2-mode-grid button.active .new-theme-image2-mode-icon {
+  border-color: rgba(37, 99, 235, 0.25);
+  color: #2563eb;
+  background: rgba(37, 99, 235, 0.1);
+}
+
+.new-theme-image2-field-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.36rem;
+  color: #475569;
+  font-size: 0.72rem;
+  font-weight: 780;
+  letter-spacing: 0.01em;
+}
+
+.new-theme-image2-field-label em {
+  padding: 0.04rem 0.38rem;
+  border-radius: 999px;
+  color: #2563eb;
+  background: rgba(37, 99, 235, 0.1);
+  font-size: 0.66rem;
+  font-style: normal;
+  font-weight: 780;
+  font-variant-numeric: tabular-nums;
+}
+
+.new-theme-image2-label-row,
+.new-theme-image2-reference-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
+.new-theme-image2-char-count {
   color: #94a3b8;
-}
-
-.new-theme-image2-field textarea:focus,
-.new-theme-image2-option-grid select:focus,
-.new-theme-image2-option-grid input:focus,
-.new-theme-image2-size-trigger:focus-visible,
-.new-theme-image2-count-buttons button:focus-visible {
-  border-color: rgba(37, 99, 235, 0.48);
-  box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.1);
+  font-size: 0.68rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
 }
 
 .new-theme-image2-reference-block {
   display: grid;
-  gap: 0.48rem;
-  min-width: 0;
+  gap: 0.42rem;
+  padding: 0.54rem;
+  border: 1px solid #e2e8f0;
+  border-radius: 0.76rem;
+  background: #f8fafc;
 }
 
-.new-theme-image2-reference-head button {
-  min-height: 1.72rem;
-  padding: 0 0.52rem;
+.new-theme-image2-clear-btn {
+  min-height: 1.56rem;
+  padding: 0 0.48rem;
+  border: 1px solid #e2e8f0;
+  border-radius: 0.44rem;
   color: #64748b;
-  font-size: 0.7rem;
+  background: #ffffff;
+  font-size: 0.68rem;
+  font-weight: 740;
+  transition: color 0.14s ease, border-color 0.14s ease;
+}
+
+.new-theme-image2-clear-btn:hover {
+  border-color: #cbd5e1;
+  color: #0f172a;
 }
 
 .new-theme-image2-upload {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.42rem;
   width: 100%;
-  border-style: dashed;
+  min-height: 2.12rem;
+  padding: 0 0.72rem;
+  border: 1px dashed rgba(37, 99, 235, 0.44);
+  border-radius: 0.62rem;
   color: #2563eb;
   background: rgba(37, 99, 235, 0.04);
+  font-size: 0.75rem;
+  font-weight: 780;
+  transition: background-color 0.14s ease, border-color 0.14s ease;
+}
+
+.new-theme-image2-upload:hover:not(:disabled) {
+  border-color: #2563eb;
+  background: rgba(37, 99, 235, 0.09);
+}
+
+.new-theme-image2-upload:disabled {
+  opacity: 0.55;
 }
 
 .new-theme-image2-reference-grid {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 0.45rem;
+  gap: 0.42rem;
 }
 
 .new-theme-image2-reference-grid figure {
   position: relative;
   display: grid;
-  gap: 0.28rem;
+  gap: 0.2rem;
   min-width: 0;
   margin: 0;
 }
@@ -30833,282 +32031,538 @@ button.new-theme-sms-table-row:hover:not(:disabled) {
   width: 100%;
   aspect-ratio: 1;
   border: 1px solid #dbe3ef;
-  border-radius: 0.62rem;
-  background: #f8fafc;
+  border-radius: 0.54rem;
+  background: #ffffff;
   object-fit: cover;
 }
 
 .new-theme-image2-reference-grid figcaption {
   overflow: hidden;
   color: #64748b;
-  font-size: 0.68rem;
-  font-weight: 720;
+  font-size: 0.64rem;
+  font-weight: 680;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
 .new-theme-image2-reference-grid figure > button {
   position: absolute;
-  top: 0.28rem;
-  right: 0.28rem;
+  top: 0.22rem;
+  right: 0.22rem;
   display: grid;
   place-items: center;
-  width: 1.36rem;
-  height: 1.36rem;
+  width: 1.24rem;
+  height: 1.24rem;
   border: 1px solid rgba(15, 23, 42, 0.18);
   border-radius: 999px;
-  color: #111827;
-  background: rgba(255, 255, 255, 0.88);
-  box-shadow: 0 8px 18px rgba(15, 23, 42, 0.12);
+  color: #0f172a;
+  background: rgba(255, 255, 255, 0.92);
+  box-shadow: 0 4px 10px rgba(15, 23, 42, 0.16);
 }
 
-.new-theme-image2-option-grid {
+.new-theme-image2-reference-grid figure > button:hover {
+  color: #ffffff;
+  border-color: #ef4444;
+  background: #ef4444;
+}
+
+.new-theme-image2-prompt-section {
+  display: flex;
+  flex-direction: column;
+  flex: 1 0 auto;
+  min-height: 7.4rem;
+  gap: 0.36rem;
+}
+
+.new-theme-image2-prompt-box {
+  display: flex;
+  flex: 1 0 auto;
+  border: 1px solid #d9e2ee;
+  border-radius: 0.78rem;
+  background: #f8fafc;
+  transition: border-color 0.16s ease, box-shadow 0.16s ease, background-color 0.16s ease;
+}
+
+.new-theme-image2-prompt-box:focus-within {
+  border-color: rgba(37, 99, 235, 0.62);
+  background: #ffffff;
+  box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.12);
+}
+
+.new-theme-image2-prompt-box textarea {
+  display: block;
+  flex: 1 0 auto;
+  width: 100%;
+  min-height: 5.8rem;
+  max-height: 18rem;
+  resize: vertical;
+  border: 0;
+  border-radius: inherit;
+  padding: 0.66rem 0.76rem;
+  color: #0f172a;
+  background: transparent;
+  font-size: 0.82rem;
+  font-weight: 550;
+  line-height: 1.62;
+  outline: none;
+}
+
+.new-theme-image2-prompt-box textarea::placeholder {
+  color: #94a3b8;
+}
+
+.new-theme-image2-params-section {
   display: grid;
-  grid-template-columns: repeat(2, minmax(8rem, 1fr));
-  gap: 0.58rem;
+  gap: 0.68rem;
 }
 
-.new-theme-image2-option-grid select,
-.new-theme-image2-option-grid input,
+.new-theme-image2-param-block {
+  display: grid;
+  gap: 0.34rem;
+  min-width: 0;
+}
+
 .new-theme-image2-size-trigger {
-  min-height: 3.45rem;
+  display: flex;
+  align-items: center;
+  gap: 0.62rem;
+  width: 100%;
+  min-height: 2.86rem;
+  padding: 0.44rem 0.64rem;
+  border: 1px solid #dde4ef;
+  border-radius: 0.72rem;
+  color: #0f172a;
+  background: #f8fafc;
+  text-align: left;
+  transition: border-color 0.14s ease, background-color 0.14s ease, box-shadow 0.14s ease;
 }
 
-.new-theme-image2-option-grid input {
-  padding: 0 0.78rem;
+.new-theme-image2-size-trigger:hover:not(:disabled) {
+  border-color: rgba(37, 99, 235, 0.45);
+  background: #ffffff;
+}
+
+.new-theme-image2-aspect-glyph {
+  display: grid;
+  place-items: center;
+  flex: 0 0 auto;
+  width: 1.85rem;
+  height: 1.85rem;
+  border: 1px solid #dce4f0;
+  border-radius: 0.48rem;
+  color: #2563eb;
+  background: #ffffff;
+}
+
+.new-theme-image2-aspect-glyph i {
+  display: block;
+  border: 1.6px solid #2563eb;
+  border-radius: 2.5px;
+  background: rgba(37, 99, 235, 0.12);
+}
+
+.new-theme-image2-aspect-glyph.is-square i {
+  width: 0.78rem;
+  height: 0.78rem;
+}
+
+.new-theme-image2-aspect-glyph.is-landscape i {
+  width: 1rem;
+  height: 0.64rem;
+}
+
+.new-theme-image2-aspect-glyph.is-portrait i {
+  width: 0.64rem;
+  height: 1rem;
+}
+
+.new-theme-image2-size-copy {
+  display: flex;
+  align-items: baseline;
+  gap: 0.46rem;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.new-theme-image2-size-copy strong {
+  color: #0f172a;
+  font-size: 0.8rem;
+  font-weight: 800;
+  white-space: nowrap;
+}
+
+.new-theme-image2-size-copy small {
+  overflow: hidden;
+  color: #64748b;
+  font-size: 0.71rem;
+  font-weight: 680;
+  font-variant-numeric: tabular-nums;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.new-theme-image2-size-chevron {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.12rem;
+  flex: 0 0 auto;
+  color: #64748b;
+  font-size: 0.7rem;
+  font-weight: 740;
+}
+
+.new-theme-image2-size-chevron em {
+  font-style: normal;
+}
+
+.new-theme-image2-segmented {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0.22rem;
+  padding: 0.2rem;
+  border: 1px solid #e2e8f0;
+  border-radius: 0.68rem;
+  background: #f1f5f9;
+}
+
+.new-theme-image2-segmented.is-four {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+
+.new-theme-image2-segmented button {
+  min-height: 1.92rem;
+  padding: 0 0.4rem;
+  border: 1px solid transparent;
+  border-radius: 0.5rem;
+  color: #64748b;
+  background: transparent;
+  font-size: 0.74rem;
+  font-weight: 760;
+  white-space: nowrap;
+  transition: background-color 0.14s ease, color 0.14s ease, border-color 0.14s ease, box-shadow 0.14s ease;
+}
+
+.new-theme-image2-segmented button:hover:not(:disabled):not(.active) {
+  color: #1e293b;
+  background: rgba(255, 255, 255, 0.7);
+}
+
+.new-theme-image2-segmented button.active {
+  border-color: #dce4f0;
+  color: #1d4ed8;
+  background: #ffffff;
+  box-shadow: 0 2px 6px rgba(15, 23, 42, 0.06);
+}
+
+.new-theme-image2-gif-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.54rem;
+}
+
+.new-theme-image2-number-field {
+  display: grid;
+  gap: 0.3rem;
+  min-width: 0;
+}
+
+.new-theme-image2-number-wrap {
+  display: flex;
+  align-items: center;
+  border: 1px solid #dde4ef;
+  border-radius: 0.68rem;
+  padding-right: 0.62rem;
+  background: #f8fafc;
+  transition: border-color 0.14s ease, box-shadow 0.14s ease, background-color 0.14s ease;
+}
+
+.new-theme-image2-number-wrap:focus-within {
+  border-color: rgba(37, 99, 235, 0.58);
+  background: #ffffff;
+  box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.12);
+}
+
+.new-theme-image2-number-wrap input {
+  width: 100%;
+  min-width: 0;
+  min-height: 2.34rem;
+  border: 0;
+  padding: 0 0.4rem 0 0.66rem;
+  color: #0f172a;
+  background: transparent;
+  font-size: 0.8rem;
+  font-weight: 760;
+  font-variant-numeric: tabular-nums;
+  outline: none;
+}
+
+.new-theme-image2-number-wrap span {
+  flex: 0 0 auto;
+  color: #64748b;
+  font-size: 0.7rem;
+  font-weight: 740;
+}
+
+.new-theme-image2-number-field small {
+  color: #64748b;
+  font-size: 0.67rem;
+  font-weight: 660;
 }
 
 .new-theme-image2-format-note {
-  margin: 0;
-  color: #64748b;
-  font-size: 0.74rem;
-  line-height: 1.6;
-}
-
-.new-theme-image2-option-grid select {
-  padding: 0 2rem 0 0.78rem;
-}
-
-.new-theme-image2-size-trigger {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  grid-template-rows: auto auto;
-  align-items: center;
-  justify-items: start;
-  gap: 0.05rem 0.42rem;
-  padding: 0.46rem 0.58rem 0.44rem 0.66rem;
-  text-align: left;
-}
-
-.new-theme-image2-size-trigger strong {
-  overflow: hidden;
-  color: #111827;
-  font-size: 0.82rem;
-  font-weight: 860;
-  line-height: 1.18;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.new-theme-image2-size-trigger small {
-  grid-column: 1;
-}
-
-.new-theme-image2-size-trigger svg {
-  grid-column: 2;
-  grid-row: 1 / span 2;
-  color: #64748b;
-}
-
-.new-theme-image2-option-grid small {
-  overflow: hidden;
-  color: #64748b;
-  font-size: 0.68rem;
-  font-weight: 720;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.new-theme-image2-generate-combo {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 0.72rem;
-  width: 100%;
-  min-height: 3.05rem;
-  border: 1px solid rgba(37, 99, 235, 0.78);
-  border-radius: 0.82rem;
-  padding: 0.34rem 0.42rem;
-  background: linear-gradient(135deg, #2563eb, #0891b2);
-  box-shadow: 0 14px 28px rgba(37, 99, 235, 0.2);
+  gap: 0.36rem;
+  margin: 0;
+  padding: 0.46rem 0.62rem;
+  border-radius: 0.6rem;
+  color: #475569;
+  background: #f1f5f9;
+  font-size: 0.7rem;
+  font-weight: 680;
+  line-height: 1.45;
+}
+
+.new-theme-image2-format-note svg {
+  flex: 0 0 auto;
+  color: #2563eb;
+}
+
+.new-theme-image2-feedback-row {
+  flex: 0 0 auto;
+  padding: 0.5rem 0.9rem;
+  border-top: 1px solid #e8edf5;
+}
+
+.new-theme-image2-feedback {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.46rem;
+  margin: 0;
+  border: 1px solid transparent;
+  border-radius: 0.68rem;
+  padding: 0.54rem 0.68rem;
+  font-size: 0.74rem;
+  font-weight: 720;
+  line-height: 1.45;
+}
+
+.new-theme-image2-feedback svg {
+  flex: 0 0 auto;
+  margin-top: 0.08rem;
+}
+
+.new-theme-image2-feedback.error {
+  border-color: rgba(220, 38, 38, 0.2);
+  color: #b91c1c;
+  background: #fef2f2;
+}
+
+.new-theme-image2-feedback.success {
+  border-color: rgba(5, 150, 105, 0.22);
+  color: #047857;
+  background: #ecfdf5;
+}
+
+.new-theme-image2-action-footer {
+  display: flex;
+  align-items: center;
+  gap: 0.56rem;
+  flex: 0 0 auto;
+  padding: 0.72rem 0.9rem;
+  border-top: 1px solid #e8edf5;
+  background: #fafcff;
+}
+
+.new-theme-image2-count-dock {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.42rem;
+  flex: 0 0 auto;
+  padding: 0.22rem 0.24rem 0.22rem 0.54rem;
+  border: 1px solid #dde4ef;
+  border-radius: 0.72rem;
+  background: #f1f5f9;
+}
+
+.new-theme-image2-count-label {
+  color: #64748b;
+  font-size: 0.7rem;
+  font-weight: 780;
+  white-space: nowrap;
 }
 
 .new-theme-image2-count-buttons {
   display: grid;
-  grid-template-columns: repeat(4, 2.08rem);
-  gap: 0.28rem;
+  grid-template-columns: repeat(4, 1.82rem);
+  gap: 0.18rem;
 }
 
 .new-theme-image2-count-buttons button {
-  width: 2.08rem;
-  min-height: 1.76rem;
-  border-color: rgba(255, 255, 255, 0.26);
-  border-radius: 0.5rem;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 1.82rem;
+  min-height: 2.02rem;
   padding: 0;
-  color: #dbeafe;
-  background: rgba(15, 23, 42, 0.16);
+  border: 1px solid transparent;
+  border-radius: 0.5rem;
+  color: #475569;
+  background: transparent;
   font-size: 0.76rem;
-  font-weight: 880;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+  transition: background-color 0.14s ease, color 0.14s ease, border-color 0.14s ease, box-shadow 0.14s ease;
+}
+
+.new-theme-image2-count-buttons button:hover:not(:disabled):not(.active) {
+  color: #0f172a;
+  background: rgba(255, 255, 255, 0.7);
 }
 
 .new-theme-image2-count-buttons button.active {
-  border-color: #ffffff;
+  border-color: #d6e1f2;
   color: #1d4ed8;
   background: #ffffff;
-  box-shadow: 0 8px 18px rgba(15, 23, 42, 0.16);
-}
-
-.new-theme-image2-count-buttons button:hover {
-  color: #ffffff;
-  background: rgba(255, 255, 255, 0.24);
-}
-
-.new-theme-image2-count-buttons button.active:hover {
-  color: #1d4ed8;
-  background: #ffffff;
+  box-shadow: 0 2px 6px rgba(15, 23, 42, 0.08);
 }
 
 .new-theme-image2-generate-main {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 0.42rem;
+  gap: 0.44rem;
   flex: 1 1 auto;
-  min-width: 8.4rem;
-  min-height: 2.28rem;
-  border: 0;
-  border-radius: 0.62rem;
-  padding: 0 0.72rem;
+  min-width: 7.4rem;
+  min-height: 2.54rem;
+  padding: 0 0.9rem;
+  border: 1px solid #2563eb;
+  border-radius: 0.72rem;
   color: #ffffff;
-  background: transparent;
-  font-size: 0.82rem;
-  font-weight: 880;
-}
-
-.new-theme-image2-count-inline {
-  display: inline-flex;
-  align-items: center;
-  flex: 0 0 auto;
-  gap: 0.42rem;
-  color: rgba(255, 255, 255, 0.88);
-  font-size: 0.78rem;
-  font-weight: 850;
-  white-space: nowrap;
-}
-
-.new-theme-image2-feedback-row {
-  min-height: 0;
+  background: linear-gradient(180deg, #3b82f6 0%, #2563eb 100%);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.24),
+    0 6px 18px rgba(37, 99, 235, 0.26);
+  font-size: 0.84rem;
+  font-weight: 820;
+  letter-spacing: 0.01em;
+  transition: transform 0.14s ease, box-shadow 0.14s ease, filter 0.14s ease;
 }
 
 .new-theme-image2-generate-main:hover:not(:disabled) {
-  background: rgba(255, 255, 255, 0.12);
+  filter: brightness(1.05);
+  transform: translateY(-1px);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.28),
+    0 10px 24px rgba(37, 99, 235, 0.34);
+}
+
+.new-theme-image2-generate-main:active:not(:disabled) {
+  transform: translateY(0);
 }
 
 .new-theme-image2-generate-main:disabled {
   cursor: default;
-  opacity: 0.62;
+  opacity: 0.65;
+  transform: none;
 }
 
-.new-theme-image2-feedback {
-  margin: 0;
-  border-radius: 0.72rem;
-  padding: 0.62rem 0.72rem;
-  font-size: 0.76rem;
-  font-weight: 760;
-  line-height: 1.45;
-}
-
-.new-theme-image2-feedback.error {
-  color: #b91c1c;
-  background: #fff1f2;
-}
-
-.new-theme-image2-feedback.success {
-  color: #047857;
-  background: #ecfdf5;
-}
-
-.new-theme-image2-size-dialog {
-  width: min(46rem, calc(100vw - 2rem));
-}
-
-.new-theme-image2-size-grid {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 0.58rem;
-  padding: 1.05rem 1.2rem 1.25rem;
-}
-
-.new-theme-image2-size-grid button {
-  position: relative;
-  display: grid;
-  gap: 0.2rem;
-  min-height: 3.72rem;
-  border: 1px solid #dde3ec;
-  border-radius: 0.72rem;
-  padding: 0.72rem 2.15rem 0.72rem 0.78rem;
-  color: #111827;
-  background: #ffffff;
-  text-align: left;
-}
-
-.new-theme-image2-size-grid button:hover,
-.new-theme-image2-size-grid button.active {
-  border-color: rgba(37, 99, 235, 0.46);
-  background: linear-gradient(180deg, #f8fbff 0%, #ffffff 100%);
-}
-
-.new-theme-image2-size-grid button span {
-  overflow: hidden;
-  font-size: 0.9rem;
-  font-weight: 880;
-  line-height: 1.18;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.new-theme-image2-size-grid button small {
-  overflow: hidden;
-  color: #64748b;
-  font-size: 0.72rem;
-  font-weight: 740;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.new-theme-image2-size-grid button svg {
-  position: absolute;
-  top: 0.78rem;
-  right: 0.82rem;
-  color: #2563eb;
+.new-theme-image2-preview-panel {
+  padding: 0.76rem 0.85rem 0.82rem;
+  gap: 0.64rem;
 }
 
 .new-theme-image2-preview-head {
-  margin-bottom: 0.68rem;
-}
-
-.new-theme-image2-preview-head div {
-  display: grid;
-  gap: 0.22rem;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.6rem;
+  flex: 0 0 auto;
   min-width: 0;
 }
 
-.new-theme-image2-preview-head strong {
+.new-theme-image2-preview-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.48rem;
+  min-width: 0;
+}
+
+.new-theme-image2-stage-dot {
+  width: 0.48rem;
+  height: 0.48rem;
+  border-radius: 999px;
+  flex: 0 0 auto;
+  background: #cbd5e1;
+}
+
+.new-theme-image2-stage-dot.active {
+  background: #10b981;
+  box-shadow: 0 0 0 3px rgba(16, 185, 129, 0.18);
+}
+
+.new-theme-image2-stage-dot.busy {
+  background: #3b82f6;
+  box-shadow: 0 0 0 3px rgba(59, 130, 246, 0.24);
+  animation: image2StagePulse 1.5s ease-in-out infinite;
+}
+
+@keyframes image2StagePulse {
+  0%, 100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+
+  50% {
+    opacity: 0.55;
+    transform: scale(0.86);
+  }
+}
+
+.new-theme-image2-preview-title strong {
   overflow: hidden;
-  color: #111827;
-  font-size: 0.96rem;
-  font-weight: 860;
+  color: #0f172a;
+  font-size: 0.86rem;
+  font-weight: 820;
   text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.new-theme-image2-preview-chips {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 0.3rem;
+  flex: 0 0 auto;
+}
+
+.new-theme-image2-spec-chip {
+  display: inline-flex;
+  align-items: center;
+  min-height: 1.44rem;
+  padding: 0 0.48rem;
+  border: 1px solid #e2e8f0;
+  border-radius: 999px;
+  color: #475569;
+  background: #f8fafc;
+  font-size: 0.67rem;
+  font-weight: 740;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.new-theme-image2-counter-chip {
+  display: inline-flex;
+  align-items: center;
+  min-height: 1.44rem;
+  padding: 0 0.52rem;
+  border-radius: 999px;
+  color: #1d4ed8;
+  background: rgba(37, 99, 235, 0.1);
+  font-size: 0.68rem;
+  font-weight: 820;
+  font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
 
@@ -31116,63 +32570,70 @@ button.new-theme-sms-table-row:hover:not(:disabled) {
   position: relative;
   display: grid;
   place-items: center;
-  min-height: clamp(20rem, 46vh, 34rem);
+  flex: 1 1 auto;
+  min-height: 0;
   overflow: hidden;
-  border: 1px solid #dbe3ef;
+  border: 1px solid #e2e8f0;
   border-radius: 0.82rem;
   background:
-    linear-gradient(45deg, rgba(148, 163, 184, 0.11) 25%, transparent 25%),
-    linear-gradient(-45deg, rgba(148, 163, 184, 0.11) 25%, transparent 25%),
-    linear-gradient(45deg, transparent 75%, rgba(148, 163, 184, 0.11) 75%),
-    linear-gradient(-45deg, transparent 75%, rgba(148, 163, 184, 0.11) 75%),
-    #f8fafc;
-  background-position: 0 0, 0 10px, 10px -10px, -10px 0;
-  background-size: 20px 20px;
+    radial-gradient(ellipse 68% 54% at 50% 42%, rgba(37, 99, 235, 0.08), transparent 72%),
+    radial-gradient(circle, rgba(100, 116, 139, 0.16) 1px, transparent 1.15px),
+    #f5f8fd;
+  background-size: auto, 22px 22px, auto;
   touch-action: pan-y;
   user-select: none;
 }
 
-.new-theme-image2-canvas img {
-  width: 100%;
-  height: 100%;
-  max-height: clamp(20rem, 46vh, 34rem);
-  object-fit: contain;
-  pointer-events: none;
-}
-
 .new-theme-image2-result-preview {
-  position: relative;
-  display: grid;
-  place-items: center;
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
   width: 100%;
   height: 100%;
-  min-height: inherit;
+  min-height: 0;
+  padding: 0.95rem;
   border: 0;
-  padding: 0;
   background: transparent;
   cursor: zoom-in;
 }
 
-.new-theme-image2-result-preview > span {
+.new-theme-image2-canvas img {
+  display: block;
+  max-width: 100%;
+  max-height: 100%;
+  width: auto;
+  height: auto;
+  border-radius: 0.68rem;
+  box-shadow: 0 18px 46px rgba(15, 23, 42, 0.16);
+  object-fit: contain;
+  pointer-events: none;
+}
+
+.new-theme-image2-zoom-hint {
   position: absolute;
-  right: 0.78rem;
-  bottom: 0.78rem;
-  border: 1px solid rgba(255, 255, 255, 0.55);
+  right: 0.82rem;
+  bottom: 0.82rem;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.32rem;
+  border: 1px solid rgba(255, 255, 255, 0.36);
   border-radius: 999px;
-  padding: 0.32rem 0.62rem;
+  padding: 0.34rem 0.68rem;
   color: #ffffff;
-  background: rgba(15, 23, 42, 0.58);
-  box-shadow: 0 10px 26px rgba(15, 23, 42, 0.18);
+  background: rgba(15, 23, 42, 0.68);
+  box-shadow: 0 10px 24px rgba(15, 23, 42, 0.22);
   font-size: 0.72rem;
-  font-weight: 820;
+  font-weight: 760;
   opacity: 0;
-  transform: translateY(0.25rem);
+  transform: translateY(0.24rem);
   transition: opacity 0.18s ease, transform 0.18s ease;
   backdrop-filter: blur(10px);
 }
 
-.new-theme-image2-result-preview:hover > span,
-.new-theme-image2-result-preview:focus-visible > span {
+.new-theme-image2-result-preview:hover .new-theme-image2-zoom-hint,
+.new-theme-image2-result-preview:focus-visible .new-theme-image2-zoom-hint {
   opacity: 1;
   transform: translateY(0);
 }
@@ -31180,27 +32641,67 @@ button.new-theme-sms-table-row:hover:not(:disabled) {
 .new-theme-image2-empty {
   display: grid;
   justify-items: center;
-  gap: 0.36rem;
-  padding: 1.2rem;
+  gap: 0.42rem;
+  padding: 1.5rem;
   color: #64748b;
   text-align: center;
 }
 
-.new-theme-image2-empty svg {
+.new-theme-image2-stage-empty {
+  gap: 0.56rem;
+}
+
+.new-theme-image2-empty-frame {
+  display: grid;
+  place-items: center;
+  width: 9.2rem;
+  height: 9.2rem;
+  margin-bottom: 0.25rem;
+  border: 1.5px dashed rgba(59, 130, 246, 0.35);
+  border-radius: 1.1rem;
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.86) 0%, rgba(241, 245, 249, 0.55) 100%);
+  box-shadow: 0 14px 36px rgba(37, 99, 235, 0.08);
+  transition: width 0.24s ease, height 0.24s ease;
+}
+
+.new-theme-image2-empty-frame.is-landscape {
+  width: 11.4rem;
+  height: 7.4rem;
+}
+
+.new-theme-image2-empty-frame.is-portrait {
+  width: 7.4rem;
+  height: 11.2rem;
+}
+
+.new-theme-image2-empty-frame.is-auto {
+  width: 9.8rem;
+  height: 8.6rem;
+}
+
+.new-theme-image2-empty-orb {
+  display: grid;
+  place-items: center;
+  width: 3rem;
+  height: 3rem;
+  border: 1px solid rgba(37, 99, 235, 0.22);
+  border-radius: 0.9rem;
   color: #2563eb;
+  background: linear-gradient(135deg, rgba(37, 99, 235, 0.14), rgba(59, 130, 246, 0.05));
+  box-shadow: 0 8px 22px rgba(37, 99, 235, 0.14);
 }
 
 .new-theme-image2-empty strong {
-  color: #111827;
-  font-size: 0.98rem;
-  font-weight: 860;
+  color: #0f172a;
+  font-size: 0.95rem;
+  font-weight: 820;
 }
 
 .new-theme-image2-empty span {
-  max-width: 16rem;
+  max-width: 18rem;
   color: #64748b;
-  font-size: 0.78rem;
-  line-height: 1.5;
+  font-size: 0.76rem;
+  line-height: 1.55;
 }
 
 .new-theme-image2-generating-state {
@@ -31218,8 +32719,8 @@ button.new-theme-sms-table-row:hover:not(:disabled) {
 
 .new-theme-image2-generation-loader {
   --path: #2563eb;
-  --dot: #0891b2;
-  --fill: rgba(255, 255, 255, 0.86);
+  --dot: #38bdf8;
+  --fill: rgba(255, 255, 255, 0.9);
   --duration: 3s;
   position: relative;
   width: 2.82rem;
@@ -31236,7 +32737,7 @@ button.new-theme-sms-table-row:hover:not(:disabled) {
   height: 0.4rem;
   border-radius: 999px;
   background: var(--dot);
-  box-shadow: 0 0 0 0.28rem rgba(8, 145, 178, 0.14);
+  box-shadow: 0 0 0 0.28rem rgba(56, 189, 248, 0.18);
   transform: translate(-1.15rem, -1.15rem);
   animation: image2GenerationDot var(--duration) cubic-bezier(0.785, 0.135, 0.15, 0.86) infinite;
 }
@@ -31319,13 +32820,19 @@ button.new-theme-sms-table-row:hover:not(:disabled) {
 .new-theme-image2-nav {
   position: absolute;
   top: 50%;
-  width: 2.25rem;
-  height: 2.25rem;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 2.2rem;
+  height: 2.2rem;
   padding: 0;
+  border: 1px solid rgba(255, 255, 255, 0.24);
+  border-radius: 999px;
   color: #ffffff;
-  background: rgba(15, 23, 42, 0.66);
+  background: rgba(15, 23, 42, 0.62);
   backdrop-filter: blur(10px);
   transform: translateY(-50%);
+  transition: background-color 0.15s ease, transform 0.15s ease;
 }
 
 .new-theme-image2-nav.previous {
@@ -31337,22 +32844,164 @@ button.new-theme-sms-table-row:hover:not(:disabled) {
 }
 
 .new-theme-image2-nav:hover {
-  background: rgba(15, 23, 42, 0.82);
+  background: rgba(15, 23, 42, 0.84);
+  transform: translateY(-50%) scale(1.05);
+}
+
+.new-theme-image2-filmstrip {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.45rem;
+  flex: 0 0 auto;
+  overflow-x: auto;
+  padding: 0.1rem 0;
+}
+
+.new-theme-image2-filmstrip button {
+  position: relative;
+  flex: 0 0 auto;
+  width: 3.1rem;
+  height: 3.1rem;
+  padding: 0;
+  overflow: hidden;
+  border: 2px solid transparent;
+  border-radius: 0.56rem;
+  background: #e2e8f0;
+  opacity: 0.66;
+  transition: opacity 0.15s ease, border-color 0.15s ease, transform 0.15s ease;
+}
+
+.new-theme-image2-filmstrip button:hover {
+  opacity: 0.92;
+}
+
+.new-theme-image2-filmstrip button.active {
+  border-color: #2563eb;
+  opacity: 1;
+  box-shadow: 0 0 0 2px rgba(37, 99, 235, 0.2);
+}
+
+.new-theme-image2-filmstrip img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
 }
 
 .new-theme-image2-result-meta {
   overflow: hidden;
-  margin: 0.62rem 0 0;
+  flex: 0 0 auto;
+  margin: 0;
   color: #64748b;
-  font-size: 0.72rem;
-  font-weight: 730;
-  line-height: 1.45;
+  font-size: 0.71rem;
+  font-weight: 680;
+  line-height: 1.4;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  user-select: text;
+}
+
+.new-theme-image2-size-dialog {
+  width: min(42rem, calc(100vw - 2rem));
+  overscroll-behavior: contain;
+}
+
+.new-theme-image2-size-dialog .new-theme-dialog-head,
+.new-theme-image2-preview-dialog .new-theme-dialog-head {
+  align-items: center;
+  padding: 1rem 1.2rem 0.92rem;
+}
+
+.new-theme-image2-size-dialog .new-theme-dialog-head p,
+.new-theme-image2-preview-dialog .new-theme-dialog-head p {
+  margin: 0 0 0.14rem;
+  font-size: 0.74rem;
+  font-weight: 700;
+  line-height: 1.3;
+}
+
+.new-theme-image2-size-dialog .new-theme-dialog-head h2,
+.new-theme-image2-preview-dialog .new-theme-dialog-head h2 {
+  font-size: 1.08rem;
+  font-weight: 840;
+}
+
+.new-theme-image2-size-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0.55rem;
+  padding: 1rem 1.2rem 1.25rem;
+}
+
+.new-theme-image2-size-grid button {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 0.62rem;
+  min-height: 3.7rem;
+  padding: 0.62rem 2rem 0.62rem 0.7rem;
+  border: 1px solid #dde4ef;
+  border-radius: 0.76rem;
+  color: #0f172a;
+  background: #ffffff;
+  text-align: left;
+  transition: border-color 0.14s ease, background-color 0.14s ease, box-shadow 0.14s ease;
+}
+
+.new-theme-image2-size-grid button.is-auto {
+  grid-column: 1 / -1;
+  min-height: 3.3rem;
+}
+
+.new-theme-image2-size-grid button:hover {
+  border-color: rgba(37, 99, 235, 0.42);
+  background: #f8fbff;
+}
+
+.new-theme-image2-size-grid button.active {
+  border-color: rgba(37, 99, 235, 0.62);
+  background: linear-gradient(180deg, rgba(37, 99, 235, 0.08) 0%, #ffffff 100%);
+  box-shadow: 0 4px 14px rgba(37, 99, 235, 0.1);
+}
+
+.new-theme-image2-size-card-copy {
+  display: grid;
+  gap: 0.14rem;
+  min-width: 0;
+}
+
+.new-theme-image2-size-card-copy strong {
+  overflow: hidden;
+  color: #0f172a;
+  font-size: 0.84rem;
+  font-weight: 820;
+  line-height: 1.2;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
+.new-theme-image2-size-card-copy small {
+  overflow: hidden;
+  color: #64748b;
+  font-size: 0.7rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.new-theme-image2-size-check {
+  position: absolute;
+  top: 50%;
+  right: 0.72rem;
+  color: #2563eb;
+  transform: translateY(-50%);
+}
+
 .new-theme-image2-preview-dialog {
-  width: min(78rem, calc(100vw - 2rem));
+  width: min(76rem, calc(100vw - 2rem));
+  overscroll-behavior: contain;
 }
 
 .new-theme-image2-preview-dialog .new-theme-dialog-head h2 {
@@ -31371,13 +33020,9 @@ button.new-theme-sms-table-row:hover:not(:disabled) {
   border: 1px solid #dbe3ef;
   border-radius: 0.86rem;
   background:
-    linear-gradient(45deg, rgba(148, 163, 184, 0.1) 25%, transparent 25%),
-    linear-gradient(-45deg, rgba(148, 163, 184, 0.1) 25%, transparent 25%),
-    linear-gradient(45deg, transparent 75%, rgba(148, 163, 184, 0.1) 75%),
-    linear-gradient(-45deg, transparent 75%, rgba(148, 163, 184, 0.1) 75%),
-    #f8fafc;
-  background-position: 0 0, 0 10px, 10px -10px, -10px 0;
-  background-size: 20px 20px;
+    radial-gradient(circle, rgba(100, 116, 139, 0.15) 1px, transparent 1.15px),
+    #f5f8fd;
+  background-size: 22px 22px, auto;
 }
 
 .new-theme-image2-original-frame img {
@@ -31393,11 +33038,20 @@ button.new-theme-sms-table-row:hover:not(:disabled) {
   overflow: hidden;
   margin: 0.72rem 1.2rem 1rem;
   color: #64748b;
-  font-size: 0.76rem;
-  font-weight: 730;
+  font-size: 0.75rem;
+  font-weight: 700;
   line-height: 1.45;
   text-overflow: ellipsis;
   white-space: nowrap;
+  user-select: text;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .new-theme-image2-stage-dot.busy,
+  .new-theme-image2-generation-loader::before,
+  .new-theme-image2-generation-loader rect {
+    animation: none;
+  }
 }
 
 .new-theme-usage-filters {
@@ -31674,7 +33328,7 @@ button.new-theme-sms-table-row:hover:not(:disabled) {
 
 .new-theme-usage-row {
   display: grid;
-  grid-template-columns: minmax(4.5rem, 0.7fr) minmax(5.8rem, 0.8fr) minmax(6.2rem, 0.8fr) minmax(6rem, 0.75fr) minmax(5.2rem, 0.65fr) minmax(5.2rem, 0.65fr) minmax(10rem, 1fr);
+  grid-template-columns: minmax(0, 0.85fr) minmax(0, 0.9fr) minmax(0, 1.16fr) minmax(6.4rem, 1fr) minmax(6.5rem, 0.9fr) minmax(8.7rem, 1.1fr) minmax(9.2rem, 1.12fr);
   align-items: center;
   gap: 0.7rem;
   min-height: 3.85rem;
@@ -31698,6 +33352,29 @@ button.new-theme-sms-table-row:hover:not(:disabled) {
 
 .new-theme-usage-row span {
   min-width: 0;
+}
+
+.new-theme-usage-row .new-theme-muted-cell,
+.new-theme-usage-group {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.new-theme-usage-group {
+  justify-self: start;
+  max-width: 100%;
+  padding: 0.12rem 0.45rem;
+  border-radius: 0.3rem;
+  color: #3730a3;
+  background: #e0e7ff;
+  font-size: 0.73rem;
+  font-weight: 500;
+}
+
+.mode-dark .new-theme-usage-group {
+  color: #c7d2fe;
+  background: rgba(99, 102, 241, 0.2);
 }
 
 .new-theme-usage-row strong,
@@ -31879,191 +33556,1369 @@ button.new-theme-sms-table-row:hover:not(:disabled) {
   white-space: nowrap;
 }
 
-.new-theme-compat-list,
-.new-theme-api-key-grid,
-.new-theme-key-grid {
+.new-theme-apikey-hero {
+  position: relative;
+  overflow: clip;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  padding: 1.02rem 1.18rem;
+  border-radius: 1rem;
+  background:
+    radial-gradient(circle at 88% 12%, rgba(14, 165, 233, 0.16), transparent 34%),
+    radial-gradient(circle at 6% 0%, rgba(56, 189, 248, 0.1), transparent 32%),
+    linear-gradient(135deg, #ffffff 0%, #f5fbff 54%, #f0fdfa 100%);
+  box-shadow: 0 12px 28px rgba(15, 23, 42, 0.05);
+}
+
+.new-theme-apikey-hero-main {
+  display: flex;
+  align-items: center;
+  gap: 0.84rem;
+  min-width: 0;
+}
+
+.new-theme-apikey-hero-icon {
   display: grid;
-  gap: 0.55rem;
+  place-items: center;
+  flex: 0 0 auto;
+  width: 2.6rem;
+  height: 2.6rem;
+  border: 1px solid rgba(14, 165, 233, 0.28);
+  border-radius: 0.78rem;
+  color: #0284c7;
+  background: linear-gradient(135deg, rgba(14, 165, 233, 0.16), rgba(37, 99, 235, 0.08));
+}
+
+.new-theme-apikey-hero-copy {
+  display: grid;
+  gap: 0.24rem;
+  min-width: 0;
+}
+
+.new-theme-apikey-hero-copy h1 {
+  margin: 0;
+  color: #0f172a;
+  font-size: 1.125rem;
+  font-weight: 700;
+  line-height: 1.3;
+  letter-spacing: -0.01em;
+}
+
+.new-theme-apikey-hero-copy p {
+  margin: 0;
+  color: #475569;
+  font-size: 0.8125rem;
+  font-weight: 400;
+  line-height: 1.55;
+}
+
+.new-theme-apikey-hero-actions {
+  display: inline-flex;
+  align-items: center;
+  flex: 0 0 auto;
+  gap: 0.5rem;
+}
+
+.new-theme-apikey-stat-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  min-height: 2.05rem;
+  padding: 0 0.72rem;
+  border: 1px solid #dbe3ee;
+  border-radius: 999px;
+  color: #334155;
+  background: #f8fafc;
+  font-size: 0.78rem;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.new-theme-apikey-stat-pill.is-clickable {
+  transition: border-color 0.14s ease, background-color 0.14s ease, color 0.14s ease;
+}
+
+.new-theme-apikey-stat-pill.is-clickable:hover {
+  border-color: rgba(37, 99, 235, 0.42);
+  color: #1d4ed8;
+  background: rgba(37, 99, 235, 0.06);
+}
+
+.new-theme-apikey-stat-pill.is-node {
+  border-color: rgba(16, 185, 129, 0.28);
+  color: #047857;
+  background: rgba(16, 185, 129, 0.07);
+}
+
+.new-theme-apikey-stat-pill.is-node i {
+  width: 0.44rem;
+  height: 0.44rem;
+  border-radius: 999px;
+  background: #10b981;
+  box-shadow: 0 0 0 3px rgba(16, 185, 129, 0.18);
+}
+
+.new-theme-apikey-refresh-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.38rem;
+  min-height: 2.08rem;
+  padding: 0 0.78rem;
+  border: 1px solid #d5dfec;
+  border-radius: 0.62rem;
+  color: #0f172a;
+  background: #ffffff;
+  font-size: 0.8rem;
+  font-weight: 500;
+  white-space: nowrap;
+  transition: border-color 0.14s ease, background-color 0.14s ease;
+}
+
+.new-theme-apikey-refresh-btn:hover:not(:disabled) {
+  border-color: #cbd5e1;
+  background: #f1f5f9;
+}
+
+.new-theme-apikey-panel {
+  position: relative;
+  overflow: clip;
+  display: grid;
+  gap: 0.92rem;
+  padding: 1.08rem 1.18rem;
+  border-radius: 1rem;
+  box-shadow: 0 12px 28px rgba(15, 23, 42, 0.045);
+  --step-accent: #0284c7;
+  --step-accent-soft: rgba(14, 165, 233, 0.12);
+  --step-accent-border: rgba(14, 165, 233, 0.24);
+  --step-top-line: linear-gradient(90deg, rgba(14, 165, 233, 0.82) 0%, rgba(56, 189, 248, 0.16) 46%, transparent 78%);
+}
+
+.new-theme-apikey-panel::before {
+  content: '';
+  position: absolute;
+  inset: 0 0 auto 0;
+  height: 2px;
+  background: var(--step-top-line);
+  pointer-events: none;
+}
+
+.new-theme-apikey-panel.is-step-create {
+  --step-accent: #0284c7;
+  --step-accent-soft: rgba(14, 165, 233, 0.12);
+  --step-accent-border: rgba(14, 165, 233, 0.26);
+  --step-top-line: linear-gradient(90deg, #0ea5e9 0%, rgba(56, 189, 248, 0.18) 46%, transparent 78%);
+  background:
+    radial-gradient(circle at 10% 0%, rgba(14, 165, 233, 0.13), transparent 36%),
+    linear-gradient(180deg, #ffffff 0%, #f9fcff 100%);
+}
+
+.new-theme-apikey-panel.is-step-guide {
+  --step-accent: #4f46e5;
+  --step-accent-soft: rgba(99, 102, 241, 0.11);
+  --step-accent-border: rgba(99, 102, 241, 0.24);
+  --step-top-line: linear-gradient(90deg, #6366f1 0%, rgba(129, 140, 248, 0.16) 46%, transparent 78%);
+  background:
+    radial-gradient(circle at 10% 0%, rgba(99, 102, 241, 0.11), transparent 36%),
+    linear-gradient(180deg, #ffffff 0%, #fafaff 100%);
+}
+
+.new-theme-apikey-panel.is-step-endpoints {
+  --step-accent: #0f766e;
+  --step-accent-soft: rgba(20, 184, 166, 0.12);
+  --step-accent-border: rgba(20, 184, 166, 0.26);
+  --step-top-line: linear-gradient(90deg, #14b8a6 0%, rgba(45, 212, 191, 0.16) 46%, transparent 78%);
+  background:
+    radial-gradient(circle at 10% 0%, rgba(20, 184, 166, 0.12), transparent 36%),
+    linear-gradient(180deg, #ffffff 0%, #f6fefc 100%);
+}
+
+.new-theme-apikey-panel.is-step-keys {
+  --step-accent: #2563eb;
+  --step-accent-soft: rgba(59, 130, 246, 0.11);
+  --step-accent-border: rgba(59, 130, 246, 0.24);
+  --step-top-line: linear-gradient(90deg, #3b82f6 0%, rgba(96, 165, 250, 0.16) 46%, transparent 78%);
+  background:
+    radial-gradient(circle at 10% 0%, rgba(59, 130, 246, 0.12), transparent 36%),
+    linear-gradient(180deg, #ffffff 0%, #f7faff 100%);
+}
+
+.new-theme-apikey-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.85rem;
+  flex-wrap: wrap;
+}
+
+.new-theme-apikey-step-title {
+  display: flex;
+  align-items: center;
+  gap: 0.72rem;
+  min-width: 0;
+}
+
+.new-theme-apikey-step-emblem {
+  display: grid;
+  place-items: center;
+  flex: 0 0 auto;
+  width: 2.2rem;
+  height: 2.2rem;
+  border: 1px solid var(--step-accent-border);
+  border-radius: 0.68rem;
+  color: var(--step-accent);
+  background: var(--step-accent-soft);
+  font-size: 0.82rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.02em;
+}
+
+.new-theme-apikey-step-title > div {
+  display: grid;
+  gap: 0.16rem;
+  min-width: 0;
+}
+
+.new-theme-apikey-kicker {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.34rem;
+  color: var(--step-accent);
+  font-size: 0.76rem;
+  font-weight: 600;
+  line-height: 1.3;
+}
+
+.new-theme-apikey-section-head h2 {
+  margin: 0;
+  color: #0f172a;
+  font-size: 1.02rem;
+  font-weight: 600;
+  line-height: 1.35;
+}
+
+.new-theme-apikey-section-head > small {
+  color: #475569;
+  font-size: 0.78rem;
+  font-weight: 400;
+  line-height: 1.5;
 }
 
 .new-theme-api-key-create {
   display: grid;
-  grid-template-columns: minmax(9rem, 1fr) minmax(10rem, 1fr) auto;
+  grid-template-columns: minmax(10rem, 1fr) minmax(12rem, 1.15fr) auto;
   align-items: end;
-  gap: 0.5rem;
-  padding: 0.58rem 0.68rem;
+  gap: 0.72rem;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
 }
 
 .new-theme-api-key-create label {
   display: grid;
-  gap: 0.22rem;
+  gap: 0.34rem;
   min-width: 0;
 }
 
 .new-theme-api-key-create label span {
-  color: #64748b;
-  font-size: 0.72rem;
-  font-weight: 850;
+  color: #475569;
+  font-size: 0.78rem;
+  font-weight: 500;
 }
 
 .new-theme-api-key-create input,
 .new-theme-api-key-create select {
   width: 100%;
   min-width: 0;
-  min-height: 2.05rem;
-  border: 1px solid #dde3ec;
-  border-radius: 0.58rem;
-  padding: 0 0.65rem;
-  color: #111316;
-  background: #ffffff;
-  font-size: 0.78rem;
-  font-weight: 760;
+  min-height: 2.42rem;
+  border: 1px solid #d5dfec;
+  border-radius: 0.62rem;
+  padding: 0 0.78rem;
+  color: #0f172a;
+  background: rgba(255, 255, 255, 0.92);
+  font-size: 0.84rem;
+  font-weight: 400;
+  transition: border-color 0.14s ease, box-shadow 0.14s ease;
 }
 
-.new-theme-api-key-create button {
-  min-height: 2.05rem;
+.new-theme-api-key-create input:focus-visible,
+.new-theme-api-key-create select:focus-visible {
+  border-color: #0ea5e9;
+  outline: none;
+  box-shadow: 0 0 0 3px rgba(14, 165, 233, 0.16);
+}
+
+.new-theme-apikey-create-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.38rem;
+  min-height: 2.42rem;
+  padding: 0 1.18rem;
+  border: 1px solid #0284c7;
+  border-radius: 0.64rem;
+  color: #ffffff;
+  background: linear-gradient(135deg, #0ea5e9 0%, #0284c7 100%);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.24),
+    0 6px 16px rgba(14, 165, 233, 0.24);
+  font-size: 0.84rem;
+  font-weight: 600;
+  white-space: nowrap;
+  transition: filter 0.14s ease, transform 0.14s ease;
+}
+
+.new-theme-apikey-create-btn:hover:not(:disabled) {
+  filter: brightness(1.05);
+  transform: translateY(-1px);
+}
+
+.new-theme-apikey-create-btn:disabled {
+  opacity: 0.6;
+  transform: none;
+}
+
+.new-theme-apikey-created-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 0.72rem 0.88rem;
+  border: 1px solid rgba(16, 185, 129, 0.32);
+  border-radius: 0.74rem;
+  background: rgba(16, 185, 129, 0.08);
+  flex-wrap: wrap;
+}
+
+.new-theme-apikey-created-copy {
+  display: flex;
+  align-items: center;
+  gap: 0.56rem;
+  min-width: 0;
+  flex: 1 1 16rem;
+}
+
+.new-theme-apikey-created-copy svg {
+  flex: 0 0 auto;
+  color: #059669;
+}
+
+.new-theme-apikey-created-copy > div {
+  display: grid;
+  gap: 0.14rem;
+  min-width: 0;
+}
+
+.new-theme-apikey-created-copy strong {
+  color: #065f46;
+  font-size: 0.82rem;
+  font-weight: 600;
+}
+
+.new-theme-apikey-created-copy code {
+  overflow: hidden;
+  color: #0f172a;
+  font-family: "Cascadia Mono", "JetBrains Mono", "Consolas", ui-monospace, SFMono-Regular, monospace;
+  font-size: 0.8125rem;
+  font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  user-select: text;
+}
+
+.new-theme-apikey-window {
+  display: grid;
+  overflow: hidden;
+  border: 1px solid #dbe3ee;
+  border-radius: 0.86rem;
+  background: #f8fafc;
+}
+
+.new-theme-apikey-window-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 0.66rem 0.88rem;
+  border-bottom: 1px solid #e2e8f0;
+  background: #ffffff;
+  flex-wrap: wrap;
+}
+
+.new-theme-apikey-window-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.48rem;
+}
+
+.new-theme-apikey-window-title strong {
+  color: #0f172a;
+  font-size: 0.875rem;
+  font-weight: 600;
+}
+
+.new-theme-apikey-count-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 1.55rem;
+  height: 1.38rem;
+  padding: 0 0.44rem;
+  border-radius: 999px;
+  color: #1d4ed8;
+  background: rgba(37, 99, 235, 0.1);
+  font-size: 0.75rem;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.new-theme-apikey-window-tools {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.48rem;
+  flex-wrap: wrap;
+}
+
+.new-theme-apikey-search {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  min-width: 13.5rem;
+  padding: 0 0.62rem;
+  border: 1px solid #d5dfec;
+  border-radius: 0.56rem;
+  color: #64748b;
+  background: #f8fafc;
+  transition: border-color 0.14s ease, box-shadow 0.14s ease, background-color 0.14s ease;
+}
+
+.new-theme-apikey-search:focus-within {
+  border-color: #3b82f6;
+  background: #ffffff;
+  box-shadow: 0 0 0 3px rgba(59, 130, 246, 0.14);
+}
+
+.new-theme-apikey-search input {
+  width: 100%;
+  min-width: 0;
+  min-height: 1.92rem;
+  border: 0;
+  color: #0f172a;
+  background: transparent;
+  font-size: 0.8rem;
+  font-weight: 400;
+  outline: none;
+}
+
+.new-theme-apikey-search input::placeholder {
+  color: #94a3b8;
+}
+
+.new-theme-apikey-window-body {
+  min-height: 14rem;
+  max-height: 33rem;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 0.78rem;
+}
+
+.new-theme-apikey-window-pager {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 0.62rem 0.88rem;
+  border-top: 1px solid #e2e8f0;
+  background: #ffffff;
+  flex-wrap: wrap;
+}
+
+.new-theme-apikey-pager-info {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.72rem;
+  color: #475569;
+  font-size: 0.78rem;
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
+}
+
+.new-theme-apikey-pagesize {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.36rem;
+  color: #475569;
+  font-size: 0.78rem;
+}
+
+.new-theme-apikey-pagesize select {
+  min-height: 1.82rem;
+  padding: 0 0.45rem;
+  border: 1px solid #d5dfec;
+  border-radius: 0.48rem;
+  color: #0f172a;
+  background: #f8fafc;
+  font-size: 0.78rem;
+  font-weight: 500;
+}
+
+.new-theme-apikey-pager-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  flex-wrap: wrap;
+}
+
+.new-theme-apikey-page-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.2rem;
+  min-height: 1.86rem;
+  padding: 0 0.56rem;
+  border: 1px solid #d5dfec;
+  border-radius: 0.5rem;
+  color: #334155;
+  background: #ffffff;
+  font-size: 0.78rem;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  transition: border-color 0.14s ease, background-color 0.14s ease, color 0.14s ease;
+}
+
+.new-theme-apikey-page-btn.is-num {
+  min-width: 1.92rem;
+  padding: 0 0.42rem;
+}
+
+.new-theme-apikey-page-btn:hover:not(:disabled):not(.active) {
+  border-color: #cbd5e1;
+  color: #0f172a;
+  background: #f1f5f9;
+}
+
+.new-theme-apikey-page-btn.active {
+  border-color: #2563eb;
+  color: #ffffff;
+  background: #2563eb;
+  font-weight: 600;
+}
+
+.new-theme-apikey-page-btn:disabled {
+  opacity: 0.48;
+}
+
+.new-theme-apikey-page-ellipsis {
+  padding: 0 0.24rem;
+  color: #94a3b8;
+  font-size: 0.8rem;
 }
 
 .new-theme-api-key-grid {
+  display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.68rem;
 }
 
 .new-theme-api-key-card {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto auto;
-  align-items: center;
-  gap: 0.7rem;
-  padding: 0.76rem 0.82rem;
+  gap: 0.52rem;
+  padding: 0.76rem 0.86rem;
+  border: 1px solid #e2e8f0;
+  border-radius: 0.78rem;
+  background: #ffffff;
+  transition: border-color 0.14s ease, box-shadow 0.14s ease;
 }
 
-.new-theme-api-key-card > div:first-child {
+.new-theme-api-key-card:hover {
+  border-color: #cbd5e1;
+  box-shadow: 0 6px 16px rgba(15, 23, 42, 0.04);
+}
+
+.new-theme-api-key-card-top {
   display: grid;
   gap: 0.26rem;
   min-width: 0;
 }
 
-.new-theme-api-key-card span,
-.new-theme-api-key-card small {
-  overflow: hidden;
-  color: #64748b;
-  font-size: 0.72rem;
-  font-weight: 750;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.new-theme-api-key-card strong {
-  overflow: hidden;
-  color: #0f172a;
-  font-size: 0.9rem;
-  font-weight: 850;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.new-theme-api-key-card > div:first-child small {
-  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-  font-size: 0.78rem;
-}
-
-.new-theme-api-key-meta {
-  display: grid;
-  justify-items: end;
-  gap: 0.18rem;
-  min-width: 5.5rem;
-}
-
-.new-theme-compat-intro {
-  margin: -0.2rem 0 0;
-  color: #475569;
-  font-size: 0.82rem;
-  font-weight: 700;
-  line-height: 1.58;
-}
-
-.new-theme-compat-card,
-.new-theme-key-card {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
+.new-theme-api-key-card-title {
+  display: flex;
   align-items: center;
-  gap: 0.8rem;
-  padding: 0.76rem 0.82rem;
-}
-
-.new-theme-compat-card div,
-.new-theme-key-card div {
-  display: grid;
-  gap: 0.28rem;
+  justify-content: space-between;
+  gap: 0.5rem;
   min-width: 0;
 }
 
-.new-theme-compat-card span,
-.new-theme-key-card span {
-  color: #64748b;
-  font-size: 0.76rem;
-  font-weight: 850;
-}
-
-.new-theme-compat-card strong,
-.new-theme-key-card strong {
+.new-theme-api-key-card-title strong {
   overflow: hidden;
   color: #0f172a;
-  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-  font-size: 0.86rem;
-  font-weight: 850;
+  font-size: 0.875rem;
+  font-weight: 600;
+  line-height: 1.35;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.new-theme-compat-card small,
-.new-theme-key-card small {
-  overflow: hidden;
-  color: #64748b;
+.new-theme-api-key-status {
+  flex: 0 0 auto;
+  padding: 0.12rem 0.52rem;
+  border-radius: 999px;
+  color: #475569;
+  background: #e2e8f0;
   font-size: 0.72rem;
-  font-weight: 650;
+  font-weight: 500;
+}
+
+.new-theme-api-key-status.active {
+  color: #047857;
+  background: rgba(16, 185, 129, 0.14);
+}
+
+.new-theme-api-key-group-tag {
+  overflow: hidden;
+  color: #475569;
+  font-size: 0.76rem;
+  font-weight: 400;
+  line-height: 1.4;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.new-theme-key-grid {
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+.new-theme-api-key-secret-box {
+  padding: 0.48rem 0.66rem;
+  border: 1px solid #e2e8f0;
+  border-radius: 0.56rem;
+  background: #f8fafc;
+}
+
+.new-theme-api-key-secret-box code {
+  display: block;
+  overflow: hidden;
+  color: #0f172a;
+  font-family: "Cascadia Mono", "JetBrains Mono", "Consolas", ui-monospace, SFMono-Regular, monospace;
+  font-size: 0.8125rem;
+  font-weight: 500;
+  line-height: 1.45;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  user-select: text;
+}
+
+.new-theme-api-key-card-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+}
+
+.new-theme-api-key-card-foot small {
+  color: #64748b;
+  font-size: 0.75rem;
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
 }
 
 .new-theme-key-actions {
   display: inline-flex;
   align-items: center;
-  justify-content: flex-end;
-  gap: 0.42rem;
+  gap: 0.36rem;
+  flex: 0 0 auto;
 }
 
-.new-theme-key-card .new-theme-key-actions button:first-child {
-  width: 1.9rem;
-  padding: 0;
-  color: #64748b;
-}
-
-.new-theme-api-key-card .new-theme-key-actions {
-  display: grid;
-  grid-template-columns: 1fr;
-  justify-items: stretch;
-  min-width: 4.75rem;
-}
-
-.new-theme-api-key-card .new-theme-key-actions button {
+.new-theme-apikey-btn {
+  display: inline-flex;
+  align-items: center;
   justify-content: center;
-  min-height: 1.9rem;
+  gap: 0.32rem;
+  min-height: 1.88rem;
+  padding: 0 0.64rem;
+  border: 1px solid #d5dfec;
+  border-radius: 0.52rem;
+  color: #334155;
+  background: #ffffff;
+  font-size: 0.78rem;
+  font-weight: 500;
+  white-space: nowrap;
+  transition: border-color 0.14s ease, background-color 0.14s ease, color 0.14s ease;
 }
 
-.new-theme-api-key-card .new-theme-key-actions button.danger {
+.new-theme-apikey-btn.is-icon {
+  width: 1.92rem;
+  padding: 0;
+}
+
+.new-theme-apikey-btn:hover:not(:disabled) {
+  border-color: #cbd5e1;
+  color: #0f172a;
+  background: #f1f5f9;
+}
+
+.new-theme-apikey-btn.is-copy:hover:not(:disabled) {
+  border-color: rgba(37, 99, 235, 0.42);
+  color: #1d4ed8;
+  background: rgba(37, 99, 235, 0.06);
+}
+
+.new-theme-apikey-btn.danger {
   border-color: #fecaca;
   color: #b91c1c;
   background: #fff1f2;
 }
 
-.new-theme-api-key-card .new-theme-key-actions button.danger:hover {
+.new-theme-apikey-btn.danger:hover:not(:disabled) {
   border-color: #fca5a5;
   color: #991b1b;
   background: #fee2e2;
+}
+
+.new-theme-apikey-empty {
+  display: grid;
+  justify-items: center;
+  gap: 0.36rem;
+  padding: 2.2rem 1rem;
+  border: 1px dashed #cbd5e1;
+  border-radius: 0.76rem;
+  color: #475569;
+  background: #ffffff;
+  text-align: center;
+}
+
+.new-theme-apikey-empty svg {
+  color: #3b82f6;
+}
+
+.new-theme-apikey-empty strong {
+  color: #0f172a;
+  font-size: 0.875rem;
+  font-weight: 600;
+}
+
+.new-theme-apikey-empty span {
+  max-width: 28rem;
+  font-size: 0.8rem;
+  line-height: 1.55;
+}
+
+.new-theme-apikey-defaults {
+  display: grid;
+  gap: 0.6rem;
+  padding-top: 0.78rem;
+  border-top: 1px solid #e8edf5;
+}
+
+.new-theme-apikey-defaults-head,
+.new-theme-apikey-subhead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.6rem;
+  flex-wrap: wrap;
+}
+
+.new-theme-apikey-defaults-head > div,
+.new-theme-apikey-subhead {
+  display: flex;
+  align-items: baseline;
+  gap: 0.55rem;
+}
+
+.new-theme-apikey-defaults-head strong,
+.new-theme-apikey-subhead strong {
+  color: #0f172a;
+  font-size: 0.875rem;
+  font-weight: 600;
+}
+
+.new-theme-apikey-defaults-head span,
+.new-theme-apikey-subhead span {
+  color: #475569;
+  font-size: 0.78rem;
+  font-weight: 400;
+}
+
+.new-theme-key-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0.6rem;
+}
+
+.new-theme-key-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.58rem;
+  padding: 0.7rem 0.78rem;
+  border: 1px solid #e2e8f0;
+  border-radius: 0.74rem;
+  background: #f8fafc;
+  min-width: 0;
+}
+
+.new-theme-key-card-copy {
+  display: grid;
+  gap: 0.28rem;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.new-theme-key-card-label {
+  display: flex;
+  align-items: center;
+  gap: 0.42rem;
+  min-width: 0;
+}
+
+.new-theme-key-card-label span {
+  overflow: hidden;
+  color: #334155;
+  font-size: 0.78rem;
+  font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.new-theme-key-card-label em {
+  flex: 0 0 auto;
+  padding: 0.08rem 0.42rem;
+  border-radius: 999px;
+  color: #475569;
+  background: #e2e8f0;
+  font-size: 0.7rem;
+  font-style: normal;
+  font-weight: 500;
+}
+
+.new-theme-key-card-label em.ready {
+  color: #047857;
+  background: rgba(16, 185, 129, 0.14);
+}
+
+.new-theme-key-card-copy code {
+  overflow: hidden;
+  color: #0f172a;
+  font-family: "Cascadia Mono", "JetBrains Mono", "Consolas", ui-monospace, SFMono-Regular, monospace;
+  font-size: 0.8rem;
+  font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  user-select: text;
+}
+
+.new-theme-apikey-sample-picker {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.46rem;
+  padding: 0.22rem 0.28rem 0.22rem 0.68rem;
+  border: 1px solid #dbe3ee;
+  border-radius: 0.64rem;
+  background: #f8fafc;
+}
+
+.new-theme-apikey-sample-picker > span {
+  color: #475569;
+  font-size: 0.78rem;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.new-theme-apikey-sample-picker select {
+  max-width: 15.5rem;
+  min-height: 1.88rem;
+  border: 1px solid #d5dfec;
+  border-radius: 0.48rem;
+  padding: 0 0.58rem;
+  color: #0f172a;
+  background: #ffffff;
+  font-size: 0.78rem;
+  font-weight: 500;
+}
+
+.new-theme-apikey-steps {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  border: 1px solid #e2e8f0;
+  border-radius: 0.78rem;
+  background: rgba(248, 250, 252, 0.86);
+  list-style: none;
+}
+
+.new-theme-apikey-steps li {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.62rem;
+  padding: 0.76rem 0.92rem;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+}
+
+.new-theme-apikey-steps li + li {
+  border-left: 1px solid #e2e8f0;
+}
+
+.new-theme-apikey-step-num {
+  display: grid;
+  place-items: center;
+  flex: 0 0 auto;
+  width: 1.56rem;
+  height: 1.56rem;
+  margin-top: 0.04rem;
+  border-radius: 999px;
+  color: var(--step-accent);
+  background: var(--step-accent-soft);
+  font-size: 0.76rem;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.new-theme-apikey-steps strong {
+  display: block;
+  margin-bottom: 0.18rem;
+  color: #0f172a;
+  font-size: 0.85rem;
+  font-weight: 600;
+  line-height: 1.35;
+}
+
+.new-theme-apikey-steps p {
+  margin: 0;
+  color: #475569;
+  font-size: 0.78rem;
+  font-weight: 400;
+  line-height: 1.55;
+}
+
+.new-theme-apikey-steps code,
+.new-theme-apikey-tips code {
+  padding: 0.06rem 0.34rem;
+  border-radius: 0.34rem;
+  color: var(--step-accent);
+  background: var(--step-accent-soft);
+  font-family: "Cascadia Mono", "JetBrains Mono", "Consolas", ui-monospace, SFMono-Regular, monospace;
+  font-size: 0.76rem;
+  font-weight: 500;
+}
+
+.new-theme-apikey-tabs-wrap {
+  display: grid;
+  gap: 0.72rem;
+}
+
+.new-theme-apikey-tabs-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+}
+
+.new-theme-apikey-tablist {
+  display: inline-flex;
+  align-items: center;
+  width: fit-content;
+  max-width: 100%;
+  gap: 0.18rem;
+  overflow-x: auto;
+  padding: 0.22rem;
+  border: 1px solid #dbe3ef;
+  border-radius: 0.68rem;
+  background: #eef2f7;
+  scrollbar-width: thin;
+}
+
+.new-theme-apikey-tablist [role="tab"] {
+  position: relative;
+  flex: none;
+  min-height: 2rem;
+  padding: 0 0.88rem;
+  border: 0;
+  border-radius: 0.52rem;
+  color: #475569;
+  background: transparent;
+  font-size: 0.8125rem;
+  font-weight: 500;
+  white-space: nowrap;
+  transition: color 0.14s ease, background-color 0.14s ease, box-shadow 0.14s ease;
+}
+
+.new-theme-apikey-tablist [role="tab"]:hover:not([aria-selected="true"]) {
+  color: #0f172a;
+  background: rgba(255, 255, 255, 0.65);
+}
+
+.new-theme-apikey-tablist [role="tab"][aria-selected="true"] {
+  color: var(--step-accent);
+  background: #ffffff;
+  font-weight: 600;
+  box-shadow: 0 1px 4px rgba(15, 23, 42, 0.1);
+}
+
+.new-theme-apikey-tab-hint {
+  margin: 0;
+  color: #64748b;
+  font-size: 0.78rem;
+  font-weight: 400;
+  line-height: 1.5;
+}
+
+.new-theme-apikey-tabpanel-inner {
+  display: grid;
+  grid-template-columns: minmax(0, 1.12fr) minmax(0, 0.88fr);
+  gap: 0.76rem;
+  align-items: stretch;
+}
+
+.new-theme-apikey-tabpanel-inner.is-two-col {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.new-theme-apikey-field-table {
+  display: grid;
+  align-content: start;
+  gap: 0;
+  overflow: hidden;
+  border: 1px solid #e2e8f0;
+  border-radius: 0.78rem;
+  background: rgba(248, 250, 252, 0.88);
+}
+
+.new-theme-apikey-field-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.72rem;
+  padding: 0.74rem 0.88rem;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+}
+
+.new-theme-apikey-field-row + .new-theme-apikey-field-row {
+  border-top: 1px solid #e2e8f0;
+}
+
+.new-theme-apikey-field-copy {
+  display: grid;
+  gap: 0.2rem;
+  min-width: 0;
+}
+
+.new-theme-apikey-field-copy span {
+  color: #475569;
+  font-size: 0.76rem;
+  font-weight: 500;
+}
+
+.new-theme-apikey-field-copy code {
+  overflow: hidden;
+  color: #0f172a;
+  font-family: "Cascadia Mono", "JetBrains Mono", "Consolas", ui-monospace, SFMono-Regular, monospace;
+  font-size: 0.84rem;
+  font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  user-select: text;
+}
+
+.new-theme-apikey-field-copy small {
+  color: #64748b;
+  font-size: 0.76rem;
+  font-weight: 400;
+  line-height: 1.48;
+}
+
+.new-theme-apikey-code-card {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  min-width: 0;
+  overflow: hidden;
+  border: 1px solid #1e293b;
+  border-radius: 0.78rem;
+  background: #0d131f;
+}
+
+.new-theme-apikey-code-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  padding: 0.52rem 0.8rem;
+  border-bottom: 1px solid #1e293b;
+  background: #131b2b;
+}
+
+.new-theme-apikey-code-head span {
+  color: #cbd5e1;
+  font-size: 0.78rem;
+  font-weight: 500;
+}
+
+.new-theme-apikey-code-copy {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.32rem;
+  min-height: 1.74rem;
+  padding: 0 0.58rem;
+  border: 1px solid #334155;
+  border-radius: 0.48rem;
+  color: #e2e8f0;
+  background: #1e293b;
+  font-size: 0.75rem;
+  font-weight: 500;
+  transition: border-color 0.14s ease, background-color 0.14s ease;
+}
+
+.new-theme-apikey-code-copy:hover {
+  border-color: #60a5fa;
+  color: #ffffff;
+  background: #24334a;
+}
+
+.new-theme-apikey-code-card pre {
+  margin: 0;
+  padding: 0.82rem 0.9rem;
+  overflow-x: auto;
+  color: #e2e8f0;
+  font-family: "Cascadia Mono", "JetBrains Mono", "Consolas", ui-monospace, SFMono-Regular, monospace;
+  font-size: 0.8rem;
+  font-weight: 400;
+  line-height: 1.68;
+  user-select: text;
+  color-scheme: dark;
+}
+
+.new-theme-apikey-tips {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.58rem;
+  padding: 0.68rem 0.86rem;
+  border: 1px solid var(--step-accent-border);
+  border-radius: 0.74rem;
+  color: #334155;
+  background: var(--step-accent-soft);
+}
+
+.new-theme-apikey-tips svg {
+  flex: 0 0 auto;
+  margin-top: 0.16rem;
+  color: var(--step-accent);
+}
+
+.new-theme-apikey-tips-list {
+  display: grid;
+  gap: 0.24rem;
+  font-size: 0.78rem;
+  font-weight: 400;
+  line-height: 1.56;
+}
+
+.new-theme-apikey-tips-list strong {
+  color: #0f172a;
+  font-weight: 600;
+}
+
+.new-theme-compat-list {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.7rem;
+}
+
+.new-theme-compat-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 0.84rem 0.94rem;
+  border: 1px solid #e2e8f0;
+  border-radius: 0.82rem;
+  background: rgba(248, 250, 252, 0.9);
+  min-width: 0;
+  transition: border-color 0.14s ease, background-color 0.14s ease, transform 0.14s ease;
+}
+
+.new-theme-compat-card.is-main-domain {
+  border-color: rgba(16, 185, 129, 0.34);
+  background:
+    radial-gradient(circle at 0% 0%, rgba(16, 185, 129, 0.13), transparent 56%),
+    rgba(255, 255, 255, 0.94);
+}
+
+.new-theme-compat-card.is-backup-domain {
+  border-color: rgba(14, 165, 233, 0.3);
+  background:
+    radial-gradient(circle at 0% 0%, rgba(14, 165, 233, 0.11), transparent 56%),
+    rgba(255, 255, 255, 0.94);
+}
+
+.new-theme-compat-card:hover {
+  border-color: #cbd5e1;
+}
+
+.new-theme-apikey-endpoint-table {
+  display: grid;
+  overflow: hidden;
+  border: 1px solid #e2e8f0;
+  border-radius: 0.82rem;
+  background: rgba(248, 250, 252, 0.85);
+}
+
+.new-theme-apikey-endpoint-table-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.6rem;
+  padding: 0.58rem 0.92rem;
+  border-bottom: 1px solid #e2e8f0;
+  background: rgba(255, 255, 255, 0.82);
+  flex-wrap: wrap;
+}
+
+.new-theme-apikey-endpoint-table-head strong {
+  color: #0f172a;
+  font-size: 0.82rem;
+  font-weight: 600;
+}
+
+.new-theme-apikey-endpoint-table-head span {
+  color: #64748b;
+  font-size: 0.76rem;
+  font-weight: 400;
+}
+
+.new-theme-apikey-endpoint-rows {
+  display: grid;
+}
+
+.new-theme-apikey-endpoint-row {
+  display: grid;
+  grid-template-columns: minmax(13.5rem, 1fr) minmax(0, 1.35fr) auto;
+  align-items: center;
+  gap: 0.78rem;
+  padding: 0.66rem 0.92rem;
+  transition: background-color 0.14s ease;
+}
+
+.new-theme-apikey-endpoint-row + .new-theme-apikey-endpoint-row {
+  border-top: 1px solid #e2e8f0;
+}
+
+.new-theme-apikey-endpoint-row:hover {
+  background: rgba(255, 255, 255, 0.75);
+}
+
+.new-theme-apikey-endpoint-meta {
+  display: grid;
+  gap: 0.16rem;
+  min-width: 0;
+}
+
+.new-theme-apikey-endpoint-meta small {
+  overflow: hidden;
+  color: #64748b;
+  font-size: 0.74rem;
+  font-weight: 400;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.new-theme-apikey-endpoint-row > code {
+  overflow: hidden;
+  padding: 0.34rem 0.58rem;
+  border: 1px solid #e2e8f0;
+  border-radius: 0.5rem;
+  color: #0f172a;
+  background: #ffffff;
+  font-family: "Cascadia Mono", "JetBrains Mono", "Consolas", ui-monospace, SFMono-Regular, monospace;
+  font-size: 0.8rem;
+  font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  user-select: text;
+}
+
+.new-theme-compat-card-copy {
+  display: grid;
+  gap: 0.26rem;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.new-theme-compat-card-head {
+  display: flex;
+  align-items: center;
+  gap: 0.46rem;
+  min-width: 0;
+}
+
+.new-theme-compat-card-head span {
+  color: #334155;
+  font-size: 0.8125rem;
+  font-weight: 600;
+}
+
+.new-theme-compat-card-head em {
+  padding: 0.08rem 0.48rem;
+  border-radius: 999px;
+  font-size: 0.72rem;
+  font-style: normal;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.new-theme-compat-card-head em.is-primary {
+  color: #1d4ed8;
+  background: rgba(37, 99, 235, 0.12);
+}
+
+.new-theme-compat-card-head em.is-accent {
+  color: #6d28d9;
+  background: rgba(124, 58, 237, 0.12);
+}
+
+.new-theme-compat-card-head em.is-teal {
+  color: #0f766e;
+  background: rgba(13, 148, 136, 0.12);
+}
+
+.new-theme-compat-card-head em.is-success {
+  color: #047857;
+  background: rgba(16, 185, 129, 0.14);
+}
+
+.new-theme-compat-card-head em.is-neutral {
+  color: #475569;
+  background: #e2e8f0;
+}
+
+.new-theme-compat-card-copy code {
+  overflow: hidden;
+  color: #0f172a;
+  font-family: "Cascadia Mono", "JetBrains Mono", "Consolas", ui-monospace, SFMono-Regular, monospace;
+  font-size: 0.84rem;
+  font-weight: 500;
+  line-height: 1.45;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  user-select: text;
+}
+
+.new-theme-compat-card-copy small {
+  overflow: hidden;
+  color: #475569;
+  font-size: 0.76rem;
+  font-weight: 400;
+  line-height: 1.45;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .new-theme-redeem-card,
@@ -36194,7 +39049,7 @@ button.new-theme-sms-table-row:hover:not(:disabled) {
 .mode-dark .new-theme-account-list-panel,
 .mode-dark .new-theme-account-detail-panel,
 .mode-dark .new-theme-page-head,
-.mode-dark .new-theme-image2-path-bar,
+.mode-dark .new-theme-image2-toolbar,
 .mode-dark .new-theme-image2-control-panel,
 .mode-dark .new-theme-image2-preview-panel,
 .mode-dark .new-theme-sms-project-tabs,
@@ -36202,10 +39057,8 @@ button.new-theme-sms-table-row:hover:not(:disabled) {
 .mode-dark .new-theme-sms-receive-panel,
 .mode-dark .new-theme-sms-history-panel,
 .mode-dark .new-theme-table-panel,
-.mode-dark .new-theme-api-key-create,
-.mode-dark .new-theme-api-key-card,
-.mode-dark .new-theme-compat-card,
-.mode-dark .new-theme-key-card,
+.mode-dark .new-theme-apikey-hero,
+.mode-dark .new-theme-apikey-panel,
 .mode-dark .new-theme-redeem-card,
 .mode-dark .new-theme-recharge-card,
 .mode-dark .new-theme-tutorial-intro,
@@ -36944,174 +39797,365 @@ button.new-theme-sms-table-row:hover:not(:disabled) {
   color: #f8fafc;
 }
 
-.mode-dark .new-theme-image2-path-bar button,
-.mode-dark .new-theme-image2-reference-head button,
-.mode-dark .new-theme-image2-upload,
-.mode-dark .new-theme-image2-size-trigger,
-.mode-dark .new-theme-image2-count-buttons button {
-  border-color: #30394a;
-  color: #f8fafc;
-  background: #171f2b;
+.mode-dark .new-theme-image2-toolbar,
+.mode-dark .new-theme-image2-control-panel,
+.mode-dark .new-theme-image2-preview-panel {
+  border-color: #252f3f;
+  background: #131924;
+  box-shadow: 0 14px 32px rgba(0, 0, 0, 0.26);
 }
 
-.mode-dark .new-theme-image2-path-bar button:hover:not(:disabled),
-.mode-dark .new-theme-image2-reference-head button:hover,
-.mode-dark .new-theme-image2-upload:hover:not(:disabled),
-.mode-dark .new-theme-image2-size-trigger:hover,
-.mode-dark .new-theme-image2-count-buttons button:hover {
-  background: #202938;
+.mode-dark .new-theme-image2-brand {
+  border-right-color: #253042;
 }
 
-.mode-dark .new-theme-image2-path-bar strong,
-.mode-dark .new-theme-image2-mode-grid button span,
-.mode-dark .new-theme-image2-size-trigger strong,
-.mode-dark .new-theme-image2-size-grid button span,
-.mode-dark .new-theme-image2-preview-head strong,
+.mode-dark .new-theme-image2-brand-icon {
+  border-color: rgba(96, 165, 250, 0.28);
+  color: #60a5fa;
+  background: linear-gradient(135deg, rgba(59, 130, 246, 0.2), rgba(37, 99, 235, 0.08));
+}
+
+.mode-dark .new-theme-image2-brand-copy strong,
+.mode-dark .new-theme-image2-path-text strong,
+.mode-dark .new-theme-image2-mode-copy strong,
+.mode-dark .new-theme-image2-size-copy strong,
+.mode-dark .new-theme-image2-size-card-copy strong,
+.mode-dark .new-theme-image2-preview-title strong,
 .mode-dark .new-theme-image2-empty strong {
-  color: #f8fafc;
+  color: #f1f5f9;
 }
 
-.mode-dark .new-theme-image2-path-bar strong.muted,
-.mode-dark .new-theme-image2-path-bar span,
-.mode-dark .new-theme-image2-section-head span,
-.mode-dark .new-theme-image2-reference-head span,
-.mode-dark .new-theme-image2-field span,
-.mode-dark .new-theme-image2-count-field span,
-.mode-dark .new-theme-image2-option-field span,
-.mode-dark .new-theme-image2-option-grid span,
-.mode-dark .new-theme-image2-preview-head span,
-.mode-dark .new-theme-image2-section-head small,
-.mode-dark .new-theme-image2-preview-head small,
-.mode-dark .new-theme-image2-mode-grid button small,
-.mode-dark .new-theme-image2-option-grid small,
-.mode-dark .new-theme-image2-size-trigger small,
-.mode-dark .new-theme-image2-size-trigger svg,
-.mode-dark .new-theme-image2-size-grid button small,
+.mode-dark .new-theme-image2-brand-copy span,
+.mode-dark .new-theme-image2-path-icon,
+.mode-dark .new-theme-image2-path-text span,
+.mode-dark .new-theme-image2-path-text strong.muted,
+.mode-dark .new-theme-image2-model-picker > span,
+.mode-dark .new-theme-image2-field-label,
+.mode-dark .new-theme-image2-char-count,
+.mode-dark .new-theme-image2-mode-copy small,
+.mode-dark .new-theme-image2-size-copy small,
+.mode-dark .new-theme-image2-size-chevron,
+.mode-dark .new-theme-image2-size-card-copy small,
+.mode-dark .new-theme-image2-number-wrap span,
+.mode-dark .new-theme-image2-number-field small,
+.mode-dark .new-theme-image2-count-label,
 .mode-dark .new-theme-image2-reference-grid figcaption,
 .mode-dark .new-theme-image2-empty,
 .mode-dark .new-theme-image2-empty span,
 .mode-dark .new-theme-image2-result-meta,
-.mode-dark .new-theme-image2-format-note {
-  color: #a8b3c2;
+.mode-dark .new-theme-image2-original-meta {
+  color: #94a3b8;
 }
 
-.mode-dark .new-theme-image2-mode-grid button,
-.mode-dark .new-theme-image2-field textarea,
-.mode-dark .new-theme-image2-option-grid select,
-.mode-dark .new-theme-image2-option-grid input,
-.mode-dark .new-theme-image2-size-grid button {
-  border-color: #2b3442;
-  color: #f8fafc;
-  background: #111823;
+.mode-dark .new-theme-image2-path-pill,
+.mode-dark .new-theme-image2-model-picker,
+.mode-dark .new-theme-image2-key-badge,
+.mode-dark .new-theme-image2-reference-block,
+.mode-dark .new-theme-image2-prompt-box,
+.mode-dark .new-theme-image2-size-trigger,
+.mode-dark .new-theme-image2-number-wrap {
+  border-color: #263144;
+  background: #0d131d;
 }
 
-.mode-dark .new-theme-image2-mode-grid button:hover,
-.mode-dark .new-theme-image2-mode-grid button.active,
-.mode-dark .new-theme-image2-size-grid button:hover,
-.mode-dark .new-theme-image2-size-grid button.active {
-  border-color: rgba(96, 165, 250, 0.48);
-  background: linear-gradient(180deg, #1b2a42 0%, #121a26 100%);
+.mode-dark .new-theme-image2-path-btn,
+.mode-dark .new-theme-image2-clear-btn {
+  border-color: #303d52;
+  color: #e2e8f0;
+  background: #172030;
 }
 
-.mode-dark .new-theme-image2-count-buttons button.active {
-  border-color: #ffffff;
-  color: #1d4ed8;
-  background: #ffffff;
-}
-
-.mode-dark .new-theme-image2-generate-combo {
-  border-color: rgba(96, 165, 250, 0.72);
-  background: linear-gradient(135deg, #2563eb, #0891b2);
-  box-shadow: 0 14px 28px rgba(0, 0, 0, 0.24);
-}
-
-.mode-dark .new-theme-image2-generate-main,
-.mode-dark .new-theme-image2-count-inline {
+.mode-dark .new-theme-image2-path-btn:hover:not(:disabled),
+.mode-dark .new-theme-image2-clear-btn:hover {
+  border-color: #3f4f69;
   color: #ffffff;
+  background: #1f2b3f;
 }
 
+.mode-dark .new-theme-image2-key-badge {
+  color: #94a3b8;
+}
+
+.mode-dark .new-theme-image2-key-badge.ready {
+  border-color: rgba(16, 185, 129, 0.3);
+  color: #6ee7b7;
+  background: rgba(16, 185, 129, 0.1);
+}
+
+.mode-dark .new-theme-image2-control-body {
+  color-scheme: dark;
+}
+
+.mode-dark .new-theme-image2-format-tabs,
+.mode-dark .new-theme-image2-segmented,
+.mode-dark .new-theme-image2-count-dock {
+  border-color: #242f40;
+  background: #0c111b;
+}
+
+.mode-dark .new-theme-image2-format-tabs button,
+.mode-dark .new-theme-image2-segmented button,
 .mode-dark .new-theme-image2-count-buttons button {
-  border-color: rgba(255, 255, 255, 0.26);
-  color: #dbeafe;
-  background: rgba(15, 23, 42, 0.16);
+  color: #94a3b8;
 }
 
-.mode-dark .new-theme-image2-count-buttons button:hover {
-  color: #ffffff;
-  background: rgba(255, 255, 255, 0.24);
+.mode-dark .new-theme-image2-format-tabs button:hover:not(:disabled):not(.active),
+.mode-dark .new-theme-image2-segmented button:hover:not(:disabled):not(.active),
+.mode-dark .new-theme-image2-count-buttons button:hover:not(:disabled):not(.active) {
+  color: #e2e8f0;
+  background: rgba(255, 255, 255, 0.05);
 }
 
-.mode-dark .new-theme-image2-count-buttons button.active:hover {
-  color: #1d4ed8;
-  background: #ffffff;
+.mode-dark .new-theme-image2-format-tabs button.active,
+.mode-dark .new-theme-image2-segmented button.active,
+.mode-dark .new-theme-image2-count-buttons button.active {
+  border-color: rgba(96, 165, 250, 0.42);
+  color: #f8fafc;
+  background: #1a2538;
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.28);
 }
 
-.mode-dark .new-theme-image2-size-grid button svg {
+.mode-dark .new-theme-image2-format-tabs button.active svg {
   color: #60a5fa;
 }
 
-.mode-dark .new-theme-image2-field textarea::placeholder {
-  color: #6f7b8d;
+.mode-dark .new-theme-image2-pill-tag {
+  color: #94a3b8;
+  background: rgba(148, 163, 184, 0.14);
 }
 
-.mode-dark .new-theme-image2-reference-grid img,
+.mode-dark .new-theme-image2-format-callout {
+  border-color: rgba(96, 165, 250, 0.26);
+  color: #bfdbfe;
+  background: rgba(59, 130, 246, 0.1);
+}
+
+.mode-dark .new-theme-image2-format-callout svg {
+  color: #60a5fa;
+}
+
+.mode-dark .new-theme-image2-mode-grid button {
+  border-color: #263144;
+  background: #0e1420;
+}
+
+.mode-dark .new-theme-image2-mode-icon,
+.mode-dark .new-theme-image2-aspect-glyph {
+  border-color: #293548;
+  color: #94a3b8;
+  background: #151e2d;
+}
+
+.mode-dark .new-theme-image2-aspect-glyph {
+  color: #60a5fa;
+}
+
+.mode-dark .new-theme-image2-aspect-glyph i {
+  border-color: #60a5fa;
+  background: rgba(96, 165, 250, 0.18);
+}
+
+.mode-dark .new-theme-image2-mode-grid button:hover:not(:disabled) {
+  border-color: #36455d;
+  background: #131b29;
+}
+
+.mode-dark .new-theme-image2-mode-grid button.active {
+  border-color: rgba(96, 165, 250, 0.56);
+  background: linear-gradient(180deg, rgba(59, 130, 246, 0.16) 0%, #121a28 100%);
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.24);
+}
+
+.mode-dark .new-theme-image2-mode-grid button.active .new-theme-image2-mode-icon {
+  border-color: rgba(96, 165, 250, 0.36);
+  color: #60a5fa;
+  background: rgba(59, 130, 246, 0.18);
+}
+
+.mode-dark .new-theme-image2-field-label em {
+  color: #93c5fd;
+  background: rgba(59, 130, 246, 0.18);
+}
+
+.mode-dark .new-theme-image2-upload {
+  border-color: rgba(96, 165, 250, 0.38);
+  color: #93c5fd;
+  background: rgba(59, 130, 246, 0.07);
+}
+
+.mode-dark .new-theme-image2-upload:hover:not(:disabled) {
+  border-color: rgba(96, 165, 250, 0.7);
+  background: rgba(59, 130, 246, 0.14);
+}
+
+.mode-dark .new-theme-image2-reference-grid img {
+  border-color: #293548;
+  background: #0b1018;
+}
+
+.mode-dark .new-theme-image2-reference-grid figure > button {
+  border-color: rgba(148, 163, 184, 0.28);
+  color: #f8fafc;
+  background: rgba(15, 23, 42, 0.86);
+}
+
+.mode-dark .new-theme-image2-prompt-box:focus-within,
+.mode-dark .new-theme-image2-number-wrap:focus-within {
+  border-color: rgba(96, 165, 250, 0.65);
+  background: #0f1623;
+  box-shadow: 0 0 0 3px rgba(59, 130, 246, 0.18);
+}
+
+.mode-dark .new-theme-image2-prompt-box textarea,
+.mode-dark .new-theme-image2-number-wrap input {
+  color: #f1f5f9;
+  color-scheme: dark;
+}
+
+.mode-dark .new-theme-image2-prompt-box textarea::placeholder {
+  color: #64748b;
+}
+
+.mode-dark .new-theme-image2-size-trigger:hover:not(:disabled) {
+  border-color: rgba(96, 165, 250, 0.5);
+  background: #131c2b;
+}
+
+.mode-dark .new-theme-image2-format-note {
+  color: #94a3b8;
+  background: #0e141f;
+}
+
+.mode-dark .new-theme-image2-format-note svg {
+  color: #60a5fa;
+}
+
+.mode-dark .new-theme-image2-feedback-row {
+  border-top-color: #232d3d;
+}
+
+.mode-dark .new-theme-image2-action-footer {
+  border-top-color: #232d3d;
+  background: #101620;
+}
+
+.mode-dark .new-theme-image2-generate-main {
+  border-color: #3b82f6;
+  background: linear-gradient(180deg, #3b82f6 0%, #2563eb 100%);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.22),
+    0 8px 22px rgba(37, 99, 235, 0.34);
+}
+
+.mode-dark .new-theme-image2-stage-dot {
+  background: #475569;
+}
+
+.mode-dark .new-theme-image2-spec-chip {
+  border-color: #263144;
+  color: #94a3b8;
+  background: #0e1420;
+}
+
+.mode-dark .new-theme-image2-counter-chip {
+  color: #93c5fd;
+  background: rgba(59, 130, 246, 0.2);
+}
+
 .mode-dark .new-theme-image2-canvas {
-  border-color: #29313d;
+  border-color: #232d3d;
   background:
-    linear-gradient(45deg, rgba(148, 163, 184, 0.08) 25%, transparent 25%),
-    linear-gradient(-45deg, rgba(148, 163, 184, 0.08) 25%, transparent 25%),
-    linear-gradient(45deg, transparent 75%, rgba(148, 163, 184, 0.08) 75%),
-    linear-gradient(-45deg, transparent 75%, rgba(148, 163, 184, 0.08) 75%),
-    #0d121a;
-  background-position: 0 0, 0 10px, 10px -10px, -10px 0;
-  background-size: 20px 20px;
+    radial-gradient(ellipse 68% 54% at 50% 42%, rgba(59, 130, 246, 0.11), transparent 72%),
+    radial-gradient(circle, rgba(148, 163, 184, 0.12) 1px, transparent 1.15px),
+    #0a0f18;
+  background-size: auto, 22px 22px, auto;
 }
 
-.mode-dark .new-theme-image2-result-preview > span {
-  border-color: rgba(148, 163, 184, 0.38);
-  background: rgba(2, 6, 23, 0.7);
-  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.28);
+.mode-dark .new-theme-image2-canvas img {
+  box-shadow: 0 22px 54px rgba(0, 0, 0, 0.56);
+}
+
+.mode-dark .new-theme-image2-empty-frame {
+  border-color: rgba(96, 165, 250, 0.3);
+  background: linear-gradient(180deg, rgba(22, 31, 46, 0.72) 0%, rgba(12, 18, 28, 0.44) 100%);
+  box-shadow: 0 18px 42px rgba(0, 0, 0, 0.34);
+}
+
+.mode-dark .new-theme-image2-empty-orb {
+  border-color: rgba(96, 165, 250, 0.3);
+  color: #60a5fa;
+  background: linear-gradient(135deg, rgba(59, 130, 246, 0.22), rgba(37, 99, 235, 0.08));
+  box-shadow: 0 10px 26px rgba(37, 99, 235, 0.22);
+}
+
+.mode-dark .new-theme-image2-zoom-hint {
+  border-color: rgba(148, 163, 184, 0.34);
+  background: rgba(2, 6, 23, 0.76);
+  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.34);
 }
 
 .mode-dark .new-theme-image2-generation-loader {
   --path: #60a5fa;
-  --dot: #22d3ee;
-  --fill: rgba(15, 23, 42, 0.82);
-  filter: drop-shadow(0 12px 22px rgba(34, 211, 238, 0.16));
+  --dot: #38bdf8;
+  --fill: rgba(15, 23, 42, 0.88);
+  filter: drop-shadow(0 12px 22px rgba(56, 189, 248, 0.16));
 }
 
 .mode-dark .new-theme-image2-generation-loader::before {
-  box-shadow: 0 0 0 0.28rem rgba(34, 211, 238, 0.16), 0 0 18px rgba(34, 211, 238, 0.34);
+  box-shadow: 0 0 0 0.28rem rgba(56, 189, 248, 0.16), 0 0 18px rgba(56, 189, 248, 0.34);
 }
 
 .mode-dark .new-theme-image2-generation-loader text {
   fill: #e0f2fe;
 }
 
-.mode-dark .new-theme-image2-original-frame {
-  border-color: #29313d;
-  background:
-    linear-gradient(45deg, rgba(148, 163, 184, 0.08) 25%, transparent 25%),
-    linear-gradient(-45deg, rgba(148, 163, 184, 0.08) 25%, transparent 25%),
-    linear-gradient(45deg, transparent 75%, rgba(148, 163, 184, 0.08) 75%),
-    linear-gradient(-45deg, transparent 75%, rgba(148, 163, 184, 0.08) 75%),
-    #0d121a;
-  background-position: 0 0, 0 10px, 10px -10px, -10px 0;
-  background-size: 20px 20px;
+.mode-dark .new-theme-image2-filmstrip button {
+  background: #161f2e;
 }
 
-.mode-dark .new-theme-image2-original-meta {
-  color: #a8b3c2;
+.mode-dark .new-theme-image2-filmstrip button.active {
+  border-color: #60a5fa;
+  box-shadow: 0 0 0 2px rgba(96, 165, 250, 0.26);
+}
+
+.mode-dark .new-theme-image2-size-grid button {
+  border-color: #283346;
+  background: #101723;
+}
+
+.mode-dark .new-theme-image2-size-grid button:hover {
+  border-color: rgba(96, 165, 250, 0.45);
+  background: #152032;
+}
+
+.mode-dark .new-theme-image2-size-grid button.active {
+  border-color: rgba(96, 165, 250, 0.65);
+  background: linear-gradient(180deg, rgba(59, 130, 246, 0.18) 0%, #121b2a 100%);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.3);
+}
+
+.mode-dark .new-theme-image2-size-check {
+  color: #60a5fa;
+}
+
+.mode-dark .new-theme-image2-original-frame {
+  border-color: #263144;
+  background:
+    radial-gradient(circle, rgba(148, 163, 184, 0.12) 1px, transparent 1.15px),
+    #0a0f18;
+  background-size: 22px 22px, auto;
 }
 
 .mode-dark .new-theme-image2-feedback.error {
+  border-color: rgba(248, 113, 113, 0.28);
   color: #fca5a5;
   background: rgba(248, 113, 113, 0.1);
 }
 
 .mode-dark .new-theme-image2-feedback.success {
-  color: #86efac;
-  background: rgba(34, 197, 94, 0.1);
+  border-color: rgba(52, 211, 153, 0.28);
+  color: #6ee7b7;
+  background: rgba(16, 185, 129, 0.1);
 }
 
 .mode-dark .new-theme-pagination {
@@ -37579,6 +40623,396 @@ button.new-theme-sms-table-row:hover:not(:disabled) {
   background: #111823;
 }
 
+.mode-dark .new-theme-apikey-hero {
+  border-color: #293343;
+  background:
+    radial-gradient(circle at 88% 10%, rgba(14, 165, 233, 0.22), transparent 34%),
+    radial-gradient(circle at 8% 0%, rgba(56, 189, 248, 0.14), transparent 32%),
+    linear-gradient(135deg, #16202e 0%, #111824 56%, #0f2023 100%);
+  box-shadow: 0 14px 32px rgba(0, 0, 0, 0.26);
+}
+
+.mode-dark .new-theme-apikey-panel {
+  border-color: #293343;
+  background:
+    radial-gradient(circle at 10% 0%, rgba(14, 165, 233, 0.18), transparent 38%),
+    #141b26;
+  box-shadow: 0 14px 30px rgba(0, 0, 0, 0.24);
+}
+
+.mode-dark .new-theme-apikey-panel.is-step-create {
+  --step-accent: #38bdf8;
+  --step-accent-soft: rgba(14, 165, 233, 0.18);
+  --step-accent-border: rgba(56, 189, 248, 0.34);
+  --step-top-line: linear-gradient(90deg, rgba(56, 189, 248, 0.86) 0%, rgba(14, 165, 233, 0.18) 46%, transparent 78%);
+  background:
+    radial-gradient(circle at 10% 0%, rgba(14, 165, 233, 0.22), transparent 40%),
+    linear-gradient(180deg, #151e2c 0%, #121823 100%);
+}
+
+.mode-dark .new-theme-apikey-panel.is-step-guide {
+  --step-accent: #818cf8;
+  --step-accent-soft: rgba(99, 102, 241, 0.2);
+  --step-accent-border: rgba(129, 140, 248, 0.34);
+  --step-top-line: linear-gradient(90deg, rgba(129, 140, 248, 0.86) 0%, rgba(99, 102, 241, 0.18) 46%, transparent 78%);
+  background:
+    radial-gradient(circle at 10% 0%, rgba(99, 102, 241, 0.22), transparent 40%),
+    linear-gradient(180deg, #161b2c 0%, #121723 100%);
+}
+
+.mode-dark .new-theme-apikey-panel.is-step-endpoints {
+  --step-accent: #2dd4bf;
+  --step-accent-soft: rgba(20, 184, 166, 0.18);
+  --step-accent-border: rgba(45, 212, 191, 0.34);
+  --step-top-line: linear-gradient(90deg, rgba(45, 212, 191, 0.86) 0%, rgba(20, 184, 166, 0.18) 46%, transparent 78%);
+  background:
+    radial-gradient(circle at 10% 0%, rgba(20, 184, 166, 0.22), transparent 40%),
+    linear-gradient(180deg, #122026 0%, #111822 100%);
+}
+
+.mode-dark .new-theme-apikey-panel.is-step-keys {
+  --step-accent: #60a5fa;
+  --step-accent-soft: rgba(59, 130, 246, 0.2);
+  --step-accent-border: rgba(96, 165, 250, 0.34);
+  --step-top-line: linear-gradient(90deg, rgba(96, 165, 250, 0.86) 0%, rgba(59, 130, 246, 0.18) 46%, transparent 78%);
+  background:
+    radial-gradient(circle at 10% 0%, rgba(59, 130, 246, 0.22), transparent 40%),
+    linear-gradient(180deg, #141c2d 0%, #111722 100%);
+}
+
+.mode-dark .new-theme-apikey-hero-icon {
+  border-color: rgba(56, 189, 248, 0.34);
+  color: #38bdf8;
+  background: linear-gradient(135deg, rgba(14, 165, 233, 0.24), rgba(37, 99, 235, 0.1));
+}
+
+.mode-dark .new-theme-apikey-hero-copy h1,
+.mode-dark .new-theme-apikey-section-head h2,
+.mode-dark .new-theme-apikey-window-title strong,
+.mode-dark .new-theme-api-key-card-title strong,
+.mode-dark .new-theme-apikey-empty strong,
+.mode-dark .new-theme-apikey-defaults-head strong,
+.mode-dark .new-theme-apikey-subhead strong,
+.mode-dark .new-theme-apikey-endpoint-table-head strong,
+.mode-dark .new-theme-apikey-endpoint-row > code,
+.mode-dark .new-theme-key-card-copy code,
+.mode-dark .new-theme-apikey-steps strong,
+.mode-dark .new-theme-apikey-field-copy code,
+.mode-dark .new-theme-compat-card-copy code,
+.mode-dark .new-theme-apikey-tips-list strong,
+.mode-dark .new-theme-apikey-created-copy code {
+  color: #f1f5f9;
+}
+
+.mode-dark .new-theme-apikey-hero-copy p,
+.mode-dark .new-theme-apikey-section-head > small,
+.mode-dark .new-theme-api-key-create label span,
+.mode-dark .new-theme-api-key-group-tag,
+.mode-dark .new-theme-api-key-card-foot small,
+.mode-dark .new-theme-apikey-empty,
+.mode-dark .new-theme-apikey-defaults-head span,
+.mode-dark .new-theme-apikey-subhead span,
+.mode-dark .new-theme-apikey-endpoint-table-head span,
+.mode-dark .new-theme-apikey-endpoint-meta small,
+.mode-dark .new-theme-key-card-label span,
+.mode-dark .new-theme-apikey-sample-picker > span,
+.mode-dark .new-theme-apikey-steps p,
+.mode-dark .new-theme-apikey-tab-hint,
+.mode-dark .new-theme-apikey-field-copy span,
+.mode-dark .new-theme-apikey-field-copy small,
+.mode-dark .new-theme-compat-card-head span,
+.mode-dark .new-theme-compat-card-copy small,
+.mode-dark .new-theme-apikey-pager-info,
+.mode-dark .new-theme-apikey-pagesize {
+  color: #94a3b8;
+}
+
+.mode-dark .new-theme-apikey-kicker {
+  color: var(--step-accent);
+}
+
+.mode-dark .new-theme-api-key-create {
+  border-color: transparent;
+  background: transparent;
+}
+
+.mode-dark .new-theme-api-key-create input,
+.mode-dark .new-theme-api-key-create select {
+  border-color: #2f3b4f;
+  background: rgba(13, 19, 30, 0.88);
+}
+
+.mode-dark .new-theme-apikey-stat-pill,
+.mode-dark .new-theme-apikey-window,
+.mode-dark .new-theme-key-card,
+.mode-dark .new-theme-apikey-sample-picker,
+.mode-dark .new-theme-apikey-steps,
+.mode-dark .new-theme-apikey-field-table,
+.mode-dark .new-theme-apikey-endpoint-table,
+.mode-dark .new-theme-compat-card {
+  border-color: #273245;
+  background: rgba(12, 18, 29, 0.78);
+}
+
+.mode-dark .new-theme-apikey-steps li,
+.mode-dark .new-theme-apikey-field-row {
+  border-color: #253042;
+  background: transparent;
+}
+
+.mode-dark .new-theme-apikey-steps li + li {
+  border-left-color: #253042;
+}
+
+.mode-dark .new-theme-apikey-field-row + .new-theme-apikey-field-row,
+.mode-dark .new-theme-apikey-endpoint-row + .new-theme-apikey-endpoint-row {
+  border-top-color: #253042;
+}
+
+.mode-dark .new-theme-apikey-endpoint-table-head {
+  border-bottom-color: #253042;
+  background: rgba(18, 26, 39, 0.84);
+}
+
+.mode-dark .new-theme-apikey-endpoint-row:hover {
+  background: rgba(255, 255, 255, 0.025);
+}
+
+.mode-dark .new-theme-apikey-endpoint-row > code {
+  border-color: #263245;
+  background: #0a0f18;
+}
+
+.mode-dark .new-theme-compat-card.is-main-domain {
+  border-color: rgba(45, 212, 191, 0.34);
+  background:
+    radial-gradient(circle at 0% 0%, rgba(16, 185, 129, 0.18), transparent 58%),
+    rgba(13, 21, 31, 0.88);
+}
+
+.mode-dark .new-theme-compat-card.is-backup-domain {
+  border-color: rgba(56, 189, 248, 0.3);
+  background:
+    radial-gradient(circle at 0% 0%, rgba(14, 165, 233, 0.16), transparent 58%),
+    rgba(13, 20, 32, 0.88);
+}
+
+.mode-dark .new-theme-apikey-window-bar,
+.mode-dark .new-theme-apikey-window-pager {
+  border-color: #242f40;
+  background: #121926;
+}
+
+.mode-dark .new-theme-apikey-window-body {
+  color-scheme: dark;
+}
+
+.mode-dark .new-theme-apikey-count-badge {
+  color: #93c5fd;
+  background: rgba(59, 130, 246, 0.2);
+}
+
+.mode-dark .new-theme-apikey-search {
+  border-color: #2b374b;
+  color: #94a3b8;
+  background: #0b1019;
+}
+
+.mode-dark .new-theme-apikey-search:focus-within {
+  border-color: #60a5fa;
+  background: #0e1420;
+  box-shadow: 0 0 0 3px rgba(59, 130, 246, 0.18);
+}
+
+.mode-dark .new-theme-apikey-search input {
+  color: #f1f5f9;
+}
+
+.mode-dark .new-theme-apikey-search input::placeholder {
+  color: #64748b;
+}
+
+.mode-dark .new-theme-api-key-card,
+.mode-dark .new-theme-apikey-empty {
+  border-color: #253042;
+  background: #131a27;
+}
+
+.mode-dark .new-theme-api-key-card:hover {
+  border-color: #36455d;
+  background: #161f2f;
+}
+
+.mode-dark .new-theme-compat-card.is-main-domain:hover {
+  border-color: rgba(45, 212, 191, 0.54);
+}
+
+.mode-dark .new-theme-compat-card.is-backup-domain:hover {
+  border-color: rgba(56, 189, 248, 0.5);
+}
+
+.mode-dark .new-theme-apikey-created-banner {
+  border-color: rgba(52, 211, 153, 0.3);
+  background: rgba(16, 185, 129, 0.1);
+}
+
+.mode-dark .new-theme-apikey-created-copy svg,
+.mode-dark .new-theme-apikey-created-copy strong {
+  color: #6ee7b7;
+}
+
+.mode-dark .new-theme-apikey-stat-pill {
+  color: #cbd5e1;
+}
+
+.mode-dark .new-theme-apikey-stat-pill.is-clickable:hover {
+  border-color: rgba(96, 165, 250, 0.5);
+  color: #93c5fd;
+  background: rgba(59, 130, 246, 0.14);
+}
+
+.mode-dark .new-theme-apikey-stat-pill.is-node {
+  border-color: rgba(16, 185, 129, 0.32);
+  color: #6ee7b7;
+  background: rgba(16, 185, 129, 0.1);
+}
+
+.mode-dark .new-theme-api-key-secret-box {
+  border-color: #242f40;
+  background: #090e17;
+}
+
+.mode-dark .new-theme-api-key-secret-box code {
+  color: #e2e8f0;
+}
+
+.mode-dark .new-theme-api-key-status,
+.mode-dark .new-theme-key-card-label em,
+.mode-dark .new-theme-compat-card-head em.is-neutral {
+  color: #94a3b8;
+  background: #1e293b;
+}
+
+.mode-dark .new-theme-api-key-status.active,
+.mode-dark .new-theme-key-card-label em.ready,
+.mode-dark .new-theme-compat-card-head em.is-success {
+  color: #6ee7b7;
+  background: rgba(16, 185, 129, 0.16);
+}
+
+.mode-dark .new-theme-compat-card-head em.is-primary {
+  color: #93c5fd;
+  background: rgba(59, 130, 246, 0.2);
+}
+
+.mode-dark .new-theme-compat-card-head em.is-accent {
+  color: #c4b5fd;
+  background: rgba(139, 92, 246, 0.2);
+}
+
+.mode-dark .new-theme-compat-card-head em.is-teal {
+  color: #5eead4;
+  background: rgba(20, 184, 166, 0.18);
+}
+
+.mode-dark .new-theme-apikey-refresh-btn,
+.mode-dark .new-theme-apikey-btn,
+.mode-dark .new-theme-apikey-sample-picker select,
+.mode-dark .new-theme-apikey-pagesize select,
+.mode-dark .new-theme-apikey-page-btn {
+  border-color: #303d52;
+  color: #e2e8f0;
+  background: #172030;
+}
+
+.mode-dark .new-theme-apikey-sample-picker select,
+.mode-dark .new-theme-apikey-pagesize select {
+  color-scheme: dark;
+}
+
+.mode-dark .new-theme-apikey-sample-picker select option,
+.mode-dark .new-theme-apikey-pagesize select option {
+  color: #f8fafc;
+  background: #111823;
+}
+
+.mode-dark .new-theme-apikey-refresh-btn:hover:not(:disabled),
+.mode-dark .new-theme-apikey-btn:hover:not(:disabled),
+.mode-dark .new-theme-apikey-page-btn:hover:not(:disabled):not(.active) {
+  border-color: #41526e;
+  color: #ffffff;
+  background: #1e2a3f;
+}
+
+.mode-dark .new-theme-apikey-page-btn.active {
+  border-color: #3b82f6;
+  color: #ffffff;
+  background: #2563eb;
+}
+
+.mode-dark .new-theme-apikey-btn.is-copy:hover:not(:disabled) {
+  border-color: rgba(96, 165, 250, 0.52);
+  color: #93c5fd;
+  background: rgba(59, 130, 246, 0.14);
+}
+
+.mode-dark .new-theme-apikey-btn.danger {
+  border-color: rgba(248, 113, 113, 0.34);
+  color: #fca5a5;
+  background: rgba(248, 113, 113, 0.1);
+}
+
+.mode-dark .new-theme-apikey-btn.danger:hover:not(:disabled) {
+  border-color: rgba(248, 113, 113, 0.56);
+  color: #fecaca;
+  background: rgba(248, 113, 113, 0.18);
+}
+
+.mode-dark .new-theme-apikey-defaults {
+  border-top-color: #232d3d;
+}
+
+.mode-dark .new-theme-apikey-step-num {
+  color: var(--step-accent);
+  background: var(--step-accent-soft);
+}
+
+.mode-dark .new-theme-apikey-steps code,
+.mode-dark .new-theme-apikey-tips code {
+  color: var(--step-accent);
+  background: var(--step-accent-soft);
+}
+
+.mode-dark .new-theme-apikey-tablist {
+  border-color: #2d384c;
+  background: #0e1420;
+}
+
+.mode-dark .new-theme-apikey-tablist [role="tab"] {
+  color: #94a3b8;
+}
+
+.mode-dark .new-theme-apikey-tablist [role="tab"]:hover:not([aria-selected="true"]) {
+  color: #f1f5f9;
+  background: rgba(255, 255, 255, 0.05);
+}
+
+.mode-dark .new-theme-apikey-tablist [role="tab"][aria-selected="true"] {
+  color: #a5b4fc;
+  background: rgba(99, 102, 241, 0.22);
+  box-shadow: inset 0 0 0 1px rgba(129, 140, 248, 0.34);
+}
+
+.mode-dark .new-theme-apikey-tips {
+  border-color: var(--step-accent-border);
+  color: #cbd5e1;
+  background: rgba(99, 102, 241, 0.1);
+}
+
+.mode-dark .new-theme-apikey-tips svg {
+  color: var(--step-accent);
+}
+
 .mode-dark .new-theme-sms-country-input svg {
   color: #a8b3c2;
 }
@@ -37588,9 +41022,9 @@ button.new-theme-sms-table-row:hover:not(:disabled) {
 }
 
 .mode-dark .new-theme-image2-model-picker select {
-  border-color: #30394a;
+  border-color: #303d52;
   color: #f8fafc;
-  background: #171f2b;
+  background: #172030;
   color-scheme: dark;
 }
 
@@ -37599,14 +41033,33 @@ button.new-theme-sms-table-row:hover:not(:disabled) {
   background: #111823;
 }
 
+@supports (appearance: base-select) {
+  .mode-dark .new-theme-image2-model-picker select::picker(select) {
+    border-color: #303d52;
+    background: #131b28;
+    box-shadow: 0 16px 36px rgba(0, 0, 0, 0.45);
+  }
+
+  .mode-dark .new-theme-image2-model-picker select option {
+    color: #e2e8f0;
+    background: transparent;
+  }
+
+  .mode-dark .new-theme-image2-model-picker select option:hover {
+    background: #1d283a;
+  }
+
+  .mode-dark .new-theme-image2-model-picker select option:checked {
+    color: #93c5fd;
+    background: rgba(59, 130, 246, 0.18);
+  }
+}
+
 .mode-dark .new-theme-page-actions button,
 .mode-dark .new-theme-sms-filter-row button,
 .mode-dark .new-theme-sms-panel-head button,
 .mode-dark .new-theme-sms-number-actions button,
 .mode-dark .new-theme-sms-number-inline-actions button,
-.mode-dark .new-theme-api-key-create button,
-.mode-dark .new-theme-compat-card button,
-.mode-dark .new-theme-key-actions button,
 .mode-dark .new-theme-account-actions button,
 .mode-dark .new-theme-refresh-button,
 .mode-dark .new-theme-copy-icon-button {
@@ -37654,12 +41107,6 @@ button.new-theme-sms-table-row:hover:not(:disabled) {
   box-shadow: 0 18px 36px rgba(14, 165, 233, 0.32);
 }
 
-.mode-dark .new-theme-api-key-card .new-theme-key-actions button.danger {
-  border-color: rgba(248, 113, 113, 0.28);
-  color: #fca5a5;
-  background: rgba(248, 113, 113, 0.1);
-}
-
 .mode-dark .new-theme-about-row button {
   border-color: #30394a;
   color: #f8fafc;
@@ -37672,9 +41119,6 @@ button.new-theme-sms-table-row:hover:not(:disabled) {
 .mode-dark .new-theme-sms-panel-head button:hover,
 .mode-dark .new-theme-sms-number-actions button:hover,
 .mode-dark .new-theme-sms-number-inline-actions button:hover,
-.mode-dark .new-theme-api-key-create button:hover,
-.mode-dark .new-theme-compat-card button:hover,
-.mode-dark .new-theme-key-actions button:hover,
 .mode-dark .new-theme-account-actions button:hover,
 .mode-dark .new-theme-refresh-button:hover,
 .mode-dark .new-theme-copy-icon-button:hover {
@@ -37734,11 +41178,6 @@ button.new-theme-sms-table-row:hover:not(:disabled) {
 }
 
 .mode-dark .new-theme-detail-actions button.danger:hover {
-  background: rgba(248, 113, 113, 0.16);
-}
-
-.mode-dark .new-theme-api-key-card .new-theme-key-actions button.danger:hover {
-  color: #fecaca;
   background: rgba(248, 113, 113, 0.16);
 }
 
@@ -38734,16 +42173,11 @@ button.new-theme-sms-table-row:hover:not(:disabled) {
     width: 100%;
   }
 
-  .new-theme-image2-settings-grid {
-    grid-template-columns: 1fr;
-  }
-
   .new-theme-sms-history-row {
     grid-template-columns: minmax(7rem, 0.8fr) minmax(5.8rem, 0.55fr) minmax(6rem, 0.55fr) minmax(12rem, 1.2fr) minmax(8rem, 0.8fr);
     min-width: 48rem;
   }
 
-  .new-theme-image2-option-grid,
   .new-theme-image2-reference-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
@@ -39119,10 +42553,13 @@ button.new-theme-sms-table-row:hover:not(:disabled) {
   .new-theme-login-grid,
   .new-theme-login-steps,
   .new-theme-image2-workspace,
-  .new-theme-image2-path-bar,
   .new-theme-api-key-create,
   .new-theme-api-key-grid,
   .new-theme-key-grid,
+  .new-theme-apikey-steps,
+  .new-theme-apikey-tabpanel-inner,
+  .new-theme-apikey-tabpanel-inner.is-two-col,
+  .new-theme-compat-list,
   .new-theme-recharge-options,
   .new-theme-invitation-stats,
   .new-theme-invitation-reward-grid {
@@ -39179,10 +42616,52 @@ button.new-theme-sms-table-row:hover:not(:disabled) {
     grid-column: 1 / -1;
   }
 
+  .new-theme-apikey-hero {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+
+  .new-theme-apikey-hero-actions {
+    width: 100%;
+    flex-wrap: wrap;
+  }
+
+  .new-theme-apikey-sample-picker {
+    width: 100%;
+    justify-content: space-between;
+  }
+
+  .new-theme-apikey-sample-picker select {
+    max-width: none;
+    flex: 1 1 auto;
+  }
+
+  .new-theme-apikey-window-tools,
+  .new-theme-apikey-search {
+    width: 100%;
+    min-width: 0;
+  }
+
+  .new-theme-apikey-window-pager {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+
+  .new-theme-apikey-steps li + li {
+    border-left: 0;
+    border-top: 1px solid #e2e8f0;
+  }
+
+  .mode-dark .new-theme-apikey-steps li + li {
+    border-top-color: #253042;
+  }
+
+  .new-theme-apikey-endpoint-row {
+    grid-template-columns: 1fr;
+    gap: 0.45rem;
+  }
+
   .new-theme-redeem-card,
-  .new-theme-api-key-card,
-  .new-theme-compat-card,
-  .new-theme-key-card,
   .new-theme-subscription-panel {
     grid-template-columns: 1fr;
     align-items: stretch;
@@ -39200,23 +42679,47 @@ button.new-theme-sms-table-row:hover:not(:disabled) {
     grid-column: auto;
   }
 
-  .new-theme-image2-page .new-theme-page-head {
-    align-items: flex-start;
-    flex-direction: column;
+  .new-theme-image2-page {
+    flex: 0 0 auto;
+    overflow: visible;
   }
 
-  .new-theme-image2-page .new-theme-page-actions {
-    width: 100%;
-    justify-content: space-between;
+  .new-theme-image2-toolbar {
+    flex-wrap: wrap;
+    gap: 0.52rem;
+  }
+
+  .new-theme-image2-brand {
+    border-right: 0;
+    padding-right: 0;
+  }
+
+  .new-theme-image2-path-pill {
+    order: 3;
+    flex-basis: 100%;
+  }
+
+  .new-theme-image2-toolbar-right {
+    margin-left: auto;
+    flex-wrap: wrap;
   }
 
   .new-theme-image2-model-picker select {
-    width: min(10.8rem, 48vw);
-    min-width: min(10.8rem, 48vw);
+    width: min(9rem, 42vw);
+    min-width: min(9rem, 42vw);
   }
 
-  .new-theme-image2-option-grid,
+  .new-theme-image2-control-panel,
+  .new-theme-image2-preview-panel {
+    overflow: visible;
+  }
+
+  .new-theme-image2-control-body {
+    overflow: visible;
+  }
+
   .new-theme-image2-mode-grid,
+  .new-theme-image2-gif-grid,
   .new-theme-image2-reference-grid {
     grid-template-columns: 1fr;
   }
@@ -39263,19 +42766,13 @@ button.new-theme-sms-table-row:hover:not(:disabled) {
     grid-template-columns: 1fr;
   }
 
-  .new-theme-image2-generate-combo {
-    align-items: stretch;
+  .new-theme-image2-action-footer {
     flex-direction: column;
-  }
-
-  .new-theme-image2-generate-main,
-  .new-theme-image2-count-inline {
-    width: 100%;
-    justify-content: center;
-  }
-
-  .new-theme-image2-path-bar {
     align-items: stretch;
+  }
+
+  .new-theme-image2-count-dock {
+    justify-content: space-between;
   }
 
   .new-theme-image2-canvas {

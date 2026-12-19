@@ -139,6 +139,28 @@ class PhoneRelayTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn(PASSWORD, dump)
         self.assertNotIn('phone-user', dump)
 
+    async def test_desktop_queue_text_route_is_forwarded_through_authenticated_relay(self):
+        device, connector = await self.device()
+        headers = await self.headers(await self.login(device))
+        calls = []
+        connector.gateway.bridge.view = lambda thread, background=False: {
+            'id': thread, 'connected': False, 'desktopQueueAvailable': True}
+        connector.gateway.bridge.enqueue_desktop = lambda thread, text, submission_id: (
+            calls.append((thread, text, submission_id)) or
+            {'status': 'desktop-queued', 'id': submission_id})
+        session_path = self.scope(device) + '/api/sessions/' + THREAD + '?host=local'
+        view = await (await self.client.get(session_path, headers=headers)).json()
+        self.assertTrue(view['desktopQueueAvailable'])
+        body = {'id': '00000000-0000-4000-8000-000000000001', 'text': 'phone queue text'}
+        route = self.scope(device) + '/api/sessions/' + THREAD + '/desktop-queue?host=local'
+        accepted = await self.client.post(route, json=body, headers=headers)
+        self.assertEqual(accepted.status, 200, await accepted.text())
+        self.assertEqual(await accepted.json(), {'status': 'desktop-queued', 'id': body['id']})
+        self.assertEqual(calls, [(THREAD, body['text'], body['id'])])
+        rejected = await self.client.post(route, json=body, headers={**headers, 'X-CSRF-Token': 'invalid'})
+        self.assertEqual(rejected.status, 401)
+        self.assertEqual(len(calls), 1, 'Requests without the phone-session CSRF token must not reach desktop queue')
+
     async def test_prefix_page_assets_and_no_legacy_login_redirect(self):
         device, _ = await self.device()
         response = await self.client.get(self.scope(device) + '/')

@@ -101,6 +101,17 @@ def publish_runtime(root, platform_id):
     return output
 
 
+def desktop_catalog_resources():
+    if 'GAOGE_MOBILE_COMPONENT_MANIFEST_URL' not in os.environ:
+        return []
+    from mobile_component_release import component_base_url
+    base = component_base_url()
+    resource = SOURCE / '.tmp' / 'mobile-component-base.txt'
+    resource.parent.mkdir(parents=True, exist_ok=True)
+    resource.write_bytes(base.encode('utf-8'))
+    return ['--add-data', str(resource) + ':resources']
+
+
 def main():
     import certifi
 
@@ -123,8 +134,10 @@ def main():
                '--add-data', str(SOURCE / 'web') + ':web', '--collect-all', 'aiohttp',
                '--collect-all', 'keyring', '--collect-all', 'paramiko',
                '--add-data', certifi.where() + ':bridge/features/auth',
+               '--add-data', str(ROOT / 'resources/mobile-component-public-key.txt') + ':resources',
                '--add-data', str(SOURCE / 'LICENSE') + ':licenses/codex-mobile-bridge',
                '--add-data', str(SOURCE / 'UPSTREAM.md') + ':licenses/codex-mobile-bridge']
+    command += desktop_catalog_resources()
     for relative in json.loads((SOURCE / 'scripts/gateway-resources.json').read_text(encoding='utf-8')):
         command += ['--add-data', str(SOURCE / relative) + ':' + str(Path(relative).parent)]
     for name in ('certifi', 'aiohttp', 'paramiko', 'keyring', 'cryptography'):

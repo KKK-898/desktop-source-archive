@@ -45,7 +45,7 @@ test('installed API project guard rejects legacy snapshots on the native shared 
     return
   }
 
-  assert.equal(version, '26.1111.21308', 'unreviewed content-owner package')
+  assert.ok(require('./codex-api-split-native-fixture.cjs').contentOwner(version), 'unreviewed content-owner package')
   const { contentOwnerProjectBoundary } = require('./codex-api-project-state-native-fixture.cjs')
   const boundary = contentOwnerProjectBoundary(packagePath, onboarding)
   assert.deepEqual(boundary.unscopedKeys, ['local-projects', 'thread-project-assignments', 'projectless-thread-ids'])
@@ -82,7 +82,21 @@ test('installed API project guard rejects legacy snapshots on the native shared 
     get projectCatalog() { return forbidden('project catalog')() },
     get threadProjectAssignments() { return forbidden('project memberships')() } }
   const snapshot = emptySnapshot()
-  const guard = guardFactory({ appServices: services, localOnboarding: adapter }, {
+  let projectIdentity
+  if (onboarding.split) {
+    assert.equal((await applicationState.read(key)).value, null, 'private owner is not readable through this RPC')
+    assert.deepEqual(calls, [])
+    const mode = require('./codex-api-mode-webpack-native-fixture.cjs').nativeWebpackApiFixture(packagePath).createHarness({configured:'STEPS_COMMANDS'})
+    const bindings = nativeFunction('codex_api_mode_bindings.js', 'codexApiModeWebpackBindings')(mode)
+    projectIdentity = bindings.projectIdentity
+    await mode.settings.publish({...projectIdentity(),policy:'coding'})
+    services.settings = onboarding.rpcFacade({read:async(name,identity)=>{
+      calls.push('verify ' + name)
+      assert.deepEqual(identity,projectIdentity())
+      return mode.settings.read(name,identity)
+    }})
+  }
+  const guard = guardFactory({ appServices: services, localOnboarding: adapter, projectIdentity }, {
     getState: () => ({ apiCodingModeEnabled: true, apiLocalProjects: snapshot }), bridge: forbidden('CAS'),
   })
   for (let i = 0; i < 2; i++) {
@@ -94,7 +108,7 @@ test('installed API project guard rejects legacy snapshots on the native shared 
     assert.equal(status.revision, null)
     assert.equal(h.publishes.length, 0)
   }
-  assert.deepEqual(calls, ['read ' + key, 'read ' + key])
+  assert.deepEqual(calls, onboarding.split ? ['verify conversationDetailMode','verify conversationDetailMode'] : ['read ' + key, 'read ' + key])
   guard.dispose()
 })
 
