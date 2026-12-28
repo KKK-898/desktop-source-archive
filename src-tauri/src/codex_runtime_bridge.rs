@@ -6,6 +6,25 @@ use std::net::{TcpStream, ToSocketAddrs};
 use std::time::{Duration, Instant};
 use tungstenite::{client, Message, WebSocket};
 
+fn validate_main_document(url: &Value) -> Result<(), String> {
+    let address = url.as_str().unwrap_or_default();
+    if super::codex_connection::is_main_document(address) {
+        return Ok(());
+    }
+    // The integration harness hosts its own isolated page on loopback.
+    #[cfg(test)]
+    if std::env::var_os("GAOGE_TEST_BALANCE_CDP_WEBSOCKET").is_some()
+        && url::Url::parse(address).is_ok_and(|page| {
+            page.scheme() == "http"
+                && matches!(page.host_str(), Some("127.0.0.1" | "localhost" | "[::1]"))
+                && page.path() == "/gaoge-balance-bridge-isolated"
+        })
+    {
+        return Ok(());
+    }
+    Err("本地桥接未找到主页面，等待窗口重新就绪。".into())
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Context {
     pub(crate) id: u64,
@@ -85,15 +104,14 @@ pub(crate) struct Cdp {
 impl Cdp {
     pub(crate) fn connect(websocket_url: &str) -> Result<Self, String> {
         let parsed = url::Url::parse(websocket_url).map_err(|_| "本地桥接地址无效。")?;
-        let host = parsed.host_str().ok_or("本地桥接缺少主机地址。")?;
-        if parsed.scheme() != "ws" || !matches!(host, "127.0.0.1" | "::1" | "localhost") {
-            return Err("本地桥接仅允许回环 WebSocket。".into());
-        }
+        let host = super::codex_connection::loopback_host(&parsed)
+            .ok_or("本地桥接仅允许回环 WebSocket。")?;
         let port = parsed.port_or_known_default().ok_or("本地桥接缺少端口。")?;
         let timeout = Duration::from_secs(super::CODEX_PLUGIN_CDP_WEBSOCKET_TIMEOUT_SECS);
         let stream = (host, port)
             .to_socket_addrs()
             .map_err(|_| "解析本地桥接地址失败。")?
+            .filter(|address| address.ip().is_loopback())
             .find_map(|address| TcpStream::connect_timeout(&address, timeout).ok())
             .ok_or("连接本地桥接失败。")?;
         stream
@@ -140,6 +158,20 @@ impl Cdp {
         }
     }
     fn observe(&mut self, message: Value) -> Result<(), String> {
+        // The socket may outlive the document selected by /json. Retire this
+        // connection before registering bindings in a different top-level page.
+        let params = &message["params"];
+        match message["method"].as_str() {
+            Some("Page.frameNavigated") if params["frame"]["parentId"].is_null() => {
+                validate_main_document(&params["frame"]["url"])?;
+            }
+            Some("Page.navigatedWithinDocument")
+                if params["frameId"].as_str() == Some(self.contexts.main_frame.as_str()) =>
+            {
+                validate_main_document(&params["url"])?;
+            }
+            _ => {}
+        }
         self.contexts.observe(&message);
         if message["method"] == "Runtime.bindingCalled" {
             if let Some(context) = self.contexts.main().filter(|context| {
@@ -196,6 +228,7 @@ impl Cdp {
     pub(crate) fn initialize(&mut self, active: &impl Fn() -> bool) -> Result<(), String> {
         self.command("Page.enable", json!({}), active)?;
         let tree = self.command("Page.getFrameTree", json!({}), active)?;
+        validate_main_document(&tree["frameTree"]["frame"]["url"])?;
         self.contexts.main_frame = tree["frameTree"]["frame"]["id"]
             .as_str()
             .ok_or("本地桥接未找到主页面。")?

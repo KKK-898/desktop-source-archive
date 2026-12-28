@@ -16,13 +16,14 @@ function harness(native) {
   let nativeEntryMounted=false;
   const nativeEntry={...visible,style:{color:'inherit'},closest:selector=>selector.includes('data-sidebar-navigation-root')?sidebar:null};
   const root={tag:3,child:null,stateNode:null};root.stateNode={current:root};
-  const scopeFiber={tag:0,return:root,memoizedState:{memoizedState:{current:native.scope},next:null}};
+  const scopeFiber={tag:0,return:root,memoizedState:{memoizedState:native.graph?[native.scope,[native.node,native.appScope]]:{current:native.scope},next:null}};
   const sidebarFiber={tag:5,return:scopeFiber,memoizedProps:{'data-sidebar-navigation-root':true}};
   root.child=scopeFiber;scopeFiber.child=sidebarFiber;sidebar.__reactFiber$nativeFixture=sidebarFiber;
   const nativeEntryFiber={tag:5,type:'a',return:sidebarFiber,memoizedProps:{href:'/plugins'}};
   nativeEntry.__reactFiber$nativeFixture=nativeEntryFiber;
   const container={isConnected:true,__reactContainer$nativeFixture:root,contains:element=>element===sidebar||(nativeEntryMounted&&element===nativeEntry)};
-  const document={baseURI:'https://isolated.invalid/index.html',scripts:[{type:'module',src:'https://isolated.invalid'+native.anchors.appEntry}],
+  const document={baseURI:'https://isolated.invalid/index.html',readyState:'complete',
+    scripts:(native.entries||[native.anchors.appEntry]).map(name=>({type:'module',src:'https://isolated.invalid'+name})),
     getElementById:id=>id==='root'?container:null,querySelector:()=>null,
     querySelectorAll:selector=>selector.startsWith('[data-sidebar-navigation-root]')?[sidebar]:selector.startsWith('[data-sidebar-destination=')&&nativeEntryMounted?[nativeEntry]:[],
     addEventListener(){},removeEventListener(){},
@@ -37,17 +38,22 @@ function harness(native) {
   native.setNavigation({pathname:'/local',navigate:(...args)=>{calls.push(['navigate',...args]);},prepareNavigation(){}});
   const bridge=function(message){calls.push(['bridge',message]);return 'native-bridge';};
   const window={document,electronBridge:{sendMessageFromView:bridge},addEventListener:(key,fn)=>listeners.set(key,fn),removeEventListener:(key,fn)=>{if(listeners.get(key)===fn)listeners.delete(key);}};
+  window.performance={getEntriesByName:name=>[{name,entryType:'resource',initiatorType:'script',responseEnd:1}]};
   const context=vm.createContext({window,document,console,URL,Date,setTimeout,clearTimeout,
     setInterval(fn){timers.add(fn);return fn;},clearInterval(id){timers.delete(id);}});
   vm.runInContext(source,context);
-  const runtime=context.installCodexPluginRuntime({enabled:true,appVersion:'26.1103.60933',localMarketplaces:localCatalog().marketplaces,
-    assetUrl:name=>native.anchors.appEntry.endsWith(name)?'https://isolated.invalid'+native.anchors.appEntry:'',loadModule:async()=>native.module});
+  const runtime=context.installCodexPluginRuntime({enabled:true,appVersion:native.graph?'26.1218.6710.0':'26.1103.60933',localMarketplaces:localCatalog().marketplaces,
+    assetUrl:name=>document.scripts.find(script=>script.src.endsWith('/'+name))?.src||'',loadModule:async(name,guard)=>{
+      assert.ok(native.anchors.appEntry.endsWith('/'+name));assert.equal(guard.validate(guard.expectedUrl),true);return native.module;
+    }});
   return {runtime,window,sidebar,nativeEntry,calls,timers,created,listeners,bridge,setResponse(fn){respond=fn;},
     mountNativeEntry(){nativeEntryMounted=true;sidebarFiber.child=nativeEntryFiber;}};
 }
 
 test('registered bundle keeps native rail unchanged and only validates the original native route in isolation',
   {skip:packagePath?false:'Set CODEX_NATIVE_APP_ASAR for installed bundle read-only verification',timeout:120000},async t=>{
+    const renderer=path.join(path.dirname(packagePath),'webview.asar');
+    const rendererBefore=fs.existsSync(renderer)?await sha256(renderer):null;
     const before=await sha256(packagePath),native=nativePluginFixture(packagePath),f=harness(native);
     try {
       await f.runtime.refresh(); let status=f.runtime.status();
@@ -86,5 +92,6 @@ test('registered bundle keeps native rail unchanged and only validates the origi
     } finally { f.runtime.dispose(); }
     assert.equal(f.listeners.size,0);assert.equal(f.timers.size,0);
     assert.equal(await sha256(packagePath),before,'Installed package is byte-for-byte unchanged');
+    if(native.graph)assert.equal(await sha256(renderer),rendererBefore,'Split renderer is byte-for-byte unchanged');
     t.diagnostic(JSON.stringify({nativeFactoriesExecuted:true,liveCodexTouched:false,authenticationRead:false,sha256:before,anchors:native.anchors}));
   });

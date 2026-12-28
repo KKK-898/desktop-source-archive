@@ -18,7 +18,7 @@ const names = [
   'pluginStatusCancelWait', 'pluginStatusCancelRequest', 'pluginStatusDisposed',
   'stopCodexPluginStatusCheck', 'waitForCodexPluginStatusCheck', 'readCodexPluginStatusWithTimeout',
   'applyCodexPluginStatus', 'pollCodexPluginStatus', 'applyPluginSetting', 'loadCodexPluginsStatus',
-  'availablePluginCount', 'systemConfigCards',
+  'availablePluginCount', 'codexLanguageUnsupported', 'codexLanguageNeedsRestart', 'systemConfigCards',
 ]
 const declarations = source.statements.filter(node =>
   ts.isFunctionDeclaration(node) && names.includes(node.name?.text) ||

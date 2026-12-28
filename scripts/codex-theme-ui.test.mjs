@@ -13,7 +13,7 @@ const names = [
   'selectedCodexThemeId', 'isCodexThemeCatalogLoading', 'codexThemeCatalogError', 'codexThemeActiveName',
   'codexThemeRuntime', 'codexThemeCatalogGeneration', 'codexThemeCatalog', 'codexThemeCarouselStart',
   'codexThemeActionId', 'codexThemeActionType', 'codexThemeDownloadProgress', 'activeCodexTheme',
-  'formatCodexThemeBytes', 'normalizeCodexThemeItem', 'loadCodexThemeCatalog', 'codexThemeRuntimeIsApplied',
+  'formatCodexThemeBytes', 'normalizeCodexThemeItem', 'normalizeCodexThemeCatalog', 'loadCodexThemeCatalog', 'codexThemeRuntimeIsApplied',
   'codexThemeSelectionStatus', 'codexThemePrimaryActionDisabled', 'applyCodexThemeActionFeedback',
   'invalidateCodexThemeCatalogReads', 'codexThemePrimaryActionText', 'previewCodexThemeDownload',
   'restoreNativeCodexTheme', 'codexThemeCarouselSlots',
@@ -191,6 +191,22 @@ test('theme controls use the update-aware action and expose a read-only refresh'
   assert.match(text, /<small>\{\{ codexThemeSelectionStatus \}\}<\/small>/)
 })
 
+
+test('duplicate remote entries never replace an active local theme or create duplicate cards', async () => {
+  const local = item({ name: '本地主题', updateAvailable: true })
+  const duplicate = item({ installed: false, active: false, name: '远程主题' })
+  const hidden = item({ id: 'disabled-theme', enabled: false })
+  const h = harness({
+    list: () => catalog({ themes: [duplicate, local, hidden] }),
+    install: () => ({ status: catalog({ themes: [hidden, local, duplicate] }), runtime: applied() }),
+  })
+  await h.subject.loadCodexThemeCatalog()
+  assert.equal(h.subject.codexThemeCarouselSlots.value.length, 1)
+  assert.equal(h.subject.activeCodexTheme.value.name, '本地主题')
+  await h.subject.previewCodexThemeDownload(local)
+  assert.equal(h.subject.codexThemeCarouselSlots.value.length, 1)
+  assert.equal(h.subject.activeCodexTheme.value.name, '本地主题')
+})
 
 test('small and large theme libraries always retain exactly one actionable center card', () => {
   const h = harness()

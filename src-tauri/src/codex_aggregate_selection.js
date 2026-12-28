@@ -186,6 +186,46 @@ function discoverAggregateNativeSelectionWebpackBindings(module) {
   return { ...families[0], composerScope: composers.values().next().value };
 }
 
+// 26.1218.51550 uses two AppScope signal families. The native writer clears
+// each matching selection in finally, for both delayed and immediate saves.
+// Inspect only loaded modules. A different writer or graph needs fresh review.
+async function aggregateSignalBindings(registry) {
+  const pins = {
+    hsPr: "05458915d28a87151e0860a870e36b28ff814436e3e3e4d5c50442ac4de00aed",
+    acXn: "c3adfb7b1f14e28a895ec45f1b1786afed495575ded2e661153be46355b6c279",
+    K9HU: "2235758e3a5446759b922ff5d70c157d8959be3142f6ac0eb767767009382958",
+    fsOb: "df498b8d9de2962b5c1a54ee8e3a64dd7ce050144f686a5f37e67c892805a592",
+    LPus: "604cdf24490a4ed1f36f015b319a19c9535c4382228ee6f5cbea2850dd734520",
+    NfLf: "75e2a6052980e3bb0ebb4a886153ec6d997e8e3d1b5ec68dee09eb1d6bba198a",
+    MixP: "d926703ca392f2446b26bfed4b67844a378e8bd074b5b51820e68eeeb80da6c5",
+    TNeg: "c638270e6f209f6358f381d991d89c908dc02b83215ed183c56706e2a1f33d25",
+  };
+  const reject = () => { throw new Error("Unsupported Codex signal selection contract"); };
+  if (!registry.c || !registry.m || Object.keys(registry.m).length > 20000) reject();
+  const records = Object.entries(pins).map(([id, hash]) => {
+    const factory = registry.m[id], cached = registry.c[id];
+    if (typeof factory !== "function" || !cached?.exports || cached.error) reject();
+    return { id, hash, factory, cached, exports: cached.exports };
+  });
+  await Promise.all(records.map(async ({ factory, hash }) => {
+    const source = Function.prototype.toString.call(factory);
+    if (source.length > 16000) reject();
+    const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(source));
+    if (Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, "0")).join("") !== hash) reject();
+  }));
+  for (const { id, factory, cached, exports } of records) {
+    if (registry.m[id] !== factory || registry.c[id] !== cached || cached.error || cached.exports !== exports) reject();
+  }
+  const { E: queued, s: inFlight } = registry.c.hsPr.exports;
+  const composerScope = registry.c.acXn.exports.P;
+  const token = registry.c.K9HU.exports.u;
+  if (!token?.id || token.__scopeBrand !== "AppScope" || queued === inFlight
+      || ![queued, inFlight].every(family => family?.scope === token && family.kind === "signal-family")
+      || !composerScope?.id || composerScope.__scopeBrand !== "ComposerScope"
+      || composerScope.parent?.__scopeBrand !== "RouteScope" || typeof composerScope.getKey !== "function") reject();
+  return { queued, inFlight, composerScope, signalFamilies: true };
+}
+
 async function loadAggregateNativeSelectionBindings(options) {
   const legacyUrl = options.assetUrl("app-initial-");
   if (legacyUrl) {
@@ -205,7 +245,12 @@ async function loadAggregateNativeSelectionBindings(options) {
     if (typeof module?.__webpack_require__ === "function") registries.set(module.__webpack_require__, module);
   }
   if (registries.size !== 1) throw new Error("Codex 模型保存模块尚未就绪或来源不明确。");
-  return discoverAggregateNativeSelectionWebpackBindings(registries.values().next().value);
+  const module = registries.values().next().value;
+  const agent = (options.window || globalThis.window)?.electronBridge?.desktopUserAgent;
+  if (/^Codex Desktop\/26\.1218\.51550 \([^)]+\)$/.test(agent)) {
+    return aggregateSignalBindings(module.__webpack_require__);
+  }
+  return discoverAggregateNativeSelectionWebpackBindings(module);
 }
 
 function readAggregateNativeSelectionDetails(bindings, chain) {
@@ -215,7 +260,10 @@ function readAggregateNativeSelectionDetails(bindings, chain) {
     const token = families[0]?.scope;
     if (!(chain instanceof Map) || !token?.id || token !== families[1]?.scope) return unknown();
     const root = chain.get(token.id);
-    if (typeof root?.store?.get !== "function" || !(root.familyBindings instanceof Map)) return unknown();
+    const signals = bindings.signalFamilies === true;
+    const reader = signals ? root?.graph : root?.store;
+    if (typeof reader?.get !== "function" || !(root.familyBindings instanceof Map)) return unknown();
+    if (signals && (root.token !== token || reader.disposed !== false)) return unknown();
     let busy = false;
     let inspected = 0;
     const queued = [];
@@ -234,7 +282,10 @@ function readAggregateNativeSelectionDetails(bindings, chain) {
         // Current native bindings retain an already-resolved writable handle.
         // Read its atom only through the exact owning store; never call a
         // handle's writer or mistake a foreign-store handle for a descriptor.
-        if ("atom" in retained || "store" in retained) {
+        if (signals) {
+          if (member.cacheKey !== target || retained.owner !== reader) return unknown();
+          atom = retained;
+        } else if ("atom" in retained || "store" in retained) {
           if (retained.store !== root.store || retained.atom == null) return unknown();
           atom = retained.atom;
         } else {
@@ -242,7 +293,7 @@ function readAggregateNativeSelectionDetails(bindings, chain) {
           atom = retained.resolve(root, chain);
           if (atom == null) return unknown();
         }
-        const value = root.store.get(atom);
+        const value = reader.get(atom);
         if (value === undefined) return unknown();
         // Conservatively wait for all retained native model saves in this
         // exact store, including other default-directory keys. Never guess

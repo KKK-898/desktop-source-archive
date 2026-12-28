@@ -8,6 +8,9 @@ function nativePluginFixture(packagePath) {
   const wanted = new Set(['OWtl', 'l00C', 'E8Sp', 'Dgwo', 'Buqh', 'zTeN', 'HkKI', 'ouEa', 'GNwQ', 'VgPM', 'okCa', 'w0gB', 'SlNh', 'D4ZO', 'ueue']);
   const candidates = new Map(), found = new Map();
   const names = asar.listPackage(packagePath).map(name => name.replace(/^[\\/]/, ''));
+  if (!names.some(name => /webview[\\/]index\.html$/.test(name))) {
+    return require('./codex-plugin-split-fixture.cjs').splitPluginFixture(packagePath);
+  }
   for (const name of names) {
     if (!/webview[\\/]assets[\\/].*\.js$/.test(name)) continue;
     const source = asar.extractFile(packagePath, name).toString('utf8');

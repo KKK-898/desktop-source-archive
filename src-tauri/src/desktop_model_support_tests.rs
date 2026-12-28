@@ -889,8 +889,29 @@ fn desktop_model_capabilities_builtin_62_still_respect_explicit_remote_revocatio
 }
 
 #[test]
+fn desktop_model_capabilities_new_fast_defaults_respect_provider_and_remote_policy() {
+    for model in ["gpt-6.1-terra", "gpt-6.3-astra", "gpt-6.3-astra-2026-12-18"] {
+        let mut catalog = build_codex_native_responses_catalog(&[model.into()]).unwrap();
+        assert!(codex_model_entry_declares_speed(&catalog["models"][0]), "{model}");
+        assert_ne!(codex_catalog_reasoning_effort(&catalog, model, Some("ultra")), "ultra");
+        assert!(codex_api_speed_model_supported("", model));
+        assert!(!codex_api_speed_model_supported("", &format!("vendor/{model}")));
+        let policy = validate_policy(&json!({"version":1,"enabled":true,"models":[model],"revision":"disabled",
+            "modelCapabilities":{model:{"supportsFast":false}}})).unwrap();
+        apply_catalog_capabilities(&mut catalog, &policy);
+        assert!(!codex_model_entry_declares_speed(&catalog["models"][0]));
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("catalog.json");
+        fs::write(&path, serde_json::to_vec(&catalog).unwrap()).unwrap();
+        let config = format!("model_catalog_json = {}\n", json!(path.to_string_lossy()));
+        assert!(!codex_api_speed_model_supported(&config, model));
+        assert!(!codex_api_speed_model_ids(&config).contains(&model.to_string()));
+    }
+}
+
+#[test]
 fn desktop_model_capabilities_future_models_still_need_explicit_declarations() {
-    for model in ["future-exact-model", "gpt-6.3-astra", "gpt-6.2-luna", "gpt-6.2-astra-unverified", "gpt-6.2-sol-unverified"] {
+    for model in ["future-exact-model", "gpt-6.3-astra-unverified", "gpt-6.2-luna", "gpt-6.2-astra-unverified", "gpt-6.2-sol-unverified"] {
         let mut catalog = build_codex_native_responses_catalog(&[model.into()]).unwrap();
         assert_ne!(codex_catalog_reasoning_effort(&catalog, model, Some("ultra")), "ultra");
         assert!(!codex_model_entry_declares_speed(&catalog["models"][0]));

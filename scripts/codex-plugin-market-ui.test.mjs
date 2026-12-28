@@ -75,7 +75,7 @@ async function pageFor(options = {}) {
     const entries = opts.localizedCatalog ? opts.localizationFixtures.map(plugin => entry(plugin.id, plugin)) : [
       entry('alpha', { displayName: 'Alpha Design', author: 'Ada', tags: ['design', 'ui'] }),
       entry('beta', { displayName: 'Beta Connect', requiresAuth: true }),
-      entry('gamma', { displayName: 'Gamma Update', installed: true, installedVersion: '0.9.0', updateAvailable: true, enabled: true, managed: true }),
+      entry('gamma', { displayName: 'Gamma Update', installed: true, installedVersion: '0.9.0', updateAvailable: true, enabled: true, managed: true, installedSkills: ['audit-records', 'invoice-export'] }),
       entry('external', { displayName: 'External Plugin', installed: true, installedVersion: '1.0.0', enabled: true, managed: false }),
       ...Array.from({ length: 26 }, (_, index) => entry('sample-' + index, { displayName: 'Sample ' + index })),
     ]
@@ -139,6 +139,28 @@ const originalCard = (page, name) => page.locator('.plugin-card').filter({ has: 
     await page.getByRole('combobox', { name: '插件市场来源' }).selectOption('full')
     await card(page, 'Full Library Plugin').waitFor()
     assert.equal(await page.locator('.plugin-card').count(), 1)
+  } finally { await page.close() }
+})
+
+test('installed skills are discoverable and a failed refresh does not revert a completed toggle', async () => {
+  const page = await pageFor()
+  try {
+    await page.getByRole('searchbox').fill('audit-records')
+    const gamma = card(page, 'Gamma Update')
+    await gamma.locator('summary').filter({ hasText: '已安装技能（2）' }).click()
+    assert.equal(await page.locator('.plugin-card').count(), 1)
+    assert.deepEqual(await gamma.locator('.plugin-skills li').allTextContents(), ['audit-records', 'invoice-export'])
+    await gamma.locator('.plugin-skills summary').click()
+    await page.getByRole('searchbox').clear()
+    await page.getByRole('button', { name: /含本地技能\s*1/ }).click()
+    await gamma.getByText('invoice-export', { exact: true }).waitFor()
+    assert.equal(await page.locator('.plugin-card').count(), 1)
+    await page.evaluate(() => { window.__market.listFailures = 1 })
+    await gamma.getByRole('button', { name: /^停用 / }).click()
+    await page.getByRole('alert').filter({ hasText: '模拟网络断开' }).waitFor()
+    await gamma.getByRole('button', { name: /^启用 / }).waitFor()
+    await gamma.getByRole('button', { name: '更新', exact: true }).waitFor()
+    assert.equal(await page.evaluate(() => window.__market.calls.filter(item => item.method === 'enabled').length), 1)
   } finally { await page.close() }
 })
 

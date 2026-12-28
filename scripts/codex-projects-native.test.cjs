@@ -97,7 +97,7 @@ test('native project factory selection rejects unreviewed conflicts and never de
 test('native project projection is tied to the observed fixture and real Rust transaction', () => {
   assert.equal(after.syntheticOnly, true)
   assert.equal(after.evidence.nativeCodexAppVersion,before.evidence.nativeCodexAppVersion)
-  if (native) assert.ok([before.evidence.nativeCodexAppVersion, '26.1103.60933', '26.1111.21308',require('./codex-api-split-native-fixture.cjs').splitVersion].includes(native.packageVersion), 'Unreviewed native selector package ' + native.packageVersion)
+  if (native) assert.ok([before.evidence.nativeCodexAppVersion, '26.1103.60933', '26.1111.21308', '26.1215.40051', '26.1218.51550'].includes(native.packageVersion), 'Unreviewed native selector package ' + native.packageVersion)
   if (after.provenance) assert.equal(after.provenance.sourceFixtureSha256, crypto.createHash('sha256').update(beforeBytes).digest('hex'))
   assert.equal(after.projects.length, 4)
   assert.equal(repairedIds.length, after.expected.restored)

@@ -2,8 +2,8 @@
   "name": "gaoge-free",
   "private": true,
   "license": "AGPL-3.0-only",
-  "version": "1.7.5",
-  "sourceReleaseTag": "v1.7.5",
+  "version": "1.7.6",
+  "sourceReleaseTag": "v1.7.6",
   "type": "module",
   "scripts": {
     "dev": "vite --host 127.0.0.1 --port 5173",
@@ -19,7 +19,7 @@
     "test:codex-patch": "node --test scripts/codex-plugin-patch.test.cjs",
     "test:codex-session-import": "cargo test --locked --manifest-path src-tauri/Cargo.toml --lib session_transfer -- --test-threads=1 && node --test scripts/codex-session-import-ui.test.mjs",
     "verify:codex-session-transfer": "node scripts/verify-codex-session-transfer.cjs",
-    "test:codex-api-mode": "node --test scripts/codex-api-mode-runtime.test.cjs scripts/codex-api-mode-bindings.test.cjs scripts/codex-api-mode-feedback.test.mjs scripts/codex-login-lifecycle.test.mjs scripts/codex-api-mode-webpack.test.cjs scripts/codex-api-onboarding.test.cjs scripts/codex-api-onboarding-host-receipt.test.cjs scripts/codex-projects-native.test.cjs scripts/codex-project-migration-native.test.cjs scripts/codex-api-project-state.test.cjs scripts/codex-api-project-owner-key.test.cjs scripts/codex-api-project-scope.test.cjs",
+    "test:codex-api-mode": "node --test --test-concurrency=2 scripts/codex-api-mode-runtime.test.cjs scripts/codex-api-mode-bindings.test.cjs scripts/codex-api-mode-feedback.test.mjs scripts/codex-login-lifecycle.test.mjs scripts/codex-api-mode-webpack.test.cjs scripts/codex-api-onboarding.test.cjs scripts/codex-api-onboarding-host-receipt.test.cjs scripts/codex-projects-native.test.cjs scripts/codex-project-migration-native.test.cjs scripts/codex-api-project-state.test.cjs scripts/codex-api-project-owner-key.test.cjs scripts/codex-api-project-scope.test.cjs",
     "verify:codex-api-mode-installed": "node scripts/verify-codex-api-mode-installed.cjs",
     "test:codex-paste": "node --test scripts/codex-paste-runtime.test.cjs scripts/verify-codex-paste-installed.test.cjs",
     "verify:codex-paste-installed": "node scripts/verify-codex-paste-installed.cjs",
@@ -27,7 +27,7 @@
     "verify:codex-native-fast-installed": "node scripts/verify-codex-native-fast-installed.cjs",
     "test:codex-ultra": "node --test scripts/codex-ultra-picker.test.cjs scripts/codex-ultra-runtime.test.cjs scripts/codex-ultra-feedback.test.mjs",
     "verify:codex-ultra-installed": "node scripts/verify-codex-ultra-installed.cjs",
-    "test:invoice": "node --test scripts/invoice-policy.test.cjs",
+    "test:invoice": "node --test scripts/invoice-policy.test.cjs scripts/invoice-recipients.browser.test.mjs",
     "test:invitation": "node --test scripts/invitation-reward-policy.test.cjs",
     "test:official-subscription": "node --experimental-strip-types --test scripts/official-subscription.test.mjs scripts/official-subscription-delivery.test.mjs",
     "test:official-subscription-ui": "node --experimental-strip-types --test scripts/official-subscription-ui.test.mjs scripts/official-subscription-recovery.test.mjs",
@@ -66,7 +66,7 @@
     "verify:workflows": "node scripts/verify-workflows.mjs",
     "verify:readiness": "node scripts/verify-release-readiness.mjs",
     "verify:local": "npm run themes:build && npm run themes:verify && npm run build && npm run test:aggregate-login && npm run test:aggregate-picker && npm run test:codex-model-migration && npm run test:codex-account-route && npm run test:codex-fuel-account-ui && npm run test:codex-fuel && npm run test:conversation-recovery && npm run test:codex-patch && npm run test:codex-native-fast && npm run test:codex-ultra && npm run test:codex-api-mode && npm run test:codex-paste && npm run test:release-tooling && npm run test:release-remote && npm run test:codex-plugin-market && npm run test:codex-plugin-market-ui && npm run test:codex-plugin-toggle && npm run test:codex-locale && npm run test:codex-theme && npm run verify:platform && npm run verify:workflows && npm run verify:release && cargo check --manifest-path src-tauri/Cargo.toml",
-    "test:codex-locale": "node --test scripts/codex-locale-runtime.test.cjs scripts/codex-locale-ui.test.mjs",
+    "test:codex-locale": "node --test scripts/codex-locale-runtime.test.cjs scripts/codex-locale-ui.test.mjs scripts/codex-connection-status.test.mjs",
     "test:codex-theme": "node --test scripts/codex-theme-runtime.test.cjs scripts/codex-theme-ui.test.mjs scripts/codex-theme-ui.browser.test.mjs"
   },
   "dependencies": {
@@ -76,9 +76,11 @@
     "@tauri-apps/plugin-dialog": "^2.7.1",
     "@tauri-apps/plugin-fs": "^2.5.1",
     "@tauri-apps/plugin-updater": "^2.10.1",
+    "chart.js": "^4.5.1",
     "lucide-vue-next": "^1.0.0",
     "qrcode": "^1.5.4",
-    "vue": "^3.5.34"
+    "vue": "^3.5.34",
+    "vue-chartjs": "^5.3.3"
   },
   "devDependencies": {
     "@tauri-apps/cli": "^2.11.2",

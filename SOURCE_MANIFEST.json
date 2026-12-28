@@ -1,9 +1,9 @@
 {
   "schemaVersion": 1,
   "publicationKind": "release-source",
-  "version": "1.7.5",
-  "sourceCommit": "a8afd9cc1b42d98ce8c9a3e237940afd044196e3",
-  "sourceTree": "35a1abf1d283b11543871ca698dff57b9588c99f",
+  "version": "1.7.6",
+  "sourceCommit": "3826cc348f28679fadd4c7dea36d42464d2e072e",
+  "sourceTree": "26782b435f69142ad69c11dbf1b789cab5df6b9e",
   "files": [
     {
       "path": ".gitattributes",
@@ -2807,13 +2807,13 @@
     },
     {
       "path": "package-lock.json",
-      "sha256": "ef421eda5940aea56989c2a0c28c2b7adf12ecea7b8e385fb29c5be271d9ae90",
-      "size": 91286
+      "sha256": "2d6ee1362dc180f2597708ab0e2861f075ff5ef10e742f67c12f9e2e40e9d11f",
+      "size": 92434
     },
     {
       "path": "package.json",
-      "sha256": "b5317acd1ebfbbd232a548596626c4073b69318550c6628f7b0886fc42aa7ba0",
-      "size": 9447
+      "sha256": "df356bfaf8ff5be35f31dc61c8a4f206ce99b0f12febf1a8bfa963929077af00",
+      "size": 9608
     },
     {
       "path": "public/favicon.png",
@@ -2829,6 +2829,11 @@
       "path": "public/icons.svg",
       "sha256": "b45fa506195cfcdef406ba9f0c77b36ddc1a7c224040926ec70abc2fdea7b93a",
       "size": 5031
+    },
+    {
+      "path": "public/usage-chart-licenses.txt",
+      "sha256": "08e7e277942a7e94ee4102e6a08599e14a76753cf734b8d7377eb0b8d1d0c5f1",
+      "size": 1212
     },
     {
       "path": "resources/codex-locales/zh-CN.pak",
@@ -2922,8 +2927,8 @@
     },
     {
       "path": "scripts/codex-aggregate-selection.test.cjs",
-      "sha256": "c5fdbdca68b57ef32ee0188981da611d7c27a241b47553dcfd7c695dc5bf9fb2",
-      "size": 19891
+      "sha256": "2c95ba8589ab58f83dc25d1eae1ffc470fddbd216fc74c4d42ad498bf3ec8171",
+      "size": 22865
     },
     {
       "path": "scripts/codex-api-isolated-seed.py",
@@ -2957,13 +2962,13 @@
     },
     {
       "path": "scripts/codex-api-mode-webpack-native-fixture.cjs",
-      "sha256": "2da458a0501f9d2067ac3d40b52a91e63ea844762841fe587c6b3627db37ab73",
-      "size": 17970
+      "sha256": "e83121f88087274d4d18655d170f2b73fda3ec85c60925c3e6311871bfbad85d",
+      "size": 19260
     },
     {
       "path": "scripts/codex-api-mode-webpack.test.cjs",
-      "sha256": "04c217ff5ebcef2495efddc8764b8739e0d29786950cd1d325ccdab4e2b99b2f",
-      "size": 22886
+      "sha256": "8cdbd97f7238916950ef010adafa8c11f4c35eec251e9fef7cf43912ce194620",
+      "size": 22915
     },
     {
       "path": "scripts/codex-api-onboarding-content-owner-fixture.cjs",
@@ -2972,18 +2977,18 @@
     },
     {
       "path": "scripts/codex-api-onboarding-host-receipt.test.cjs",
-      "sha256": "5bddc32a1e0d518eb76295335b54f4d1cad05e2e604a1445c48704b0ab67552a",
-      "size": 9697
+      "sha256": "f9c4423c6c276a47157af22599bd1274262078eb001a2dfbdb6ece271efd455b",
+      "size": 9919
     },
     {
       "path": "scripts/codex-api-onboarding-native-fixture.cjs",
-      "sha256": "4fd7595e52b31deb6b169eda0f067edeb612c1cd6616ccc4ed6e37633c9aea04",
-      "size": 14746
+      "sha256": "eadb0722a0935ad4978f18dbeff48da6a52407ea6e738fdd3081ebbb4ac4b388",
+      "size": 14745
     },
     {
       "path": "scripts/codex-api-onboarding.test.cjs",
-      "sha256": "8c2f85afcba97b623ced9f98f9186ae88361de3f39610a7bc0bad74c1c10a5d1",
-      "size": 19212
+      "sha256": "0b31adc31557407e015d9bf01846e5d06713bcff47c545d8d6d4959059ef5162",
+      "size": 19172
     },
     {
       "path": "scripts/codex-api-project-owner-key.test.cjs",
@@ -2992,13 +2997,13 @@
     },
     {
       "path": "scripts/codex-api-project-scope.test.cjs",
-      "sha256": "f8c16e208e80c52c5ec90114b4dbd35e5baeeffee27b5b33ed07757f3b42bba6",
-      "size": 6966
+      "sha256": "11a2fa263c4489803a321d04de261d52da3a4e4b3cc75a12f295d51f747ad7a8",
+      "size": 8367
     },
     {
       "path": "scripts/codex-api-project-shared-native-fixture.cjs",
-      "sha256": "0981e3cc2bd87f05e8ad4e41b6c01b2ad6109d66611239be873a4670442ace53",
-      "size": 8584
+      "sha256": "640a080316632d696fff5faa6d3277ea856b56535c5566063e74d4c4080206c0",
+      "size": 8578
     },
     {
       "path": "scripts/codex-api-project-shared-state.test.cjs",
@@ -3017,18 +3022,18 @@
     },
     {
       "path": "scripts/codex-api-split-native-fixture.cjs",
-      "sha256": "62a7cfa7fd0b440846b5f5cccb008bc63fc63ed09bdfd1790d42b3928c7a620c",
-      "size": 3586
+      "sha256": "0b093af95e8b8ec25c4044006444a26d766cc824a6492e7966d959554bbc1123",
+      "size": 5077
     },
     {
       "path": "scripts/codex-api-split-onboarding-fixture.cjs",
-      "sha256": "8efa157e4a16ac399c6dfd31dd2b5c14647636b71b822f134401ab49293494a1",
-      "size": 16808
+      "sha256": "dc8825a6aab32fba5edefeeefe706f663220372d8f489d82bedf416eea1a8866",
+      "size": 22937
     },
     {
       "path": "scripts/codex-api-split-projects-fixture.cjs",
-      "sha256": "17426052873d7bc7ffc441e8f128d7c5891487eb01ac81f2d88a9205bbb252e0",
-      "size": 6430
+      "sha256": "6b294cc6cfc80aeedfd0ae8fbaae0b381584b831ff5a98188d1a811a999c5563",
+      "size": 10785
     },
     {
       "path": "scripts/codex-config-recovery-ui.test.mjs",
@@ -3039,6 +3044,11 @@
       "path": "scripts/codex-config-upgrade-ui.test.mjs",
       "sha256": "cd3698f2116fd94e23dbf7fd1eb40cdcd932bd1a782acfc7b327963e96387a6e",
       "size": 12884
+    },
+    {
+      "path": "scripts/codex-connection-status.test.mjs",
+      "sha256": "b6ad7063cd579fb02c7be1a5d6ce3c18b3464fff43522d972f4ae3c92c430aff",
+      "size": 4103
     },
     {
       "path": "scripts/codex-conversation-recovery.test.cjs",
@@ -3067,23 +3077,23 @@
     },
     {
       "path": "scripts/codex-locale-native-fixture.cjs",
-      "sha256": "a4bb92c057dde1be643c910ad123a2bab1ac18d0f2f0d8502f39e86491dc71c3",
-      "size": 4546
+      "sha256": "3d3c45199fd3c0b6999c45e82a4f2b19628931823b5077f0ea1a69050cdf2ebc",
+      "size": 11195
     },
     {
       "path": "scripts/codex-locale-renderer-native-fixture.cjs",
-      "sha256": "592139782d8d27d84555ddbcbdea44aab75ee68314eac9334b7a6fa7bfb1f39b",
-      "size": 10942
+      "sha256": "9476b6ce725f071586cd0e32cb382bca013bc769cb07e10d991c0316bb77e0ab",
+      "size": 13218
     },
     {
       "path": "scripts/codex-locale-runtime.test.cjs",
-      "sha256": "495a042aa09021c96cbf0798d31f18b26482d87adac81a544cf7319bb794b220",
-      "size": 26584
+      "sha256": "8d1f710a8ee3c99603fdc3f4815045e952ce0c0698b184d7c9c7d6d5711f2efa",
+      "size": 30860
     },
     {
       "path": "scripts/codex-locale-ui.test.mjs",
-      "sha256": "74761d3808b933a05fc5431c9a02539477dfd0ef0d92f4fd9ccaf4ee91c84e66",
-      "size": 9964
+      "sha256": "cac1957b5c90a9ae922f04ebf7670b4ba134cb6aa76e8eef32383190e3dfc01f",
+      "size": 10682
     },
     {
       "path": "scripts/codex-login-feedback.test.mjs",
@@ -3107,8 +3117,8 @@
     },
     {
       "path": "scripts/codex-native-fast-installed.test.cjs",
-      "sha256": "d4f52fc6a59e60a880e234c3b5208195fbca8100281c1bd9758b0bc7c59c3a31",
-      "size": 8115
+      "sha256": "5c2a9495aae43f326a52e40f92232f24029c6c4dcb32f8f79931de1d26718fd3",
+      "size": 9720
     },
     {
       "path": "scripts/codex-native-fast-module-fixture.cjs",
@@ -3127,8 +3137,8 @@
     },
     {
       "path": "scripts/codex-native-fast-wrapper.test.cjs",
-      "sha256": "ccdf475a956af064090c2c1b3247c31e18651598a2b44a9c9b1e12f30f8703a8",
-      "size": 18591
+      "sha256": "6f15dae1f171b02c9d639edd36b4c76b75427cc62e39eadb1fabdd2ada26a09f",
+      "size": 21273
     },
     {
       "path": "scripts/codex-official-close-verification.test.mjs",
@@ -3147,8 +3157,8 @@
     },
     {
       "path": "scripts/codex-plugin-bindings.test.cjs",
-      "sha256": "3fb0bcdf2c423451d7b6d2dbdf1914092ac3c78b2d783d2446f3e60ff7c09de6",
-      "size": 14475
+      "sha256": "0dfc22943fed7126fe1a9a5e28a89e73b09b86b764b0ec1bfbbde46f625f1aee",
+      "size": 15335
     },
     {
       "path": "scripts/codex-plugin-catalog.test.mjs",
@@ -3157,13 +3167,13 @@
     },
     {
       "path": "scripts/codex-plugin-market-ui.test.mjs",
-      "sha256": "afffd4eddb4f963319a655db5167667dd872d612d23714ac01def799be360b2e",
-      "size": 21774
+      "sha256": "6e7798eafd1a2d2b3a20bf8ee1bc13a9f6017684b9b3c8fe876967071e4d9edb",
+      "size": 23195
     },
     {
       "path": "scripts/codex-plugin-native-fixture.cjs",
-      "sha256": "eae880ef3bd5f9003db80ed61fb6cd4ff9d8b2db87e3ce2051069aa9b6e305e5",
-      "size": 10206
+      "sha256": "17a59b49ce57e5df94ca121d1cbd5a6d2fa85750d3526c0392fd9abc41423918",
+      "size": 10366
     },
     {
       "path": "scripts/codex-plugin-patch.cjs",
@@ -3172,28 +3182,33 @@
     },
     {
       "path": "scripts/codex-plugin-patch.test.cjs",
-      "sha256": "c5f2f96af4a589e608e3b9f66d4d1e9a00e472f8082770884f5b614375c67e1f",
-      "size": 60393
+      "sha256": "15ddd9152cb2abbc44a6e4ba2774f11808103554e26556bfbdcdec0110463a45",
+      "size": 60413
     },
     {
       "path": "scripts/codex-plugin-runtime.native.test.cjs",
-      "sha256": "12a287b3eade3b36d436d8687348ebdc374f0ed3f9fc596fd4df2dca99dab158",
-      "size": 8882
+      "sha256": "64ac11af7ccaa4563b5c8eb24276b81383e227d19615a0125d84fa22f633d34c",
+      "size": 9530
     },
     {
       "path": "scripts/codex-plugin-runtime.test.cjs",
-      "sha256": "bb103c91cdd03490e9a387385b514ac5b5362796b42a363d2344452dfe726df2",
+      "sha256": "60bf59eb16a4b31abba6a9cbeeeb9c3c772a945a0df51c42ed764a8ce31a452f",
       "size": 32237
     },
     {
+      "path": "scripts/codex-plugin-split-fixture.cjs",
+      "sha256": "433a2897b96a44deb23b22f0c1f45a0fc26ef76fba6732619a3b8311affcca61",
+      "size": 5210
+    },
+    {
       "path": "scripts/codex-plugin-toggle-ui.test.mjs",
-      "sha256": "6add5b28ef0c65130986a96815df6224c8cc83b3a2b9c70e55aa640493442163",
-      "size": 24659
+      "sha256": "85f4fd2bdd3befb9e7e0443926c5e1d273acc22ac5c7ae8ef609417f4485119a",
+      "size": 24716
     },
     {
       "path": "scripts/codex-project-migration-native-fixture.cjs",
-      "sha256": "9e1a99a15d06b95d826fda43430d77f78e3d5f00143026dd24478a36259c6e61",
-      "size": 7334
+      "sha256": "ba1f10fb6d7c765c77371b9b3f4add9b3aa48079c83c0a928fcda625de3fbf7c",
+      "size": 8029
     },
     {
       "path": "scripts/codex-project-migration-native.test.cjs",
@@ -3202,13 +3217,13 @@
     },
     {
       "path": "scripts/codex-projects-native-fixture.cjs",
-      "sha256": "d7bbeba05469eaa34606d9fc6ef47e973d789e9dba51bf0b7695cf2b093ce59f",
-      "size": 21337
+      "sha256": "2045fd50e883d92063ae0e79172b3e322ebe9c2d39804d0f5655fd0396789871",
+      "size": 21612
     },
     {
       "path": "scripts/codex-projects-native.test.cjs",
-      "sha256": "08d089613df372c6a00f76eb0c1826062e74e820ac46b2191a60643ab8ab789d",
-      "size": 10404
+      "sha256": "04729260a9b6816a6a182125a67fa3ca843f7d40601471f02cd4fb295fa81432",
+      "size": 10377
     },
     {
       "path": "scripts/codex-relay-url.test.mjs",
@@ -3222,8 +3237,8 @@
     },
     {
       "path": "scripts/codex-runtime-isolation.test.cjs",
-      "sha256": "5bdfd0020661146da8173f40bf27b69c32963e2e9fb1beaa40ab942d187b5654",
-      "size": 18097
+      "sha256": "08b0d076f22c9e9aace855e3bdf8e69510df0dfab3ce09e6345c1931c6d9000b",
+      "size": 18829
     },
     {
       "path": "scripts/codex-session-import-ui.test.mjs",
@@ -3232,23 +3247,23 @@
     },
     {
       "path": "scripts/codex-theme-native-fixture.cjs",
-      "sha256": "4cd63a7e573a1d486722e377c8e42c9d2aa3e395df247138556612418ed819d0",
-      "size": 7414
+      "sha256": "3d76cee08a6752e36377cc01c53d0198dcfc35fe73c41890fe704e8ceb400117",
+      "size": 7851
     },
     {
       "path": "scripts/codex-theme-runtime.test.cjs",
-      "sha256": "c52f5ac327b70ed3f25112e428ada43ae247ff6826fb4077d809190aee4b22b7",
-      "size": 23691
+      "sha256": "4f6a447d744bef145dab457b0b0455742ac66271d3e146d82d08e26d9d32a8e8",
+      "size": 26596
     },
     {
       "path": "scripts/codex-theme-ui.browser.test.mjs",
-      "sha256": "a4bde0a229aafa0b747ca847c5b0f8b38f141d05be253299322702b3d61c6712",
-      "size": 9808
+      "sha256": "cb25ca39ee7e98df72e89f67d2cc4abb9620832645958147539ef433c144f1e8",
+      "size": 9838
     },
     {
       "path": "scripts/codex-theme-ui.test.mjs",
-      "sha256": "64e37bcb1b4ebb3ecf9513090a8993021f01852858091a0cdf082a28ff06164e",
-      "size": 14105
+      "sha256": "dd2880a7883fc57a8f9cb86a85e62cdb3af5f9a517a1a3a794290893831922b6",
+      "size": 15041
     },
     {
       "path": "scripts/codex-ultra-feedback.test.mjs",
@@ -3257,8 +3272,8 @@
     },
     {
       "path": "scripts/codex-ultra-native-query-fixture.cjs",
-      "sha256": "d61d45d38a65fe4c9f1bfe1bf7a174607e875c00be68f3f714715bff59dd548c",
-      "size": 17395
+      "sha256": "96839ff376d26a81ca9f987d59af1d36c0b4913ad378dcd9e22f11413fdef248",
+      "size": 18325
     },
     {
       "path": "scripts/codex-ultra-picker.test.cjs",
@@ -3267,13 +3282,13 @@
     },
     {
       "path": "scripts/codex-ultra-runtime.test.cjs",
-      "sha256": "bef14b951d9f96b449951d662f8cee13ec7866465e81fb53fa1f45dd3c894795",
-      "size": 91000
+      "sha256": "a158aa0362245a7d5041ea8854598a5636ccd0d983940f16a707352de8f9d2c5",
+      "size": 94722
     },
     {
       "path": "scripts/codex-ultra-webpack-native-fixture.cjs",
-      "sha256": "615c01bf0031909d46df0f63014e90772d1c12c0867e61c4ef9c53206cc43743",
-      "size": 16765
+      "sha256": "0492b769c3dc9e3650988eec45f214ff93fcaa28673ce278a4bb9a870123c677",
+      "size": 18109
     },
     {
       "path": "scripts/codex-ultra-webpack-native-fixture.test.cjs",
@@ -3317,13 +3332,13 @@
     },
     {
       "path": "scripts/export_public_source.py",
-      "sha256": "069920863f8a169cc607ed3c285d9f4d54e3f1ba482852af7418f6ba5f9a77be",
-      "size": 45653
+      "sha256": "7cc8915678bbb0864f31b54969e2db846670dd502fd023197162939573dd6d6c",
+      "size": 46315
     },
     {
       "path": "scripts/export_public_source_test.py",
-      "sha256": "c4a57f3f534eef1734ecb8e1937981b5457180248c314f5e43a564709f678aa6",
-      "size": 64033
+      "sha256": "446dd5969d66f03c02de9a6b49b02219f1ec9a88d42d5bc41e565c277db7148b",
+      "size": 64791
     },
     {
       "path": "scripts/fixtures/codex-aggregate-selection-26.1007.js",
@@ -3487,8 +3502,13 @@
     },
     {
       "path": "scripts/invoice-policy.test.cjs",
-      "sha256": "d2feb550b5207e558ac18932104c561d12d9bda65a430516bb271f00645f80d0",
-      "size": 3694
+      "sha256": "ee8cf6c30ab53c8fd69c6c90e61c7251b9e23d34c888c432efb45f5168bda2ba",
+      "size": 4012
+    },
+    {
+      "path": "scripts/invoice-recipients.browser.test.mjs",
+      "sha256": "d3fd31f260186dac0f027e0be68b695f96fba0e027cb5dfeb908a21d3f907a01",
+      "size": 28766
     },
     {
       "path": "scripts/invoice-service-list-download.test.mjs",
@@ -3557,8 +3577,8 @@
     },
     {
       "path": "scripts/one-click-release.ps1",
-      "sha256": "3da4552b872fb7a07a3eb98141e3258dce8ec3bf1161b8e0be07cb6600887ed6",
-      "size": 43785
+      "sha256": "2a0ae245d0a0d62bf71df94d137c155356562dcada11b007d1545764abe651c4",
+      "size": 43806
     },
     {
       "path": "scripts/online-payment-config.test.mjs",
@@ -3617,7 +3637,7 @@
     },
     {
       "path": "scripts/public-source-audit.json",
-      "sha256": "671d6871607e1cf2b489a9e0740a58a0ba7d6f0586eb2b3dc6aba5b9d79b4d80",
+      "sha256": "bbb110b7601fed5b578187da90f82408d77a001d5f458e76b445ee7e903f9f73",
       "size": 52936
     },
     {
@@ -3659,6 +3679,11 @@
       "path": "scripts/public-source-docs/owner-release-decision-1.7.5.md",
       "sha256": "ca3a82d19e990a9bc3ebb96ade90ebd925699686dc4478664b2d4684ac0aedcc",
       "size": 27436
+    },
+    {
+      "path": "scripts/public-source-docs/owner-release-decision-1.7.6.md",
+      "sha256": "0545ec9f4e3ddc0a4541bcf5ebba8fb747081c2b45c9b60715ed6f97e1e7a391",
+      "size": 27298
     },
     {
       "path": "scripts/public-source-docs/publish-update.ps1",
@@ -3767,8 +3792,8 @@
     },
     {
       "path": "scripts/usage-date-rollover.browser.test.mjs",
-      "sha256": "24339389c9771dce9aaee3d968cfbe68524f2c2cce38c80eed49db5901b4d167",
-      "size": 10776
+      "sha256": "8376dc61f686aee5e868a056e3f2f7c0ddec33a3138dd7d8429c431f653134be",
+      "size": 19195
     },
     {
       "path": "scripts/verify-codex-aggregate-context.cjs",
@@ -3782,8 +3807,8 @@
     },
     {
       "path": "scripts/verify-codex-api-mode-installed.cjs",
-      "sha256": "430d996b3ca5cbba6a93de60c9a50bc6f76af1585fd52eb6b0220be0bf20448f",
-      "size": 11763
+      "sha256": "a8a93f950678596b1656067aee7112129ac708462681145348dc88fe495024b7",
+      "size": 11940
     },
     {
       "path": "scripts/verify-codex-api-mode-installed.test.cjs",
@@ -3892,13 +3917,13 @@
     },
     {
       "path": "scripts/verify-public-source.mjs",
-      "sha256": "04fc99f418f8bb403dfb7c2cac3969818adcbd55ba0977bea8fb4ff27f95c70e",
-      "size": 29518
+      "sha256": "f09c76c69b213b4abfd657b444b6ce4f9f89f1938130feec4b0525b8d4054a3d",
+      "size": 29824
     },
     {
       "path": "scripts/verify-public-source.test.mjs",
-      "sha256": "b0501898bcca10a1d6483d06994f039faf8b1341274c173a2f6655c0c49d04b8",
-      "size": 65902
+      "sha256": "9cfeff1f349cdcf913042d58dde7c43f6caa40bd1c3796ed5f8916065e353a5a",
+      "size": 62373
     },
     {
       "path": "scripts/verify-release-artifacts.mjs",
@@ -3927,12 +3952,12 @@
     },
     {
       "path": "src-tauri/Cargo.lock",
-      "sha256": "74865964d6546935c8191dae84485e577cc0928b0768204ad977da0eb8a8b387",
+      "sha256": "90bcc3fe8d1d58279693c457d71849e7d46735e068504108a3214b8876884e3b",
       "size": 164114
     },
     {
       "path": "src-tauri/Cargo.toml",
-      "sha256": "d5e4f8f8e475990197e18715eebd31567aeb0d520fd7f56d094338363473c033",
+      "sha256": "e0069ff4bd8b71a17b679d3cfb650e3e6e9791862b8d58bb8a2b311157f1934b",
       "size": 2201
     },
     {
@@ -4307,8 +4332,8 @@
     },
     {
       "path": "src-tauri/src/codex_aggregate_selection.js",
-      "sha256": "aafc345dbb926c6af5bab3f7160acb42d2cf34fbaf213794e7aaa791307ec320",
-      "size": 14700
+      "sha256": "b24842f0d553853e46d7e0814f067415e71c69ee666409db831b265e83e619ad",
+      "size": 17845
     },
     {
       "path": "src-tauri/src/codex_api_local_projects.rs",
@@ -4327,8 +4352,8 @@
     },
     {
       "path": "src-tauri/src/codex_api_mode_bindings.js",
-      "sha256": "2c66b6a9177f74c81235dc078878c48e4de4f9696892bc522e7cc4df676a5b37",
-      "size": 42685
+      "sha256": "49f994cc57f7bbfae0b47ef1ef6e88e3d3c5aba939a76f4b9d6b6aa3b5166771",
+      "size": 45295
     },
     {
       "path": "src-tauri/src/codex_api_mode_runtime.js",
@@ -4337,8 +4362,8 @@
     },
     {
       "path": "src-tauri/src/codex_api_project_bridge.rs",
-      "sha256": "3c51262f285495f28e396a1e6bb60fcbbb075a01b4bf3139c0681fda74e3bba0",
-      "size": 17373
+      "sha256": "5dc6b004238cfd5472fca11dd78753077e28806a583e93499f3bff9ef53ff46d",
+      "size": 17194
     },
     {
       "path": "src-tauri/src/codex_api_project_bridge_tests.rs",
@@ -4359,6 +4384,11 @@
       "path": "src-tauri/src/codex_config_recovery_integration_tests.rs",
       "sha256": "399c1b78c55a93f2373cf8fcbc577dcf46e049a285dd76f51abc6c05ec47fc0b",
       "size": 2888
+    },
+    {
+      "path": "src-tauri/src/codex_connection.rs",
+      "sha256": "3b769b1048cf8682137db4e413feb9a87cfa595f41b8d944d65989ae5baa8530",
+      "size": 12420
     },
     {
       "path": "src-tauri/src/codex_direct_route_migration.rs",
@@ -4402,13 +4432,13 @@
     },
     {
       "path": "src-tauri/src/codex_locale.rs",
-      "sha256": "e069c1b3d4fde73ee81fb7dcdb5dbd09e24f66258c6237339dafc43f734b2d2e",
+      "sha256": "c5a55e96bb3ac75badccc68c9e03a3f8483cbbb309d7af7ebfe6b5d0f34c7aa2",
       "size": 5770
     },
     {
       "path": "src-tauri/src/codex_locale_runtime.js",
-      "sha256": "8f7f9ae4442d24f4c19a40539d496d31a9778e085553afa404b7e21f313ea4dd",
-      "size": 24222
+      "sha256": "36430783291d44b107c86887e62dc15d2960c10bef3baab9662612b6445b5ea8",
+      "size": 28614
     },
     {
       "path": "src-tauri/src/codex_model_transition_guard.js",
@@ -4416,19 +4446,24 @@
       "size": 59338
     },
     {
+      "path": "src-tauri/src/codex_native_fast_delivery.rs",
+      "sha256": "3382cfb05d2f4dc4346a5d4855b8c075c49d52f8e3ce75db7a4771a75f253115",
+      "size": 16906
+    },
+    {
       "path": "src-tauri/src/codex_native_fast_managed.js",
-      "sha256": "de8e3989b4001bdbf86572dd8c7886847298f76f8541d6105d5f50ba355dba8f",
-      "size": 17225
+      "sha256": "714fd1dc406593a8de5ac85b821725cfd2f776d9c673120984cb9e39d105bd0a",
+      "size": 17902
     },
     {
       "path": "src-tauri/src/codex_native_fast_runtime.js",
-      "sha256": "f50fdf9bb9192e004f6ed45592e1018938997fba3eccb6da1d272c54afdf0457",
-      "size": 10559
+      "sha256": "0cc5d99f0f4d6d9dd18008f84afed4d1733ee7d68f406f09f83ef1aa4a995437",
+      "size": 11271
     },
     {
       "path": "src-tauri/src/codex_native_fast_runtime.rs",
-      "sha256": "8e99456e0c0fa69bb422238e4d4e6bfe709f92b903031ad79f7cd2e44aa9b872",
-      "size": 29176
+      "sha256": "7309efcde8f480aedb20390bfbaf7020094f5c6f21a5142eceb6957593de906b",
+      "size": 36774
     },
     {
       "path": "src-tauri/src/codex_official_auth_verification.rs",
@@ -4447,18 +4482,18 @@
     },
     {
       "path": "src-tauri/src/codex_plugin_bindings.js",
-      "sha256": "1788a3b1f036723464a9497059455644c676735fa8d22c0c6a8a3099d2a36cd8",
-      "size": 10477
+      "sha256": "d1f82b1912c35eee72bec1f2f8b6609b6f10cddbbff87208f25539fa927a0db5",
+      "size": 13244
     },
     {
       "path": "src-tauri/src/codex_plugin_market.rs",
-      "sha256": "76b0fc9e9e5846928a45fa0c70ea7e27437156c785128a3740000b7e2f6bb88c",
-      "size": 97441
+      "sha256": "e37ffc270b099ad79b353a27e06406797c3bec7420b546b23d2123a5bcc5e509",
+      "size": 107677
     },
     {
       "path": "src-tauri/src/codex_plugin_runtime.js",
-      "sha256": "646986964e0cf864c29853d84af23dec467f2a4143875ad8c38bd695de538133",
-      "size": 22533
+      "sha256": "3f8c7e9eea319605019a473757b790e3f5fac055ad475ff597298475eccf828a",
+      "size": 23848
     },
     {
       "path": "src-tauri/src/codex_project_compat.rs",
@@ -4507,13 +4542,13 @@
     },
     {
       "path": "src-tauri/src/codex_runtime_bridge.rs",
-      "sha256": "cd5deb9f7267027f07ca379af647235b4840deb2ba8cbc70f150fdf9ca10e8a4",
-      "size": 14176
+      "sha256": "8b07b3d0b80832e51a4bcbc7d85274102dcbd6e172c2dd131eaa998a6a680238",
+      "size": 15579
     },
     {
       "path": "src-tauri/src/codex_runtime_bridge_tests.rs",
-      "sha256": "ade913048094a818a837e7450075f633f72341c8f3e9485c9b254113781b5ac6",
-      "size": 17248
+      "sha256": "e2a840760172e785b1cc8dfb167bf3be7af69b7ee9ee97431ad310535458ab89",
+      "size": 18266
     },
     {
       "path": "src-tauri/src/codex_session_cache_tests.rs",
@@ -4542,13 +4577,13 @@
     },
     {
       "path": "src-tauri/src/codex_theme_status.rs",
-      "sha256": "50ae15a8627e75d8009b8dd8ee560d4577e7ed750736cd0b81fc1b4d3fa7e3c0",
+      "sha256": "c8434baa1a2221d64dba4c383ba0fefd63820ce09c1dc253c566fcd4a634963c",
       "size": 6525
     },
     {
       "path": "src-tauri/src/codex_themes.rs",
-      "sha256": "7b9cb7c05ecd4767f1169203f78e0f343dfe59ffe3364465a2ddb8f70896acf6",
-      "size": 54061
+      "sha256": "67a23dfa79da7e4a02727f7ac3499c16870390afb47c48c977ef259423796ad7",
+      "size": 55575
     },
     {
       "path": "src-tauri/src/codex_ultra_catalog_tests.rs",
@@ -4572,8 +4607,8 @@
     },
     {
       "path": "src-tauri/src/codex_ultra_runtime.js",
-      "sha256": "26dd860efddaf941a296deb65573511e3eff16f7eb3b6d398c881a3e0c4b6ea8",
-      "size": 68848
+      "sha256": "1e8bbce5fbfb513977c4cb0848f84de45559c8d06a94069ee8ab86db5eedde9c",
+      "size": 70723
     },
     {
       "path": "src-tauri/src/codex_ultra_runtime.rs",
@@ -4592,8 +4627,8 @@
     },
     {
       "path": "src-tauri/src/desktop_model_support_tests.rs",
-      "sha256": "a34d09635c620377725d2554c178fff11be1b581663021c5e643c79bdaa96742",
-      "size": 45457
+      "sha256": "eeb0d864fac5061c81198aa574493e3d15c549990cd9f4be5673740d4db9292a",
+      "size": 46814
     },
     {
       "path": "src-tauri/src/gaoge_image_mcp_ui.html",
@@ -4622,8 +4657,8 @@
     },
     {
       "path": "src-tauri/src/lib.rs",
-      "sha256": "13bc60872ca05911d94ecdf163842eb2e79292ea8e94d6ac4c43f506ccb1a815",
-      "size": 2166109
+      "sha256": "aad6f8276bbed1a7e271688f8616f449a1eb880a7f7c13c060deb89e2250096c",
+      "size": 2174042
     },
     {
       "path": "src-tauri/src/macos_secure_storage.rs",
@@ -4662,8 +4697,8 @@
     },
     {
       "path": "src-tauri/src/third_party/codex-plus-plus/NOTICE.md",
-      "sha256": "bb69aa7241f1d75ec839d236db8a439adb04f16784110db6b744c984b44f2f5d",
-      "size": 3366
+      "sha256": "a84a35b81aa1031a80564c8f6584bb866b55deb5aaffbdcb504e4f5f114737fc",
+      "size": 4638
     },
     {
       "path": "src-tauri/src/third_party/codex-plus-plus/locale-prelude.upstream.js",
@@ -4822,7 +4857,7 @@
     },
     {
       "path": "src-tauri/tauri.conf.json",
-      "sha256": "99d4da86029f2405d430b52a87792d3579083c37ff7c6c88b0d5d0c6c47686f5",
+      "sha256": "d5f6fa865b181753058b49f4c728f3fc50d67fe41846a4a5cb5e32c2807adcdc",
       "size": 2309
     },
     {
@@ -4862,8 +4897,8 @@
     },
     {
       "path": "src/api.ts",
-      "sha256": "c5553fb53701c2d01ede9ded895dd23b7e36ff0a403d33a46ad5b74b067ed5bf",
-      "size": 72295
+      "sha256": "ca663afb0b93ebe5a591d6b34e876d12609ba3e4abebe8954e5b55fb4d83ad16",
+      "size": 75027
     },
     {
       "path": "src/assets/customer-logos/beike.png",
@@ -5116,9 +5151,14 @@
       "size": 7393
     },
     {
+      "path": "src/components/CodexConnectionStatus.vue",
+      "sha256": "407d6debe06b5f78ff91bd411681877974283e4002e7c661f931d30e7b43d850",
+      "size": 4187
+    },
+    {
       "path": "src/components/CodexPluginMarket.vue",
-      "sha256": "ed6cc1071df50b8e90b0b62d2e075d524f09e8b6de0f4e2b54c8c75b7eb319c4",
-      "size": 32615
+      "sha256": "7c4426d25449049c1ea0e494e6a19dccb86bfc8d071a3a6a2ad1b823c1f217fa",
+      "size": 34484
     },
     {
       "path": "src/components/CodexSessionImportDialog.vue",
@@ -5129,6 +5169,11 @@
       "path": "src/components/InvitationDownloadPage.vue",
       "sha256": "b6969181c7dc9b69964663cdce639b4e4eadc4ea219a3b9d7dc23619897e651f",
       "size": 46121
+    },
+    {
+      "path": "src/components/InvoiceRecipients.vue",
+      "sha256": "da0f62a60fa975b0ffa112cc301157edf76335f53b836997700b3e5043cc5a15",
+      "size": 17020
     },
     {
       "path": "src/components/LoginBrandPanel.vue",
@@ -5161,14 +5206,29 @@
       "size": 4856
     },
     {
+      "path": "src/components/UsageCharts.vue",
+      "sha256": "c4cccf6b9f032faabd8bab54b1d6e08ac03486a020f9bce1115e2bfd381c0a93",
+      "size": 2775
+    },
+    {
+      "path": "src/components/UsageDistribution.vue",
+      "sha256": "a313486dbe615e2f42c2df433f62bf75786abf18bce412d29a4cdb70f85ed61f",
+      "size": 5701
+    },
+    {
       "path": "src/components/UsageLatency.vue",
       "sha256": "6debcafeff3be917d16ce822b16305b86899181954d8faa650d021fba515e8d3",
       "size": 3004
     },
     {
+      "path": "src/components/UsageTokenTrend.vue",
+      "sha256": "3bfc0e8fb8f4d65087ca1c0d9763422d51e22f001d1999f231dba24f07729353",
+      "size": 4258
+    },
+    {
       "path": "src/components/新版主题.vue",
-      "sha256": "414965618b104dcd85b9fd39575675f311f58f49967b7628a6cf0f5ffe9542d1",
-      "size": 1458054
+      "sha256": "3a1be49bbc22b522003209a092b59bc85e94e13bef05181037762a179ce033d3",
+      "size": 1468489
     },
     {
       "path": "src/data/plugin-catalog-curated.json",
@@ -5202,8 +5262,8 @@
     },
     {
       "path": "src/desktop-api.ts",
-      "sha256": "55ff2606c6d26aff00096c9b60e2d3618fa088e6903bd50c9a58df2f7c2258b7",
-      "size": 20733
+      "sha256": "00c3fe3d7bee0139ca09e25e4934bf5405d41db205831da5811b9387b1008cfc",
+      "size": 20819
     },
     {
       "path": "src/desktop-telemetry.ts",
@@ -5217,8 +5277,8 @@
     },
     {
       "path": "src/env.d.ts",
-      "sha256": "56a2786d987663d4534aca8b25c2c821fb982b4fce69467b4caeff45c0938b01",
-      "size": 47991
+      "sha256": "b62cc92f9e1a32c38432c2d4c482d8ffb1f4fedf5fc7351a2c1a460b8550beac",
+      "size": 48415
     },
     {
       "path": "src/error-report.ts",
@@ -5294,6 +5354,11 @@
       "path": "src/sms-receiver-countries.ts",
       "sha256": "958115a4f6fef549535b77661623c4f3c0fc4537b7d33165489f067424da6375",
       "size": 13474
+    },
+    {
+      "path": "src/usage-format.ts",
+      "sha256": "1b0d8b34fd7c3188447642f23a692123be99838aff96ed178c56232a4b2caf8f",
+      "size": 534
     },
     {
       "path": "theme-resources/README.md",

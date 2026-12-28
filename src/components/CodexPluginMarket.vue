@@ -13,7 +13,7 @@ const props = withDefaults(defineProps<{
 }>(), { restartBusy: false, restartNotice: '', restartError: '', restartWarning: '', restartRevision: 0 })
 const emit = defineEmits<{ restart: [] }>()
 
-type MarketFilter = 'all' | 'installable' | 'installed' | 'updates' | 'auth'
+type MarketFilter = 'all' | 'installable' | 'installed' | 'skills' | 'updates' | 'auth'
 type MutationKind = 'install' | 'uninstall' | 'enable' | 'disable'
 const source = ref<GaogeDesktopCodexPluginMarketSource>('public')
 const filter = ref<MarketFilter>('all')
@@ -33,7 +33,6 @@ let disposed = false
 let catalogGeneration = 0
 let operationGeneration = 0
 let pollingTimer: ReturnType<typeof setInterval> | undefined
-let pollingInFlight = false
 
 const desktopAvailable = computed(() => Boolean(window.gaogeDesktop?.listCodexPlugins))
 const busy = computed(() => loading.value || Boolean(actionId.value) || props.restartBusy)
@@ -47,6 +46,7 @@ const counts = computed(() => ({
   all: plugins.value.length,
   installable: plugins.value.filter(plugin => plugin.installable && !plugin.installed).length,
   installed: plugins.value.filter(plugin => plugin.installed).length,
+  skills: plugins.value.filter(plugin => plugin.installed && plugin.installedSkills?.length).length,
   updates: plugins.value.filter(plugin => plugin.updateAvailable).length,
   auth: plugins.value.filter(plugin => plugin.requiresAuth).length,
 }))
@@ -54,6 +54,7 @@ const tabs = computed(() => [
   { id: 'all' as const, label: '全部插件', count: counts.value.all },
   { id: 'installable' as const, label: '可安装', count: counts.value.installable },
   { id: 'installed' as const, label: '已安装', count: counts.value.installed },
+  { id: 'skills' as const, label: '含本地技能', count: counts.value.skills },
   { id: 'updates' as const, label: '有更新', count: counts.value.updates },
   { id: 'auth' as const, label: '需服务授权', count: counts.value.auth },
 ])
@@ -62,6 +63,7 @@ const matchingPlugins = computed(() => {
   return localizedPlugins.value.filter(plugin => {
     if (filter.value === 'installable' && (!plugin.installable || plugin.installed)) return false
     if (filter.value === 'installed' && !plugin.installed) return false
+    if (filter.value === 'skills' && (!plugin.installed || !plugin.installedSkills?.length)) return false
     if (filter.value === 'updates' && !plugin.updateAvailable) return false
     if (filter.value === 'auth' && !plugin.requiresAuth) return false
     if (!terms.length) return true
@@ -69,6 +71,7 @@ const matchingPlugins = computed(() => {
     const haystack = [
       plugin.localized.title, plugin.localized.description, ...plugin.localized.tags, categoryLabel,
       plugin.displayName, plugin.name, plugin.description, plugin.author, ...(plugin.tags || []),
+      ...(plugin.installedSkills || []),
     ].join(' ').toLocaleLowerCase()
     return terms.every(term => haystack.includes(term))
   })
@@ -89,6 +92,7 @@ const emptyLabel = computed(() => {
   if (query.value.trim()) return '没有找到匹配的插件'
   if (category.value !== 'all') return '这个分类中没有符合条件的插件'
   if (filter.value === 'installed') return '这个市场中还没有已安装的插件'
+  if (filter.value === 'skills') return '这个市场已安装的插件中没有找到本地技能'
   if (filter.value === 'updates') return '已安装的插件暂无更新'
   if (filter.value === 'auth') return '这个市场中没有需要服务授权的插件'
   if (filter.value === 'installable') return '暂时没有可安装的插件'
@@ -121,13 +125,14 @@ function stopInstallPolling() {
 }
 function startInstallPolling(id: string, requestedSource: GaogeDesktopCodexPluginMarketSource, generation: number) {
   stopInstallPolling()
+  let pollingInFlight = false
   const poll = async () => {
     if (disposed || pollingInFlight || operationGeneration !== generation || actionId.value !== id) return
     if (!window.gaogeDesktop?.getCodexPluginInstallStatus) return
     pollingInFlight = true
     try {
       const status = await window.gaogeDesktop.getCodexPluginInstallStatus({ source: requestedSource, id })
-      if (disposed || operationGeneration !== generation || actionId.value !== id) return
+      if (disposed || operationGeneration !== generation || actionId.value !== id || !status.busy) return
       const stageLabels: Record<string, string> = {
         downloading: '正在下载插件', verifying: '正在校验插件', extracting: '正在展开插件',
         installing: '正在安装插件', registering: '正在写入插件配置', complete: '安装完成',
@@ -186,8 +191,21 @@ async function mutate(plugin: GaogeDesktopCodexMarketPlugin, kind: MutationKind)
       if (!desktop.setCodexPluginEnabled) throw new Error('当前桌面版本不支持管理插件，请更新软件。')
       result = await desktop.setCodexPluginEnabled({ source: requestedSource, id: plugin.id, enabled: kind === 'enable' })
     }
-    if (disposed || generation !== operationGeneration) return
+    if (disposed || generation !== operationGeneration || requestedSource !== source.value) return
     if (result.status === 'error' || result.status === 'failed') throw new Error(result.message || '插件操作未完成，请重试。')
+    // The command has committed. Keep its result visible if reloading fails;
+    // a toggle response only describes the installed version, not the catalog.
+    const current = catalog.value?.plugins.find(item => item.id === plugin.id)
+    if (current && catalog.value) {
+      if (kind === 'uninstall') {
+        if (!current.installable) catalog.value.plugins = catalog.value.plugins.filter(item => item.id !== plugin.id)
+        else Object.assign(current, { installed: false, managed: false, enabled: false, installedVersion: null, installedSkills: undefined, updateAvailable: false })
+      } else if (kind === 'enable' || kind === 'disable') {
+        current.enabled = result.plugin?.enabled ?? kind === 'enable'
+      } else if (result.plugin?.id === plugin.id) {
+        Object.assign(current, result.plugin)
+      }
+    }
     restartRequired.value = restartRequired.value || Boolean(result.restartRequired)
     const verb = kind === 'install' ? (plugin.installed ? '更新' : '安装') : kind === 'uninstall' ? '卸载' : kind === 'enable' ? '启用' : '停用'
     notice.value = result.message || `${displayName(plugin)} 已${verb}。`
@@ -247,7 +265,7 @@ onBeforeUnmount(() => {
     <div v-if="notice || (restartFeedbackVisible && restartNotice)" class="plugin-feedback success" role="status"><Check :size="16" /><span>{{ notice || (restartFeedbackVisible ? restartNotice : '') }}</span></div>
 
     <div class="plugin-toolbar">
-      <label class="plugin-search"><Search :size="17" /><input v-model="query" type="search" placeholder="搜索中文名称、原名、用途或标签" aria-label="搜索插件" /><button v-if="query" class="plugin-clear" type="button" aria-label="清空搜索" @click="query = ''"><X :size="14" /></button></label>
+      <label class="plugin-search"><Search :size="17" /><input v-model="query" type="search" placeholder="搜索插件名称、用途、标签或已安装技能" aria-label="搜索插件" /><button v-if="query" class="plugin-clear" type="button" aria-label="清空搜索" @click="query = ''"><X :size="14" /></button></label>
       <div class="plugin-source"><select v-model="source" aria-label="插件市场来源" :disabled="busy"><option value="public">公开精选</option><option value="full">全部插件</option></select><ChevronDown :size="14" /></div>
       <button class="plugin-icon-button" type="button" :disabled="busy || !desktopAvailable" aria-label="刷新插件市场" title="刷新插件市场" @click="loadCatalog(true)"><RefreshCcw :size="17" :class="{ spinning: loading }" /></button>
     </div>
@@ -274,7 +292,11 @@ onBeforeUnmount(() => {
         <div class="plugin-card-heading"><span class="plugin-package-icon"><Package :size="18" /></span><h3 :title="plugin.localized.originalName !== displayName(plugin) ? `${displayName(plugin)}（${plugin.localized.originalName}）` : displayName(plugin)">{{ displayName(plugin) }}</h3><span v-if="plugin.requiresAuth" class="plugin-auth-badge" title="首次使用时需要连接外部服务" aria-label="需要服务授权"><KeyRound :size="13" /></span><span v-if="plugin.installed" class="plugin-installed-badge" :class="{ disabled: !plugin.enabled }">{{ plugin.enabled ? '已启用' : '已停用' }}</span></div>
         <p class="plugin-description" :title="plugin.localized.description">{{ plugin.localized.description }}</p>
         <details v-if="plugin.description && plugin.description !== plugin.localized.description" class="plugin-original"><summary>查看原文</summary><p>{{ plugin.description }}</p></details>
-        <div class="plugin-card-details"><span v-if="plugin.author" :title="plugin.author">{{ plugin.author }}</span><span v-if="plugin.skills">{{ plugin.skills }} 个技能</span><span v-if="plugin.localized.tags.length" class="plugin-tag" :title="plugin.localized.tags.join(' · ')">{{ plugin.localized.tags[0] }}</span></div>
+        <details v-if="plugin.installedSkills?.length" class="plugin-original plugin-skills" :open="filter === 'skills'">
+          <summary>已安装技能（{{ plugin.installedSkills.length }}）</summary>
+          <ul><li v-for="name in plugin.installedSkills" :key="name">{{ name }}</li></ul>
+        </details>
+        <div class="plugin-card-details"><span v-if="plugin.author" :title="plugin.author">{{ plugin.author }}</span><span v-if="plugin.skills && !plugin.installedSkills">{{ plugin.skills }} 个技能</span><span v-if="plugin.localized.tags.length" class="plugin-tag" :title="plugin.localized.tags.join(' · ')">{{ plugin.localized.tags[0] }}</span></div>
         <div class="plugin-card-footer"><div class="plugin-version"><span :title="plugin.installedVersion && plugin.installedVersion !== plugin.version ? `已安装 v${plugin.installedVersion}` : ''">v{{ plugin.version || plugin.installedVersion || '—' }}</span><span v-if="formatBytes(plugin.bytes)">{{ formatBytes(plugin.bytes) }}</span><span v-if="plugin.installed && plugin.updateAvailable" class="plugin-update-label">有更新</span></div><div class="plugin-card-actions"><template v-if="plugin.installed && plugin.managed"><button class="plugin-icon-button" type="button" :disabled="busy" :aria-label="`${plugin.enabled ? '停用' : '启用'} ${displayName(plugin)}`" :title="plugin.enabled ? '停用插件' : '启用插件'" @click="mutate(plugin, plugin.enabled ? 'disable' : 'enable')"><Power :size="15" /></button><button class="plugin-icon-button remove" type="button" :disabled="busy" :aria-label="`卸载 ${displayName(plugin)}`" title="卸载插件" @click="mutate(plugin, 'uninstall')"><Trash2 :size="15" /></button></template><button v-if="plugin.installable && (!plugin.installed || (plugin.updateAvailable && plugin.managed))" class="plugin-button install" type="button" :disabled="busy" @click="mutate(plugin, 'install')"><LoaderCircle v-if="actionId === plugin.id" :size="14" class="spinning" /><ArrowUpCircle v-else-if="plugin.updateAvailable" :size="14" /><ArrowDownToLine v-else :size="14" />{{ actionLabel(plugin) }}</button><span v-else-if="plugin.installed && !plugin.managed" class="plugin-external-install" title="此插件由其他来源安装，请在原安装入口中管理。">其他来源安装</span><span v-else-if="!plugin.installed" class="plugin-external-install">暂不可安装</span></div></div>
         <div v-if="actionId === plugin.id" class="plugin-progress" role="status"><LoaderCircle :size="13" class="spinning" /><span>{{ progressMessage || actionLabel(plugin) }}</span></div>
       </article>
@@ -356,6 +378,8 @@ onBeforeUnmount(() => {
 .plugin-description { margin: 10px 0 9px; color: var(--pm-muted); font-size: 11px; line-height: 1.8; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; min-height: 39px; overflow-wrap: anywhere; }
 .plugin-original { margin: -3px 0 10px; color: var(--pm-muted); font-size: 10px; line-height: 1.7; }
 .plugin-original summary { width: fit-content; cursor: pointer; }
+.plugin-skills summary { color: var(--pm-accent); font-size: 11px; }
+.plugin-skills ul { max-height: 8rem; overflow: auto; margin: 5px 0 0; padding-left: 18px; overflow-wrap: anywhere; }
 .plugin-original p { margin: 7px 0 0; padding: 8px 10px; border-left: 2px solid var(--pm-border); overflow-wrap: anywhere; white-space: pre-wrap; }
 .plugin-card-details { display: flex; align-items: center; gap: 9px; min-width: 0; min-height: 18px; margin-bottom: 8px; color: var(--pm-muted); font-size: 9px; }
 .plugin-card-details > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

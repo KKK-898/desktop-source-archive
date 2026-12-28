@@ -7,13 +7,13 @@ const split = require('./codex-api-split-native-fixture.cjs')
 
 // The 26.1111 renderer imports browser auth only for side effects at these two
 // desktop call sites. Do not load that implementation or simulate credentials.
-function reviewBrowserAuthImports(records, factorySources, splitRenderer = false) {
+function reviewBrowserAuthImports(records, factorySources, splitRenderer = false, current = false) {
   const owners = []
   for (const {id, node, tree} of records) {
     const loader = node.parameters[2].name.getText(tree)
     function visit(child) {
       if (ts.isCallExpression(child) && ts.isIdentifier(child.expression) && child.expression.text === loader
-          && child.arguments.some(arg => ts.isStringLiteral(arg) && arg.text === (splitRenderer ? 'QdUF' : 'Au4v'))) {
+          && child.arguments.some(arg => ts.isStringLiteral(arg) && arg.text === (current ? 'ut0t' : splitRenderer ? 'QdUF' : 'Au4v'))) {
         let expression = child
         while (ts.isBinaryExpression(expression.parent) && expression.parent.operatorToken.kind === ts.SyntaxKind.CommaToken) expression = expression.parent
         assert.ok(child.arguments.length === 1 && ts.isExpressionStatement(expression.parent)
@@ -25,13 +25,14 @@ function reviewBrowserAuthImports(records, factorySources, splitRenderer = false
     visit(node.body)
   }
   if (!owners.length && !splitRenderer) return false
-  assert.deepEqual(owners.sort(), ['CWeU', 'T8X0'], 'Unreviewed browser auth import sites')
+  assert.deepEqual(owners.sort(), current ? ['k78P', 'rJaI'] : ['CWeU', 'T8X0'], 'Unreviewed browser auth import sites')
   // An unused import can still execute initialization. Pin the actual factory,
   // not just its module ID, before substituting the desktop-only test boundary.
   const sources = factorySources()
   assert.equal(sources.length, 1, 'Expected one reviewed browser auth factory')
   assert.equal(createHash('sha256').update(sources[0]).digest('hex'),
-    splitRenderer ? '9c411f8f0f96dd6254519ca7ba3d1623f3d4f736964c5e239eb211f0d6101c54'
+    current ? '8dd3a0df0d3820cbf5c5365c4d4fef7b891db8fcafa145e9a0d3a257cfaf6e93'
+      : splitRenderer ? '9c411f8f0f96dd6254519ca7ba3d1623f3d4f736964c5e239eb211f0d6101c54'
       : '2ef5557aa8e57ffc5792997871cfd601c91b8a2cd9957c86e6cb28a2cebffd19', 'Unreviewed browser auth initialization')
   return true
 }
@@ -39,7 +40,9 @@ function reviewBrowserAuthImports(records, factorySources, splitRenderer = false
 // Read installed code, but execute only these reviewed leaf modules against
 // in-memory services. No application entry, real IPC, credentials or files run.
 function nativeWebpackApiFixture(packagePath) {
-  const modern = JSON.parse(asar.extractFile(packagePath, 'package.json')).version === split.splitVersion
+  const version = split.versionOf(packagePath)
+  const modern = split.isSplitVersion(version)
+  const current = version === split.currentVersion
   const files = asar.listPackage(packagePath).map(name => name.replace(/^[\\/]/, ''))
   const sources = new Map(), modules = new Map()
   const read = file => { if (!sources.has(file)) sources.set(file, asar.extractFile(packagePath, file).toString()); return sources.get(file) }
@@ -66,7 +69,11 @@ function nativeWebpackApiFixture(packagePath) {
     return [setter,policy,auth,access,statsig,product,sidebar]
   }
   const records=modern?split.modeFactories(packagePath):legacyFactories()
-  const scopeFactories = modern ? [
+  const scopeFactories = current ? [
+    split.reviewed(packagePath,'common','VcGF','5773708489308e39db14b275b24dad347609533788dd75828a635bb22fea5a65'),
+    split.reviewed(packagePath,'common','VhEz','6ba8a81582daa0525d04c1b8c95b5544168a72a9df72102319005aae9d7e88da'),
+    split.reviewed(packagePath,'common','Ne9G','1115c907ec7e1c91fd0552ddc6c7866e3ee62c449f83b71cface535b698497b1'),
+  ] : modern ? [
     split.reviewed(packagePath,'common','UXNP','eeeb2afb6cca912675531237c9bf4f9d18755d6d3722814a81aa9355d23fec23'),
     split.reviewed(packagePath,'common','Y1Qx','6ba8a81582daa0525d04c1b8c95b5544168a72a9df72102319005aae9d7e88da'),
     split.reviewed(packagePath,'common','wcOc','1115c907ec7e1c91fd0552ddc6c7866e3ee62c449f83b71cface535b698497b1'),
@@ -75,7 +82,7 @@ function nativeWebpackApiFixture(packagePath) {
   const moduleIds=records.map(record=>record.id || record.node.name.getText(record.tree).replace(/^"|"$/g,''))
   if(!modern) assert.deepEqual(moduleIds,['qixt','r8WG','CWeU','eFn4','OMIV','T8X0','pasN'],'Unreviewed installed mode module closure requires review')
   const browserAuthUnused = reviewBrowserAuthImports(records, () => {
-    if (modern) return [split.chunk(packagePath, 'common').get('QdUF').source]
+    if (modern) return [split.chunk(packagePath, 'common').get(current?'ut0t':'QdUF').source]
     const sources = []
     for (const file of renderer) {
       if (/(?:^|[,{])\s*"?Au4v"?\s*\(/.test(read(file))) {
@@ -83,7 +90,7 @@ function nativeWebpackApiFixture(packagePath) {
       }
     }
     return sources
-  }, modern)
+  }, modern, current)
   const controlFiles=renderer.filter(file=>read(file).includes('sidebarElectron.productMode.work.description.recommended'))
   const controlSources=[]
   if (modern) {
@@ -92,7 +99,7 @@ function nativeWebpackApiFixture(packagePath) {
         && n.getText().includes('onDismissCoachmark:') && n.getText().includes('onCloseAutoFocus:')) controlSources.push(n.getText())
       ts.forEachChild(n, visit)
     }
-    visit(split.chunk(packagePath, 'ui').get('JeTn').node)
+    visit(split.chunk(packagePath, 'ui').get(current?'RSO8':'JeTn').node)
   }
   for(const file of controlFiles){const tree=ts.createSourceFile(file,read(file),ts.ScriptTarget.Latest,true,ts.ScriptKind.JS);function visit(node){if(ts.isFunctionDeclaration(node)&&node.body){const source=node.getText(tree);if(source.includes('sidebarElectron.productMode.trigger')&&source.includes('sidebarElectron.productMode.work.description.recommended')&&source.includes('sidebarElectron.productMode.codex.description.developer'))controlSources.push(source)}ts.forEachChild(node,visit)}visit(tree)}
   const controlSource=one(controlSources,'native product mode UI component')
@@ -155,14 +162,25 @@ function nativeWebpackApiFixture(packagePath) {
         gb5j:{o:()=>null,M:descriptor(null),y:descriptor(null),w:descriptor(null)}, Ietk:{j:descriptor('ready')}
       })
     }
-    if (browserAuthUnused) stubs[modern?'QdUF':'Au4v'] = new Proxy(Object.freeze({}), {get(){throw Error('Browser auth is unavailable in the desktop fixture')}})
+    if (current) {
+      Object.assign(stubs, {
+        KQsa:stubs.fo2r, K9HU:stubs.OWtl, J3me:stubs.GaA7, fsOb:stubs.RqCy, zi5V:stubs.wS3P,
+        KG49:{v:primitive.vP,b:primitive.bD,i:primitive.i1,Y:primitive.Y},
+        DoHp:{}, gJRY:stubs.yGJW, U8qn:stubs.RxZZ, KqEj:stubs.gb5j, NAKe:stubs.Ietk,
+        LVc8:stubs.rvFo, Qld3:{}, ltGG:{}, kDkR:{}, tIwb:{}, IAkZ:{}, QCHI:{},
+        h9nt:{}, EKve:{}, eh4V:stubs.Q24J, gG1l:{u:descriptor({data:[]})}, BVO9:{},
+        vLWk:stubs.i4d2, tslf:stubs.kpIY, loGw:stubs.Nwp9, XKbs:{}, ku3k:{}, pRX7:{}, RCTX:{},
+      })
+    }
+    if (browserAuthUnused) stubs[current?'ut0t':modern?'QdUF':'Au4v'] = new Proxy(Object.freeze({}), {get(){throw Error('Browser auth is unavailable in the desktop fixture')}})
     function requireNative(id){if(cache[id])return cache[id].exports;if(Object.hasOwn(stubs,id)){cache[id]={exports:stubs[id]};return stubs[id]}if(!methods[id])throw Error('Unreviewed native dependency '+id);const entry={exports:{}};cache[id]=entry;methods[id](entry,entry.exports,requireNative);return entry.exports}
     requireNative.d=(target,getters,constants)=>{for(const[key,get]of Object.entries(getters))Object.defineProperty(target,key,{enumerable:true,get});for(const[key,value]of Object.entries(constants||{}))Object.defineProperty(target,key,{enumerable:true,value})}
     requireNative.m=methods;requireNative.c=cache
     if (modern) requireNative.j = '348410'
     for(const id of moduleIds)requireNative(id)
-    const realAuth=modern?cache.CWeU.exports.P:cache.CWeU.exports.PO,input=modern?cache.OFP1.exports.$:cache.eFn4.exports.$S,stats=modern?cache.OMIV.exports.M:cache.OMIV.exports.M9
-    const cloud=modern?cache.OFP1.exports.x:cache.eFn4.exports.xI
+    const [setterExports,,authExports,accessExports,statsExports,productExports,sidebarExports] = moduleIds.map(id=>cache[id].exports)
+    const realAuth=modern?authExports.P:authExports.PO,input=modern?accessExports.$:accessExports.$S,stats=modern?statsExports.M:statsExports.M9
+    const cloud=modern?accessExports.x:accessExports.xI
     const setIdentity=(next,method=next?.authMethod)=>{native.setIdentity(next);scope.set(realAuth,{authMethod:method,authLoading:false,accountId:next?.accountId??null,authenticatedAccountId:next?.accountId??null,hasChatGptToken:method==='chatgpt'});scope.set(input,{accountId:next?.accountId??null,accountInfoError:false,accountInfoLoading:false,authLoading:false,authMethod:method,plan:method==='chatgpt'?'plus':null,supportedSurface:true,workCloudSupportedSurface:true});scope.set(stats,{getContext:()=>({user:{userID:next?.userId??null,customIDs:{account_id:next?.accountId??null,stableID:next?.stableId??null},custom:{auth_method:method}}}),getFeatureGate:()=>({value:false,details:{reason:'synthetic'}}),checkGate:()=>false})}
     setIdentity(identity,authMethod)
     const root={stateNode:{}},scopeFiber={memoizedState:{memoizedState:{current:scope}},return:root};root.child=scopeFiber;root.stateNode.current=root
@@ -174,19 +192,19 @@ function nativeWebpackApiFixture(packagePath) {
       const react = {createContext:value=>({value}),use:value=>value.value,
         useMemo(run,deps) {const value=run();scopeFiber.memoizedState.memoizedState=[value,deps];return value}}
       cache.PsLZ.exports = react
-      stubs.XlLI = {Q:()=>null}
-      stubs.kCjN = {G:(token,chain,node)=>{
+      stubs[current?'xXcf':'XlLI'] = {Q:()=>null}
+      stubs[current?'Tipu':'kCjN'] = {G:(token,chain,node)=>{
         assert.equal(token,appScope)
         assert.equal(node,scope.node)
         return scope
       }}
-      const provider = requireNative('wcOc')
+      const provider = requireNative(scopeFactories[2].id)
       provider.R.value.set(appScope.id,context)
-      assert.equal(requireNative('UXNP').g(appScope),scope)
+      assert.equal(requireNative(scopeFactories[0].id).g(appScope),scope)
     }
     const element={__reactContainer$fixture:root},document={documentElement:null,body:null,getElementById:()=>element,querySelectorAll:()=>[]}
-    return {module:{__webpack_require__:requireNative},scope,document,values,settings,events:native.events,setIdentity,descriptors:{realAuth,input,stats,cloud},productMode:{setProduct:modern?cache.T8X0.exports.C:cache.T8X0.exports.Ct,sidebarDescriptor:cache.pasN.exports.l,workEnabled:modern?cache.qixt.exports.e:cache.qixt.exports.e2,homeDescriptor},controlType,sources:{product:product.source,sidebar:sidebar.source,setter:setter.source,policy:policy.source,auth:auth.source,access:access.source},root}
+    return {module:{__webpack_require__:requireNative},scope,document,values,settings,events:native.events,setIdentity,descriptors:{realAuth,input,stats,cloud},productMode:{setProduct:modern?productExports.C:productExports.Ct,sidebarDescriptor:sidebarExports.l,workEnabled:modern?setterExports.e:setterExports.e2,homeDescriptor},controlType,sources:{product:product.source,sidebar:sidebar.source,setter:setter.source,policy:policy.source,auth:auth.source,access:access.source},root}
   }
-  return {format:'webpack',packageVersion:JSON.parse(asar.extractFile(packagePath,'package.json').toString()).version,createHarness,settingsSources:methods,rendererSources:records.map(record=>record.source),mainFile}
+  return {format:'webpack',packageVersion:version,setterId:moduleIds[0],policyId:moduleIds[1],createHarness,settingsSources:methods,rendererSources:records.map(record=>record.source),mainFile}
 }
 module.exports={nativeWebpackApiFixture,reviewBrowserAuthImports}

@@ -4,7 +4,7 @@
  * Only the locale setting and the i18n experiment are changed. No page reload,
  * application restart, module factory execution or Navigator prototype mutation.
  */
-var CODEX_LOCALE_RUNTIME_VERSION = 1;
+var CODEX_LOCALE_RUNTIME_VERSION = 3;
 
 function codexLocaleExports(module) {
   if (!module || typeof module !== 'object') return [];
@@ -48,15 +48,24 @@ function codexLocaleSettingsFromModule(module) {
   }, async write(value) { await call('set-setting', { params: { key: 'localeOverride', value } }); } };
 }
 
-// The reviewed 26.1103 export getters reference already initialized modules.
+// The reviewed export getters reference already initialized modules.
 // Calling webpack require or searching arbitrary RPC proxies is unnecessary.
 function codexLocaleSettingsFromRegistry(module) {
   const require = module?.__webpack_require__;
   if (typeof require !== 'function' || !require.c || !require.m) return null;
-  const readerModule = require.c.RxZZ?.exports, descriptorModule = require.c.DBCl?.exports;
-  if (!readerModule || !descriptorModule) return null;
-  const read = readerModule.LA, write = readerModule.cz;
-  const setting = descriptorModule.Szl?.localeOverride;
+  const current = !!require.c.U8qn?.exports;
+  if (current && require.c.RxZZ?.exports) return null;
+  const readerModule = require.c[current ? 'U8qn' : 'RxZZ']?.exports;
+  if (!readerModule) return null;
+  // 26.1215: P is the optimistic UI mutation. The low-level settings write
+  // used for a reversible, verified override is exported as $.
+  const schema = current ? require.c.zi5V : require.c.wS3P;
+  const split = current || !!schema?.exports;
+  const read = split ? readerModule.L : readerModule.LA;
+  const write = split ? readerModule.$ : readerModule.cz;
+  if (split && (!codexLocaleFunctionMatches(read, [170, '7bbe359e1ea3ef14'])
+      || !codexLocaleFunctionMatches(write, [169, 'd21911f4247dfdcb']))) return null;
+  const setting = (split ? schema?.exports?.CG : require.c.DBCl?.exports?.Szl)?.localeOverride;
   if (typeof read !== 'function' || typeof write !== 'function' || setting?.key !== 'localeOverride'
       || setting.default !== null) return null;
   const readSource = Function.prototype.toString.call(read), writeSource = Function.prototype.toString.call(write);
@@ -69,14 +78,34 @@ function codexLocaleSettingsFromRegistry(module) {
 function codexLocaleEntryUrls() {
   const doc = window.document, here = window.location;
   if (!doc || !here?.href) return [];
-  const urls = Array.from(doc.scripts || []).filter(script => script.type === 'module').map(script => script.src).filter(Boolean);
-  return [...new Set(urls.filter(address => {
+  const scripts = Array.from(doc.scripts || []);
+  if (scripts.length > 128) return [];
+  const base = new URL(here.href), directory = new URL('./assets/', base);
+  const urls = scripts.filter(script => script.type === 'module').map(script => script.src).filter(Boolean);
+  const entries = [...new Set(urls.filter(address => {
     try {
-      const url = new URL(address, here.href), directory = new URL('./assets/', here.href);
-      return url.origin === new URL(here.href).origin && url.pathname.startsWith(directory.pathname)
+      const url = new URL(address, base);
+      return url.protocol === base.protocol && url.host === base.host && url.origin === base.origin
+        && !url.username && !url.password && !url.search && !url.hash && url.pathname.startsWith(directory.pathname)
         && !url.pathname.slice(directory.pathname.length).includes('/') && /\/assets\/[\w.-]+\.js$/.test(url.pathname);
     } catch (_) { return false; }
-  }))].slice(0, 12);
+  }))];
+  // The split renderer loads 24 modules. Only the last one exports the
+  // application registry. Never import all the chunks to probe their contents.
+  if (entries.length > 12 || entries.some(codexLocaleSplitEntry)) {
+    if (entries.length > 32 || doc.readyState !== 'complete' || !codexLocaleSplitEntry(entries.at(-1))
+        || !entries.every(url => /\/assets\/\d+\.[a-f0-9]{10}\.js$/.test(url))
+        || entries.filter(codexLocaleSplitEntry).length !== 1) return [];
+    const url = entries.at(-1);
+    const loaded = window.performance?.getEntriesByName?.(url, 'resource') || [];
+    return loaded.some(item => item.name === url && item.entryType === 'resource'
+      && item.initiatorType === 'script' && Number.isFinite(item.responseEnd) && item.responseEnd > 0) ? [url] : [];
+  }
+  return entries;
+}
+
+function codexLocaleSplitEntry(url) {
+  return /\/assets\/348410\.[a-f0-9]{10}\.js$/.test(url);
 }
 
 // Exact reviewed compiler and i18n provider contracts for Codex 26.1103.
@@ -84,6 +113,18 @@ function codexLocaleEntryUrls() {
 var CODEX_LOCALE_RENDERER_CONTRACTS = {
   F0CT: [136, '858fb58ad9bb9c30'], QosV: [32, '126954b56d2d2987'],
   HHvo: [2454, 'f4cc4887313c3e3a'], GrLh: [488, 'e4edddc358bbab4c'],
+};
+// 26.1215.61830 retains HHvo's 30-slot layout but changes the compiler,
+// provider and the previously cached Statsig Layer. Match all four together.
+var CODEX_LOCALE_SPLIT_CONTRACTS = {
+  Mh4B: [136, '9c55f59e377c98ca'], tB0X: [32, '8caac3f9473f912e'],
+  HHvo: [2392, '246c3bff317cf3ee'], GrLh: [488, 'bce247901f6197cc'],
+};
+// 26.1218 moved the locale provider and compiler together. Do not mix
+// members of its registry with the old profile during a renderer reload.
+var CODEX_LOCALE_1218_CONTRACTS = {
+  Mh4B: [136, '78b2868f77dc8c22'], tB0X: [32, '9190c1023399fd43'],
+  oXqZ: [2392, 'c7cc50ee9c6554ef'], fOng: [488, 'a5877f0daddc9386'],
 };
 function codexLocaleFunctionMatches(fn, expected) {
   if (typeof fn !== 'function') return false;
@@ -97,37 +138,64 @@ function codexLocaleFunctionMatches(fn, expected) {
 }
 
 function codexLocaleHasNativeEmitter(client) {
-  const emitter = client?.$emt, contract = [345, '3e2cf2fa4e2ae983'];
-  if (codexLocaleFunctionMatches(emitter, contract)) return true;
+  const emitter = client?.$emt;
+  const matches = fn => codexLocaleFunctionMatches(fn, [345, '3e2cf2fa4e2ae983'])
+    || codexLocaleFunctionMatches(fn, [345, 'e654c5272d804fd7']);
+  if (matches(emitter)) return true;
   if (typeof emitter !== 'function' || Object.getOwnPropertyDescriptor(emitter, '$EB')?.value !== true
-      || Function.prototype.toString.call(emitter) !== '(...i)=>this._capture(t?`${t}:${n}`:n,()=>r.apply(e,i))') return false;
+      || !['(...i)=>this._capture(t?`${t}:${n}`:n,()=>r.apply(e,i))',
+        '(...r)=>this._capture(t?`${t}:${n}`:n,()=>i.apply(e,r))'].includes(Function.prototype.toString.call(emitter))) return false;
   // Statsig's reviewed ErrorBoundary.wrap keeps the original emitter on the
   // prototype and installs its own tagged wrapper. Call that wrapper normally.
   let prototype = Object.getPrototypeOf(client);
   for (let depth = 0; prototype && depth < 12; depth += 1, prototype = Object.getPrototypeOf(prototype)) {
     const descriptor = Object.getOwnPropertyDescriptor(prototype, '$emt');
-    if (descriptor) return codexLocaleFunctionMatches(descriptor.value, contract);
+    if (descriptor) return matches(descriptor.value);
   }
   return false;
 }
 
-function createCodexLocaleMemoAdapter(registry, { active, isLayer }) {
-  for (const [id, contract] of Object.entries(CODEX_LOCALE_RENDERER_CONTRACTS)) {
+function createCodexLocaleMemoAdapter(registry, { active, isLayer, patchLayer }) {
+  const split = !!registry.c.Mh4B?.exports;
+  const current = split && !!registry.c.oXqZ?.exports;
+  const contracts = current ? CODEX_LOCALE_1218_CONTRACTS : split ? CODEX_LOCALE_SPLIT_CONTRACTS : CODEX_LOCALE_RENDERER_CONTRACTS;
+  for (const [id, contract] of Object.entries(contracts)) {
     if (!registry.c[id]?.exports || !codexLocaleFunctionMatches(registry.m[id], contract)) return null;
   }
-  const exports = registry.c.F0CT.exports;
-  if (registry.c.QosV.exports !== exports) return null;
+  const exports = registry.c[split ? 'Mh4B' : 'F0CT'].exports;
+  if (registry.c[split ? 'tB0X' : 'QosV'].exports !== exports) return null;
   const original = exports.c, descriptor = Object.getOwnPropertyDescriptor(exports, 'c');
-  const provider = registry.c.GrLh.exports.t;
+  const provider = registry.c[current ? 'fOng' : 'GrLh'].exports.t;
   if (typeof original !== 'function' || !descriptor?.writable || typeof provider !== 'function'
-      || Function.prototype.toString.call(original) !== 'function(e){return r.H.useMemoCache(e)}') return null;
-  const caches = new Set(); let disposed = false;
+      || Function.prototype.toString.call(original) !== (current ? 'function(_){return o.H.useMemoCache(_)}' : split ? 'function(e){return n.H.useMemoCache(e)}'
+        : 'function(e){return r.H.useMemoCache(e)}')) return null;
+  let currentCache = null, disposed = false;
   const valid = cache => Array.isArray(cache) && cache.length === 30 && isLayer(cache[0]) && typeof cache[1] === 'boolean';
+  function matchesProvider(cache) {
+    const element = cache[29];
+    if (!element || typeof element !== 'object' || typeof cache[28] !== 'string') return false;
+    const field = (object, key) => Object.getOwnPropertyDescriptor(object, key)?.value;
+    try {
+      if (field(element, 'type') !== provider) return false;
+      const props = field(element, 'props');
+      return props && field(props, 'locale') === cache[28] && field(props, 'messages') === cache[27];
+    } catch (_) { return false; }
+  }
   const wrapped = function(size) {
     const cache = Reflect.apply(original, this, [size]);
-    if (!disposed && active() && size === 30 && valid(cache)) {
-      if (caches.size < 32) caches.add(cache);
-      // In the reviewed HHvo.E only slots 0/1 hold this Layer dependency.
+    if (disposed || !active() || size !== 30 || !Array.isArray(cache) || cache.length !== 30) return cache;
+    // The provider's getLayer(name) and our exposure-free getLayer(name, opts)
+    // use separate SDK caches. Adopt only the Layer from a verified prior
+    // provider render, including when the SDK has already evicted that Layer.
+    if (typeof cache[1] !== 'boolean' || !matchesProvider(cache)) return cache;
+    if (split && !isLayer(cache[0]) && cache[0]?.name === '72216192' && typeof cache[0].get === 'function') {
+      patchLayer?.(cache[0]);
+    }
+    if (valid(cache)) {
+      // React clones memo arrays when rendering an alternate. A previously
+      // successful translation must not mask a later language change.
+      currentCache = cache;
+      // In both reviewed providers only slots 0/1 hold this Layer dependency.
       // Clear that dependency solely when its own value is stale.
       try { if (cache[1] !== cache[0].get('enable_i18n', false)) cache[0] = null; } catch (_) { /* Keep native memo intact. */ }
     }
@@ -138,21 +206,21 @@ function createCodexLocaleMemoAdapter(registry, { active, isLayer }) {
   return {
     registry,
     uiReady() {
-      if (disposed || !active()) return false;
-      return [...caches].some(cache => {
-        if (!valid(cache) || cache[1] !== true || cache[28] !== 'zh-CN') return false;
-        const messages = cache[27], element = cache[29];
-        return messages && typeof messages === 'object' && !Array.isArray(messages) && Object.keys(messages).length > 0
-          && element?.type === provider && element.props?.locale === 'zh-CN' && element.props?.messages === messages;
-      });
+      const cache = currentCache;
+      if (disposed || !active() || !valid(cache) || cache[1] !== true
+          || cache[28] !== 'zh-CN' || !matchesProvider(cache)) return false;
+      const messages = cache[27];
+      if (!messages || typeof messages !== 'object' || Array.isArray(messages)) return false;
+      for (const key in messages) if (Object.prototype.hasOwnProperty.call(messages, key)) return true;
+      return false;
     },
     dispose() {
       if (disposed) return;
       disposed = true;
       // Release only the known i18n memo dependency after gate restoration.
-      for (const cache of caches) {
-        try { if (valid(cache) && cache[1] !== cache[0].get('enable_i18n', false)) cache[0] = null; } catch (_) {}
-      }
+      const cache = currentCache;
+      currentCache = null;
+      try { if (valid(cache) && cache[1] !== cache[0].get('enable_i18n', false)) cache[0] = null; } catch (_) {}
       if (exports.c === wrapped) exports.c = original;
     },
   };
@@ -315,7 +383,8 @@ function installCodexLocaleRuntime(initialOptions = {}) {
   function installNativeMemo(registry) {
     if (!registry || nativeMemo?.registry === registry) return;
     nativeMemo?.dispose();
-    nativeMemo = createCodexLocaleMemoAdapter(registry, { active, isLayer: value => localeLayers.has(value) });
+    nativeMemo = createCodexLocaleMemoAdapter(registry, { active, isLayer: value => localeLayers.has(value),
+      patchLayer: value => patchConfig(value, true) });
   }
 
   function releaseGates() {
@@ -356,7 +425,10 @@ function installCodexLocaleRuntime(initialOptions = {}) {
     for (const url of codexLocaleEntryUrls()) {
       const name = new URL(url).pathname.split('/').pop();
       if (options.assetUrl(name) !== url) continue;
-      const module = await deadline(() => options.loadModule(name));
+      const guard = codexLocaleSplitEntry(url) ? { expectedUrl: url,
+        validate: expected => expected === url && options.assetUrl(name) === url && codexLocaleEntryUrls()[0] === url } : null;
+      const module = await deadline(() => options.loadModule(name, guard));
+      if (guard && !guard.validate(url)) throw new Error('native-locale-entry-changed');
       const adapter = codexLocaleSettingsFromRegistry(module);
       if (adapter && !registries.has(adapter.registry)) { registries.add(adapter.registry); candidates.push(adapter); }
     }
@@ -405,7 +477,8 @@ function installCodexLocaleRuntime(initialOptions = {}) {
       // React's earlier memoized translation messages have been reloaded.
       if (nativeMemo) notifyNativeLocale('on:' + generation);
       needsRestart = !nativeMemo?.uiReady();
-      reason = gateReady ? (needsRestart ? 'restart-required' : 'active') : 'awaiting-i18n-gate';
+      reason = !gateReady ? 'awaiting-i18n-gate' : adapter.registry && !nativeMemo
+        ? 'unsupported-native-renderer' : needsRestart ? 'restart-required' : 'active';
     } else {
       if (before === managed.appliedLocale) {
         await adapter.write(managed.previousValue);

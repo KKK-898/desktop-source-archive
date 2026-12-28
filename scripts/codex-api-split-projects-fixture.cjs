@@ -1,17 +1,27 @@
 const assert = require('node:assert/strict')
 const vm = require('node:vm')
 const ts = require('typescript')
-const {chunk,digest} = require('./codex-api-split-native-fixture.cjs')
+const {chunk,digest,versionOf,splitVersion,currentVersion} = require('./codex-api-split-native-fixture.cjs')
 
 function projectModules(packagePath) {
   const records = new Map()
-  for (const [file,expected,list] of [
+  const version = versionOf(packagePath)
+  assert.ok(version === splitVersion || version === currentVersion, 'unreviewed split project version')
+  const layout = version === currentVersion ? [
+    ['base','50b523000b9b8d516b0c18f879867cbf9df833414fda9cdfd92560031d35afb5',
+      'IHOb mOwf pse7 yEyV LHWY x278 EAjC lCXo AAZr gBak xMyB zi5V ANuH'],
+    ['common','a944b39a1b74c7452ff6aa51cccf841f2e78e8ec803c93223534e1402d11c327','LAOr CXzg NnBx l5jT eetT'],
+    ['mode','13fdfb1d58b811e7de0bff3e6b25e1d6acd39bc023ca3983f3919e79085167d3',
+      'UDwz wEbs MnrL jZmj JFmp STaH ACfZ gvhE iJa4 Uzbx cSGu YZED Khxn eTIR z7Nm UouY BSN9 RVxF rbUJ Nq1H RSFt WYkH Ujg6 JJWW MV8t Gvjv E8xr ZbMD d6no IQt7 bQS8 ZWsM UR9c qDMZ mid1 O9OD'],
+    ['ui','44eb38d515ea2ed36a49d0cc2cff54e556661cd7f010a4dff45dbd06b3a94391','SpXA zGQe'],
+  ] : [
     ['base','b42a14ccab59f1085cb245ed4e2e16ea5e1371b6ff30179748159243699f83b9','HI9o CiYY I3ol N2rm yJ6f ZIaK E7Ps hu8h wS3P'],
     ['common','9642b50dd1fb819b4d545314adf9d2d6a161f9b03c4fa37a2aff0ebcbf22f980','FHI1 s7KD bnxy gBBO McRt d6Ff'],
     ['mode','e5db2a420c0fe2d8393d951d0c1d65c77c6f4557f275ef980ff900b99c568aab',
       'm6mh Ez5p Wbxh qj4H ndjw XsHM XyS0 DZgh pSzu cpC0 V0vl DVsG UxLy sHm2 gLQa WVuR pQ7w RFDv r8w8 Rrp3 Pfrd dPHU YTFQ wHcA XNy1 tCrR lekg dbK8 sBkT YaGx'],
     ['542862.b35bb807ef','807b183ffdb7311783a892b3692d80013c15fd6b138fe2edb5c99e4310c595e2','tQ31'],
-  ]) {
+  ]
+  for (const [file,expected,list] of layout) {
     const modules = chunk(packagePath,file)
     assert.equal(digest(modules.values().next().value.tree.text),expected,'unreviewed project chunk ' + file)
     for (const id of list.split(' ')) {
@@ -25,7 +35,7 @@ function projectModules(packagePath) {
 // Synthetic peripheral inputs represent an ordinary local-only workspace.
 // All catalog/membership queries, grouping, final sidebar keys and visibility
 // are computed by the pinned installed selectors above.
-function configure({registry,cache,records,descriptor,constant,primitive,keys,entryMap}) {
+function configure({registry,cache,records,descriptor,constant,primitive,keys,entryMap,current}) {
   const cached = id => registry.c[id].exports
   const computed = run => descriptor('computed',run)
   const parameter = run => descriptor('parameterized',run)
@@ -75,16 +85,71 @@ function configure({registry,cache,records,descriptor,constant,primitive,keys,en
   cache('jhvY',value=>value==null||Object.keys(value).length===0)
   cache('wUNx',(values,get)=>values.toSorted((a,b)=>get(a)-get(b))[0])
   cache('HFi9',(items,key)=>items.reduce((groups,item)=>{(groups[typeof key==='function'?key(item):item[key]]??=[]).push(item);return groups},{}))
-  const module = records.get('wS3P')
+  const module = records.get(current ? 'zi5V' : 'wS3P')
   const helper = name => {
     const functions = module.node.body.statements.filter(n=>ts.isFunctionDeclaration(n)&&n.name?.text===name)
     assert.equal(functions.length,1,'native path helper '+name)
-    return vm.runInThisContext('(function(to){return ('+functions[0].getText()+')})')(registry('bnxy'))
+    return vm.runInThisContext('(function(to){return ('+functions[0].getText()+')})')(registry(current ? 'xMyB' : 'bnxy'))
   }
+  if (current) return configure1218({registry,cache,cached,helper,constant,disabled,absent,empty})
   const keysModule=registry('HI9o'), membership=registry('CiYY'), worktrees=registry('yJ6f')
   cache('wS3P',{...cached('wS3P'),h6:keysModule.Q,R4:keysModule.y,WM:membership.D,PO:membership.M,
     iJ:membership.b,s5:membership.R,Bj:registry('I3ol').K,uL:registry('E7Ps').J,
     fq:helper('nt'),nq:helper('nr'),nv:helper('rX'),qP:registry('N2rm').Z,AD:worktrees.n,Np:worktrees.Y,
     tH:{THREAD_SORT_KEY:'thread-sort-key'},pr:{safeParse:()=>({success:false})},pN:'~',zM:value=>value})
+}
+
+// Use 26.1218's actual selectors, including its separate project filters,
+// membership projection, persisted grouping preferences and final key builders.
+// Only adapt their peripheral dependencies to the same synthetic workspace.
+function configure1218({registry,cache,cached,helper,constant,disabled,absent,empty}) {
+  const adapters = {
+    KQsa:'fo2r', fsOb:'RqCy', m3Lx:'Gzmn', y10P:'SZCv', z7cd:'vLsY', nQsk:'q77y', IcR7:'gx4u',
+    f05G:'n8y9', Bi57:'rljs', tIwb:'SPnB', Kmuf:'ywWc', D1EJ:'xS4d', MOv2:'kX0Q', slS7:'kfGJ', cK9r:'rP0s',
+    qFGj:'Biv6', a2Cc:'nPCK', M4uK:'koMX', rRL0:'mNN5', Lqq1:'aDVs', bHDy:'kx7U', OLp1:'r6TF',
+    Rhz8:'WFY2', IOFv:'OM3m', zjUO:'ReGc', EtAc:'s6JJ', cC4g:'e1xH', djvB:'EDyN', v4ZZ:'N42N',
+    tslf:'kpIY', loGw:'Nwp9', BRvE:'kDLR', x1wO:'UlKW', DoHp:'ChYf', UpVR:'cuMn', raf8:'Yf5O',
+    Domy:'vcr8', xM38:'hlkZ', xwV7:'vnSu', X0AO:'jFzS', bH9w:'VNGl', WgHB:'Og9d', h7aD:'Dd72',
+    HQ5u:'nlNF', HDKH:'Oj9r', oJIe:'mq1u', alsc:'B55N', pbGb:'PhR6', bVxG:'PIwo', FCmK:'GDNt',
+    fK5h:'XoNV', ewAR:'HFi9', Q2YO:'wUNx', ut4I:'HVBu', ZCez:'pkoC', d70o:'jhvY', XAqz:'nuXe', W6El:'i5ac',
+  }
+  for (const [id,old] of Object.entries(adapters)) cache(id,cached(old))
+  for (const id of ['qDkW','iGuF','dzKD','BVO9','IfYY','O56b','qDV7','U6Ib','VHAX','DFdm','MjCS','LeI6',
+    'G842','aFDC','UM9G','FCsa','frCs','NOcW','lN0f','tB0X','qqJd','LHaI','GnVg','NYDP','Iyi6','rzaG','CZBt',
+    'oYnH','wSxI','J18e','CN2q','zeOu','lvDm']) cache(id,{})
+  cache('OAVU',{j:cached('rbzn').jG})
+  cache('warl',{n:()=>{}})
+  // No in-progress remote project migrations in the local-only fixture.
+  // Do not load the native localStorage reader or writer.
+  cache('hNhM',{D:absent,G:(id,created)=>JSON.stringify([id,created])})
+  cache('LVc8',{D:{ONE_MINUTE:60000,FIVE_SECONDS:5000,INFINITE:Infinity}})
+  cache('asNo',{e:absent})
+  cache('oQlC',{W:constant(new Set()),B:constant(new Set())})
+  cache('bSRg',{H:disabled})
+  cache('TwZH',{B:disabled,_:empty})
+  cache('Ff4v',{o:constant(new Map())})
+  cache('FOBB',{g:cached('p6VP').g})
+  cache('v0MB',{C:()=>false})
+  cache('M6gk',{l:empty})
+  cache('wU49',{_:empty})
+  cache('Iq4W',{P:empty})
+  cache('M769',{L:empty,F:({threadKeys})=>threadKeys,x:constant(new Map())})
+  cache('Qda0',{Request:cached('HFSu').CodexRequest})
+  cache('N7cq',{E:'synthetic-disabled'})
+  cache('Wm8S',{z:value=>value})
+  cache('gTtB',{N:()=>null})
+  cache('U8qn',{C:()=>false})
+  cache('AdBj',{x:disabled})
+  cache('X6Gf',(values,fn)=>values.reduce((counts,value)=>{const key=fn(value);counts[key]=(counts[key]??0)+1;return counts},{}))
+  cache('DsQj',(run,key=value=>value)=>{
+    const results=new Map()
+    return (...args)=>{const id=key(...args);if(!results.has(id))results.set(id,run(...args));return results.get(id)}
+  })
+  const keysModule=registry('IHOb'), membership=registry('mOwf'), worktrees=registry('LHWY')
+  cache('zi5V',{...cached('zi5V'),h6:keysModule.x,R4:keysModule.y,WM:membership.D,PO:membership.M,
+    iJ:membership.b,s5:membership.R,Bj:registry('pse7').K,uL:registry('lCXo').J,
+    fq:helper('nr'),nq:helper('ni'),nv:helper('r0'),qP:registry('yEyV').Z,AD:worktrees.n,Np:worktrees.Y,
+    tH:{THREAD_SORT_KEY:'thread-sort-key'},CG:{sidebarShowProjectsInRecents:'sidebar-show-projects-in-recents'},
+    pr:{safeParse:()=>({success:false})},pN:'~',zM:value=>value})
 }
 module.exports = {projectModules,configure}

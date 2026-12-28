@@ -95,6 +95,26 @@ function fixture({ rejectAssets = false, ultraEnabled = true, realPlugin = false
   return { window, context, calls, assets, timers, inject: () => vm.runInContext(orchestration, context) }
 }
 
+test('locale installation starts before a slow quota or transition module can block the main reply', async () => {
+  const f = fixture()
+  const pending = deferred()
+  const locale = { enabled: true, ready: true }
+  f.context.installCodexLocaleRuntime = () => {
+    f.calls.push('locale')
+    return { status: () => locale }
+  }
+  const fuel = f.context.installCodexFuelRuntime
+  f.context.installCodexFuelRuntime = async options => {
+    f.calls.push('waiting-for-quota')
+    await pending.promise
+    return fuel(options)
+  }
+  const injection = f.inject()
+  assert.deepEqual(f.calls.slice(0, 3), ['listen:paste', 'locale', 'waiting-for-quota'])
+  pending.resolve()
+  assert.equal((await completed(injection)).locale, locale)
+})
+
 async function completed(promise) {
   let timeout
   try {

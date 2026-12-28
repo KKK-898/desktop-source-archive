@@ -19,7 +19,7 @@ fn startup() -> Vec<Step> {
         (
             "Page.getFrameTree",
             vec![],
-            json!({"frameTree":{"frame":{"id":"main"}}}),
+            json!({"frameTree":{"frame":{"id":"main","url":"app://-/index.html"}}}),
         ),
         (
             "Runtime.enable",
@@ -61,6 +61,22 @@ fn mock(steps: Vec<Step>) -> (String, Arc<Mutex<Vec<Value>>>, thread::JoinHandle
         }
     });
     (url, received, worker)
+}
+
+#[test]
+fn runtime_bridge_rechecks_the_document_when_the_same_socket_navigates() {
+    let (url, _, worker) = mock(vec![]);
+    let mut cdp = Cdp::connect(&url).unwrap();
+    worker.join().unwrap();
+    let navigation = |frame: Value| json!({"method":"Page.frameNavigated","params":{"frame":frame}});
+    cdp.observe(navigation(json!({"id":"main","url":"app://-/index.html"}))).unwrap();
+    cdp.observe(navigation(json!({"id":"child","parentId":"main","url":"about:blank"}))).unwrap();
+    let change = |url: &str| json!({"method":"Page.navigatedWithinDocument","params":{"frameId":"main","url":url}});
+    cdp.observe(change("app://-/index.html?initialRoute=/thread/42")).unwrap();
+    assert!(cdp.observe(change("app://-/index.html?initialRoute=/spotlight")).is_err());
+    let error = cdp.observe(navigation(json!({"id":"main","url":"https://other.invalid/private"}))).unwrap_err();
+    assert!(!error.contains("private"));
+    assert!(validate_main_document(&Value::Null).is_err());
 }
 
 #[test]

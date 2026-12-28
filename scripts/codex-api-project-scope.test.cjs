@@ -6,6 +6,7 @@ const vm = require('node:vm')
 const asar = require('@electron/asar')
 const { installedAsar } = require('./verify-codex-ultra-installed.cjs')
 const { nativeOnboardingFixture } = require('./codex-api-onboarding-native-fixture.cjs')
+const { contentOwner, splitVersion, currentVersion } = require('./codex-api-split-native-fixture.cjs')
 
 const nativeFunction = (file, name) => vm.runInThisContext(
   fs.readFileSync(path.join(__dirname, '../src-tauri/src', file), 'utf8') + '\n' + name + ';')
@@ -45,7 +46,7 @@ test('installed API project guard rejects legacy snapshots on the native shared 
     return
   }
 
-  assert.ok(require('./codex-api-split-native-fixture.cjs').contentOwner(version), 'unreviewed content-owner package')
+  assert.ok(contentOwner(version), 'unreviewed content-owner package')
   const { contentOwnerProjectBoundary } = require('./codex-api-project-state-native-fixture.cjs')
   const boundary = contentOwnerProjectBoundary(packagePath, onboarding)
   assert.deepEqual(boundary.unscopedKeys, ['local-projects', 'thread-project-assignments', 'projectless-thread-ids'])
@@ -84,6 +85,28 @@ test('installed API project guard rejects legacy snapshots on the native shared 
   const snapshot = emptySnapshot()
   let projectIdentity
   if (onboarding.split) {
+    // Split renderers expose the version as a property. Reject cross-version
+    // pairs, nearby builds and conflicting getters before any project lookup.
+    const agent = original.desktopUserAgent
+    const otherVersion = version === currentVersion ? splitVersion : currentVersion
+    assert.ok(agent.startsWith('Codex Desktop/' + version + ' ('))
+    for (const override of [
+      { desktopUserAgent: agent.replace(version, otherVersion) },
+      { desktopUserAgent: agent.replace(version, '26.1218.51551') },
+      { desktopUserAgent: agent.replace(version, '26.1215.51550') },
+      { getDesktopUserAgent: () => agent },
+    ]) {
+      const probe = createOnboarding([h.record], {window: {electronBridge: {...window.electronBridge, ...override}}})
+      assert.equal(probe.projectOwnerContract(), null)
+      assert.equal(probe.usesHostSettingsIdentity(), false)
+      const guard = guardFactory({ get appServices() { return forbidden('project services')() }, localOnboarding: probe },
+        { getState: () => ({ apiCodingModeEnabled: true, apiLocalProjects: snapshot }), bridge: forbidden('CAS') })
+      await guard.synchronize(snapshot, () => true)
+      assert.equal(guard.status().reason, 'unknown-native-project-owner')
+      assert.equal(guard.status().ready, false)
+      assert.deepEqual(calls, [])
+      guard.dispose()
+    }
     assert.equal((await applicationState.read(key)).value, null, 'private owner is not readable through this RPC')
     assert.deepEqual(calls, [])
     const mode = require('./codex-api-mode-webpack-native-fixture.cjs').nativeWebpackApiFixture(packagePath).createHarness({configured:'STEPS_COMMANDS'})

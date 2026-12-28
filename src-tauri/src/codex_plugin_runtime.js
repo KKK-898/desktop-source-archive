@@ -1,5 +1,5 @@
 /* Official-plugin compatibility never changes authentication or installs plugins. */
-var CODEX_PLUGIN_RUNTIME_VERSION = 3;
+var CODEX_PLUGIN_RUNTIME_VERSION = 4;
 
 function installCodexPluginRuntime(options = {}) {
   const previous = window.__gaogeCodexPluginRuntime;
@@ -269,6 +269,22 @@ function installCodexPluginRuntime(options = {}) {
       return asset.protocol === page.protocol && asset.host === page.host && asset.pathname.includes('/assets/');
     } catch { return false; }
   }
+  // Current split renderers list 24 module tags but only the final runtime
+  // owns the export cache. Never load the preceding chunks to probe for it.
+  function pluginEntries() {
+    const tags = Array.from(doc?.scripts || []);
+    if (tags.length > 128) return [];
+    const scripts = tags.filter(script => script.type === 'module' && script.src && sameOriginAsset(script.src));
+    if (scripts.length <= 12) return scripts;
+    const entry = scripts.at(-1);
+    const runtime = script => /\/assets\/348410\.[a-f0-9]{10}\.js$/.test(script.src);
+    if (doc.readyState !== 'complete' || scripts.length > 32 || !runtime(entry)
+        || scripts.filter(runtime).length !== 1
+        || !scripts.every(script => /\/assets\/\d+\.[a-f0-9]{10}\.js$/.test(script.src))) return [];
+    const loaded = window.performance?.getEntriesByName?.(entry.src, 'resource') || [];
+    return loaded.some(item => item.name === entry.src && item.entryType === 'resource'
+      && item.initiatorType === 'script' && Number.isFinite(item.responseEnd) && item.responseEnd > 0) ? [entry] : [];
+  }
   function commitBindings(next, token) {
     if (!live(token)) return;
     const found = [...new Set(next.clients || [])];
@@ -291,14 +307,17 @@ function installCodexPluginRuntime(options = {}) {
       // Import only already-loaded same-origin modules; never execute arbitrary
       // webpack factories or manufacture an AppScope to get past native gates.
       if (typeof discoverCodexPluginBindings === 'function') {
-        for (const script of Array.from(doc?.scripts || [])) {
+        for (const script of pluginEntries()) {
           const url = String(script.src || '');
           if (!/\/assets\/(?:\d+\.[a-f0-9]+|(?:index|entry)[^/]*)\.js(?:\?.*)?$/.test(url)
             || script.type !== 'module' || !sameOriginAsset(url)) continue;
           const name = url.split('/').pop().split('?')[0];
           if (settings.assetUrl?.(name) !== url) continue;
-          const module = await deadline(settings.loadModule(name));
+          const guard = { expectedUrl: url, validate: expected => expected === url && live(token)
+            && settings.assetUrl?.(name) === url && pluginEntries().some(item => item.src === url) };
+          const module = await deadline(settings.loadModule(name, guard));
           if (!live(token)) return;
+          if (!guard.validate(url)) continue;
           const bindings = discoverCodexPluginBindings({ module, document: doc });
           if (bindings?.error) { moduleError = true; continue; }
           if (bindings?.pending) continue;

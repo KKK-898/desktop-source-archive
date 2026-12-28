@@ -72,7 +72,7 @@ webpackTest('installed webpack stale account or loading metadata never normalize
  for(const patch of [{authLoading:true},{accountId:'stale'},{authenticatedAccountId:'stale'},{hasChatGptToken:true},{authMethod:'chatgpt'}]){
  const h=harness(t);h.scope.set(h.descriptors.realAuth,{...h.scope.get(h.descriptors.realAuth),...patch});await h.guard.refresh();assert.equal(h.guard.status().ready,false);assert.equal(h.events.length,0);assert.equal(h.settings.workModeAccessByAccount.length,0)
  }
- if (fixture.packageVersion===require('./codex-api-split-native-fixture.cjs').splitVersion) {
+ if (require('./codex-api-split-native-fixture.cjs').isSplitVersion(fixture.packageVersion)) {
    for(const [name,patch] of [['input',{authMethod:'chatgpt'}],['input',{authLoading:true}],['input',{accountId:'prior'}],
      ['realAuth',{userId:'prior'}],['realAuth',{authenticatedUserId:'prior'}],['realAuth',{accountUserId:'prior'}]]) {
      const h=harness(t),descriptor=h.descriptors[name]
@@ -97,7 +97,7 @@ webpackTest('installed webpack direct mode setter preserves native rollback on f
 
 webpackTest('installed webpack committed scopes exclude stale alternate and unmounted trees',()=>{
  const h=fixture.createHarness(),b=discover(h);assert.equal(b.scopes().length,1)
- if (fixture.packageVersion===require('./codex-api-split-native-fixture.cjs').splitVersion) {
+ if (require('./codex-api-split-native-fixture.cjs').isSplitVersion(fixture.packageVersion)) {
    const memo=h.root.child.memoizedState.memoizedState
    assert.deepEqual(memo[1],[h.scope.node,h.scope.scope])
    for(const deps of [[{},h.scope.scope],[h.scope.node,{}],[],[h.scope.node,h.scope.scope,null]]){
@@ -111,8 +111,8 @@ webpackTest('installed webpack committed scopes exclude stale alternate and unmo
 })
 
 webpackTest('installed webpack unknown module contracts fail closed and unloaded modules stay pending',()=>{
- const h=fixture.createHarness(),registry=h.module.__webpack_require__;const missing={...registry.c};delete missing.qixt;const unloaded=()=>{};unloaded.m=registry.m;unloaded.c=missing;assert.equal(discover({...h,module:{__webpack_require__:unloaded}}).pending,true)
- const changed=()=>{};changed.c=registry.c;changed.m={...registry.m,r8WG:function r8WG(){'workModeAccess!=null';'"preference":"everyday"';'"unsupported-auth"'}};const result=discover({...h,module:{__webpack_require__:changed}});assert.match(result.error,/^Unsupported Codex API mode contract:/);assert.equal(h.events.length,0)
+ const h=fixture.createHarness(),registry=h.module.__webpack_require__;const missing={...registry.c};delete missing[fixture.setterId];const unloaded=()=>{};unloaded.m=registry.m;unloaded.c=missing;assert.equal(discover({...h,module:{__webpack_require__:unloaded}}).pending,true)
+ const changed=()=>{};changed.c=registry.c;changed.m={...registry.m,[fixture.policyId]:function r8WG(){'workModeAccess!=null';'"preference":"everyday"';'"unsupported-auth"'}};const result=discover({...h,module:{__webpack_require__:changed}});assert.match(result.error,/^Unsupported Codex API mode contract:/);assert.equal(h.events.length,0)
 })
 
 webpackTest('installed webpack runtime accepts multiple loaded module entries and never writes onboarding',async()=>{

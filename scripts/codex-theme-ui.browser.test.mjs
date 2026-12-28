@@ -20,7 +20,7 @@ const names = [
   'codexThemeCatalogError', 'codexThemeActiveName', 'codexThemeRuntime', 'codexThemeCatalogGeneration',
   'codexThemeCatalog', 'codexThemeCarouselStart', 'codexThemeActionId', 'codexThemeActionType',
   'codexThemeDownloadProgress', 'activeCodexTheme', 'isCodexThemeCarouselMoving', 'codexThemeCarouselMoveTimer',
-  'codexThemeCarouselSlots', 'formatCodexThemeBytes', 'normalizeCodexThemeItem', 'loadCodexThemeCatalog',
+  'codexThemeCarouselSlots', 'formatCodexThemeBytes', 'normalizeCodexThemeItem', 'normalizeCodexThemeCatalog', 'loadCodexThemeCatalog',
   'codexThemeRuntimeIsApplied', 'codexThemeSelectionStatus', 'codexThemePrimaryActionDisabled',
   'applyCodexThemeActionFeedback', 'invalidateCodexThemeCatalogReads', 'codexThemePrimaryActionText',
   'previewCodexThemeDownload', 'restoreNativeCodexTheme', 'codexThemePreviewStyle', 'rotateCodexThemeCarousel',

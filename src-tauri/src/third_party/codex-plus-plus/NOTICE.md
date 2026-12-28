@@ -10,6 +10,23 @@ Native Fast compatibility fix: `e5567301196fbfadd9184d77aea4b4980c5f1f77` (2026-
 
 The upstream project declares GNU Affero General Public License version 3; its complete license is retained in LICENSE alongside these files. The Gaoge integration wrapper and native startup lifecycle are separate local files.
 
+## Desktop compatibility for the split 26.1215 renderer
+
+Additional design reference: [BigPizzaV3/CodexPlusPlus 5850ad3](https://github.com/BigPizzaV3/CodexPlusPlus/commit/5850ad3ea199c8cca20fda8453189eb02a815569),
+including `crates/codex-plus-core/src/cdp.rs`, `assets/inject/native-fast-unlock.js`
+and the renderer locale and reasoning controls. The vendored files above keep
+their stated revisions. Local code in `../../codex_connection.rs` selects the
+main desktop document. `../../codex_native_fast_delivery.rs` validates a single
+local registration script during a fresh launch. Local Ultra and locale
+adapters use the installed renderer's model-query and native settings interfaces.
+
+## Compatibility review for 26.1218
+
+The local adapters were reviewed against CodexPlusPlus [v2.9.22](https://github.com/BigPizzaV3/CodexPlusPlus/releases/tag/v2.9.22).
+The model-specific Fast defaults reference [55d671b](https://github.com/BigPizzaV3/CodexPlusPlus/commit/55d671b572251102c94d6cb665ede9303cbdcaa6).
+The workspace and composer background fixes reference [b14b196](https://github.com/BigPizzaV3/CodexPlusPlus/commit/b14b19695002abbdce4e2cd98eddf9941874b885).
+These changes are in Gaoge's local adapters. The vendored files and their pinned revisions are unchanged.
+
 ## Plugin marketplace
 
 `plugin_market.rs` is retained verbatim from `crates/codex-plus-core/src/plugin_market.rs` at the same pinned revision. `../../codex_plugin_market.rs` derives its catalog, Git sparse download, validation, receipt, locking, install and uninstall implementation from this file under the same upstream AGPL-3.0 terms.

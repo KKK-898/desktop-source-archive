@@ -86,6 +86,17 @@ test('registered native ASAR matches and prepares all four Fast gates without ex
     const planner = runtime.managed.usesSplitGraph(scripts) ? runtime.managed : rspack
     const planned = planner.planFactories(factories)
     assert.equal(planned.ok, true, JSON.stringify(planned.diagnostics))
+    // Split renderers 26.1215 and 26.1218 differ by a compiler directive.
+    // Test both against the same real module while rejecting unknown prologues.
+    const owl = '"use owl ic1:1234s";'
+    if (planner === runtime.managed && factories.some(item => item.source.includes(owl + 'try{if(!await '))) {
+      const withPrologue = prologue => factories.map(item => ({
+        ...item, source: item.source.replaceAll(owl + 'try{if(!await ', prologue + 'try{if(!await '),
+      }))
+      assert.equal(planner.planFactories(withPrologue('')).ok, true)
+      assert.equal(planner.planFactories(withPrologue('unreviewed();')).ok, false)
+      assert.ok(planned.factories.some(item => item.source.includes(owl + 'try{if(!await ')))
+    }
     for (const name of ['ui-access', 'request-access', 'queue-default-access', 'queue-explicit-access']) {
       assert.equal(planned.diagnostics.matches[name], 1, `Actual installed package must contain one ${name}`)
     }
@@ -111,6 +122,18 @@ test('registered native ASAR matches and prepares all four Fast gates without ex
     assert.equal(result.ok, true, JSON.stringify(result.diagnostics))
     assert.equal(result.diagnostics.rewriters.fast, 'patched')
     assert.ok(result.modules.length >= 1)
+    if (planner === runtime.managed) {
+      assert.equal(result.delivery, 'local-rspack')
+      assert.equal(result.modules.length, 1)
+      const [{ url, patchedSource }] = result.modules
+      assert.match(url, /^app:\/\/-\/assets\/\d+\.[a-f0-9]{10}\.js$/)
+      const original = asar.extractFile(rendererPath, path.join('webview', new URL(url).pathname.slice(1))).toString('utf8')
+      const chunkId = new URL(url).pathname.split('/').at(-1).split('.')[0]
+      assert.ok(original.startsWith(`export const __rspack_esm_ids=[${chunkId}];export const __webpack_modules__={`),
+        'The original registration ID must satisfy the native same-origin loader')
+      assert.ok(patchedSource.startsWith(original + '\nexport const __rspack_esm_runtime = require => {'))
+      assert.equal(runtime.installPrepared(result).diagnostics.reason, 'requires-local-rspack')
+    }
     assert.ok(result.modules.some(item => item.patchedSource.includes('window.__codexPlusNativeFastCompiled="v1";')))
     for (const factory of planned.factories) {
       assert.ok(result.modules.some(item => item.patchedSource.includes(factory.source)),

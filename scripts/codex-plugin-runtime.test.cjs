@@ -341,7 +341,7 @@ test('v2 upgrade disposes the old runtime and removes its rail button without re
     context.window.__gaogeCodexPluginRuntime={version:2,disposed:false,configure(){oldConfigured++;},
       dispose(){oldDisposed++;this.disposed=true;oldButton.remove();},status(){return {needsRestart:false};}};
   }});
-  await f.runtime.refresh();assert.equal(oldDisposed,1);assert.equal(oldConfigured,0);assert.equal(f.runtime.version,3);
+  await f.runtime.refresh();assert.equal(oldDisposed,1);assert.equal(oldConfigured,0);assert.equal(f.runtime.version,4);
   assert.equal(oldButton.isConnected,false);assert.equal(f.sidebar.children.length,0);assert.equal(f.timers.size,1);assert.equal(f.runtime.status().needsRestart,false);f.runtime.dispose();
 });
 

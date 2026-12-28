@@ -872,6 +872,40 @@ test('26.1103 integrated query constructor must be an unchanged export of its lo
   assert.equal(h.run('requireCalls'), 0)
 })
 
+test('overlapping 26.1215 and 26.1218 graph registries are rejected before reading any family', async () => {
+  const discover = vm.runInNewContext(runtimeSource + '\ndiscoverCodexUltraGraphRuntime')
+  const registry = {
+    m: { auBd() {}, fsOb() {}, j44z() {}, RqCy() {} },
+    get c() { throw Error('A mixed registry must stay untouched') },
+  }
+  await assert.rejects(discover({ __webpack_require__: registry }, true), /Ambiguous Codex Ultra native signal dependencies/)
+})
+
+test('26.1215 and 26.1218 model keys admit only the configured provider or an identical local thread hint', () => {
+  const matches = vm.runInNewContext(runtimeSource + '\ncodexUltraGraphRouteMatches')
+  const catalog = '/synthetic/catalog.json'
+  const hint = { modelProvider: 'custom' }
+  for (const authMethod of ['apikey', 'chatgpt']) for (const limit of [undefined, 20]) {
+    const args = { authMethod, limit, conversationId: 'local-thread' }
+    const base = ['models', 'list', 'local', authMethod, limit ?? 100]
+    const page = limit == null ? [] : ['page']
+    const thread = [...base, hint, ...page, catalog]
+    assert.equal(matches(args, [...base, ...page, 'custom', catalog], 'custom'), true)
+    assert.equal(matches(args, thread, 'custom'), true)
+    assert.equal(matches(args, [...base, 'unavailable', hint, ...page, catalog], 'custom'), authMethod === 'apikey')
+    assert.equal(matches({ ...args, conversationId: null }, thread, 'custom'), false)
+    for (const invalid of [
+      [...base, { modelProvider: 'other' }, ...page, catalog],
+      [...base, { ...hint, team: true }, ...page, catalog],
+      [...base, { modelProvider: 'other' }, hint, ...page, catalog],
+      [...base, hint, ...page, 'custom', catalog],
+      [...base, hint, ...(page.length ? [] : ['page']), catalog],
+      ['models', 'list', 'other', authMethod, limit ?? 100, hint, ...page, catalog],
+      ['models', 'list', 'local', 'team', limit ?? 100, hint, ...page, catalog],
+    ]) assert.equal(matches(args, invalid, 'custom'), false, JSON.stringify(invalid))
+  }
+})
+
 const installedUltraCases = [false, true].flatMap(responseFallback => ['apikey', 'chatgpt']
   .map(auth => ({ responseFallback, auth, aggregate: false })))
 installedUltraCases.push({ responseFallback: false, auth: 'apikey', aggregate: true })
@@ -1110,7 +1144,8 @@ for (const { responseFallback, auth, aggregate } of installedUltraCases) test(ag
   if (packaged.graphSources) {
     assert.equal(await page.evaluate(async name => {
       const registry = (await import('/' + name)).__webpack_require__
-      const changed = source => ({ __webpack_require__: { m: { ...registry.m, j44z: source }, c: registry.c } })
+      const queryId = registry.m.auBd ? 'auBd' : 'j44z'
+      const changed = source => ({ __webpack_require__: { m: { ...registry.m, [queryId]: source }, c: registry.c } })
       try {
         await discoverCodexUltraGraphRuntime(changed(function unknownQuery() {}), true)
         return false
@@ -1123,6 +1158,26 @@ for (const { responseFallback, auth, aggregate } of installedUltraCases) test(ag
     await page.evaluate(() => { args = { ...args, conversationId: 'isolated-thread', limit: undefined }; renderNative() })
     await page.waitForFunction(() => runtime.status().verified && modelListRequests.some(entry =>
       entry.method === 'model/list' && entry.limit === 100 && entry.cursor === null))
+    // A reopened local thread supplies its own provider hint. Verify actual
+    // native keys with and without an explicit page size, then move the same
+    // reader to another provider without changing the configured default.
+    await page.evaluate(() => { selectedEffort = 'medium'; setNativeThreadProvider('custom') })
+    await page.waitForFunction(() => modelListRequests.some(entry => entry.modelProvider === 'custom'
+      && entry.limit === 100))
+    await page.waitForFunction(() => runtime.status().verified
+      && document.getElementById('main')?.textContent === 'medium,max,ultra', null, { timeout: 4000 })
+    await page.locator('#main-ultra').click()
+    assert.deepEqual(await page.evaluate(() => nativeSelectionCalls.at(-1)),
+      { model: await page.evaluate(() => testPrimaryModel), effort: 'ultra' })
+    await page.evaluate(() => { args = { ...args, limit: 20 }; renderNative() })
+    await page.waitForFunction(() => runtime.status().verified
+      && modelListRequests.some(entry => entry.modelProvider === 'custom' && entry.limit === 20))
+    assert.deepEqual(await page.evaluate(() => ['limited', 'hidden'].map(id => document.getElementById(id).textContent)),
+      ['medium,max', 'medium,max'])
+    await page.evaluate(() => setNativeEfforts(['medium', 'max']))
+    await page.waitForFunction(() => !runtime.status().verified && document.getElementById('main')?.textContent === 'medium,max')
+    await page.evaluate(() => setNativeEfforts(['medium', 'max', 'ultra']))
+    await page.waitForFunction(() => runtime.status().verified)
     await page.evaluate(() => setNativeThreadProvider('other'))
     await page.waitForFunction(() => !runtime.status().verified && modelListRequests.some(entry => entry.modelProvider === 'other')
       && document.getElementById('main')?.textContent === 'medium,max')

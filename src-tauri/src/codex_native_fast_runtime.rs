@@ -3,6 +3,9 @@
 //! next document is parsed. Only the executed compiled marker verifies readiness.
 use super::*;
 
+#[path = "codex_native_fast_delivery.rs"]
+mod delivery;
+
 const SCRIPT: &str = concat!(
     "if (!window.__codexPlusNativeFastRspack) {\n",
     include_str!("third_party/codex-plus-plus/native-fast-rspack.js"),
@@ -16,9 +19,12 @@ const SCRIPT: &str = concat!(
 );
 const MAX_PREPARED_BYTES: usize = 48 * 1024 * 1024;
 const CONTEXT_UNAVAILABLE: &str = "Fast renderer context unavailable";
+const PREPARATION_GRACE: Duration = Duration::from_secs(12);
+const LAUNCH_WINDOW: Duration = Duration::from_secs(60);
 static GENERATION: AtomicU64 = AtomicU64::new(1);
 static SESSION: Lazy<Mutex<Option<Session>>> = Lazy::new(|| Mutex::new(None));
 static LAUNCH_PERMIT: Lazy<Mutex<Option<Instant>>> = Lazy::new(|| Mutex::new(None));
+static PAGE_MISSING: AtomicBool = AtomicBool::new(false);
 struct Session {
     key: String,
     scope_key: String,
@@ -33,20 +39,41 @@ pub(super) fn note_launch() {
         *permit = Some(Instant::now());
     }
 }
+fn launch_within(window: Duration) -> bool {
+    LAUNCH_PERMIT
+        .lock()
+        .ok()
+        .and_then(|permit| *permit)
+        .is_some_and(|started| started.elapsed() < window)
+}
 fn take_launch_permit() -> bool {
     LAUNCH_PERMIT
         .lock()
         .ok()
         .and_then(|mut permit| permit.take())
-        .is_some_and(|started| started.elapsed() < Duration::from_secs(60))
+        .is_some_and(|started| started.elapsed() < LAUNCH_WINDOW)
 }
 pub(super) fn reset() {
     GENERATION.fetch_add(1, Ordering::SeqCst);
+    PAGE_MISSING.store(false, Ordering::SeqCst);
     if let Ok(mut session) = SESSION.lock() {
         *session = None;
     }
     if let Ok(mut permit) = LAUNCH_PERMIT.lock() {
         *permit = None;
+    }
+}
+/// /json can temporarily disappear during a launch or a reload. Suppress the
+/// last ready observation immediately, without tearing down a live bootstrap
+/// or consuming the one-shot permission to reload a newly launched app.
+pub(super) fn disconnected() {
+    PAGE_MISSING.store(true, Ordering::SeqCst);
+    if let Ok(mut session) = SESSION.lock() {
+        if session.as_ref().is_some_and(|s| !s.running) {
+            *session = None;
+        } else if let Some(s) = session.as_mut() {
+            s.value = pending("awaiting-page", true);
+        }
     }
 }
 pub(super) fn state() -> Value {
@@ -95,9 +122,14 @@ fn observed_status(session: &Session, expected: &Value) -> Value {
     session.value.clone()
 }
 pub(super) fn status() -> Value {
-    let expected = state();
-    if !json_bool(&expected, "enabled") {
+    status_for(&state())
+}
+fn status_for(expected: &Value) -> Value {
+    if !json_bool(expected, "enabled") {
         return pending("disabled", false);
+    }
+    if PAGE_MISSING.load(Ordering::SeqCst) {
+        return pending(connection_reason(), true);
     }
     SESSION
         .lock()
@@ -105,12 +137,32 @@ pub(super) fn status() -> Value {
         .and_then(|session| {
             session
                 .as_ref()
-                .map(|session| observed_status(session, &expected))
+                .map(|session| observed_status(session, expected))
         })
         .unwrap_or_else(|| pending("awaiting-page", true))
 }
 
+fn connection_reason() -> &'static str {
+    if launch_within(PREPARATION_GRACE) {
+        "awaiting-page"
+    } else {
+        "connection-unavailable"
+    }
+}
+fn worker_retry_delay(value: &Value) -> Duration {
+    // A cold-start transport failure must not block another attempt until the
+    // launch permit expires. Keep the longer cooldown for unsupported builds.
+    if value["reason"] == "unsupported-modules" {
+        Duration::from_secs(60)
+    } else if launch_within(LAUNCH_WINDOW) {
+        Duration::from_secs(2)
+    } else {
+        Duration::from_secs(10)
+    }
+}
+
 pub(super) fn ensure(websocket_url: &str) {
+    PAGE_MISSING.store(false, Ordering::SeqCst);
     let expected = state();
     if !json_bool(&expected, "enabled") {
         if SESSION.lock().ok().is_some_and(|s| s.is_some()) {
@@ -126,7 +178,7 @@ pub(super) fn ensure(websocket_url: &str) {
             return;
         };
         if session.as_ref().is_some_and(|s| {
-            s.key == key && (s.running || s.updated.elapsed() < Duration::from_secs(60))
+            s.key == key && (s.running || s.updated.elapsed() < worker_retry_delay(&s.value))
         }) {
             return;
         }
@@ -146,7 +198,7 @@ pub(super) fn ensure(websocket_url: &str) {
         .spawn(move || {
             let result = run(&target, &expected, generation);
             if result.is_err() && GENERATION.load(Ordering::SeqCst) == generation {
-                publish(generation, pending("native-fast-unavailable", true));
+                publish(generation, pending(connection_reason(), true));
                 log::warn!("原生 Fast 适配尚未完成，稍后重试；原生标准模式保持可用。");
             }
             if let Ok(mut session) = SESSION.lock() {
@@ -156,7 +208,7 @@ pub(super) fn ensure(websocket_url: &str) {
             }
         });
     if spawned.is_err() {
-        publish(generation, pending("connection-unavailable", true));
+        publish(generation, pending(connection_reason(), true));
         if let Ok(mut session) = SESSION.lock() {
             if let Some(session) = session.as_mut().filter(|s| s.generation == generation) {
                 session.running = false;
@@ -168,14 +220,7 @@ pub(super) fn ensure(websocket_url: &str) {
 type Socket = tungstenite::WebSocket<TcpStream>;
 fn connect(target: &str) -> Result<Socket, String> {
     let parsed = url::Url::parse(target).map_err(|_| "Invalid Fast CDP target")?;
-    let host = parsed.host_str().ok_or("Missing Fast CDP host")?;
-    if parsed.scheme() != "ws"
-        || !matches!(host, "127.0.0.1" | "::1" | "localhost")
-        || !parsed.username().is_empty()
-        || parsed.password().is_some()
-    {
-        return Err("Fast CDP requires loopback".into());
-    }
+    let host = codex_connection::loopback_host(&parsed).ok_or("Fast CDP requires loopback")?;
     let port = parsed
         .port_or_known_default()
         .ok_or("Missing Fast CDP port")?;
@@ -183,6 +228,7 @@ fn connect(target: &str) -> Result<Socket, String> {
     for address in (host, port)
         .to_socket_addrs()
         .map_err(|_| "Invalid Fast CDP address")?
+        .filter(|address| address.ip().is_loopback())
     {
         if let Ok(connected) = TcpStream::connect_timeout(&address, Duration::from_secs(3)) {
             stream = Some(connected);
@@ -353,6 +399,25 @@ fn valid_prepared(value: &Value) -> bool {
     }
     total <= MAX_PREPARED_BYTES && entry
 }
+
+// The first target can be about:blank or a partially parsed index page. On
+// split builds only the last entry scripts identify the Rspack loader. A
+// missing chunk on that page is not yet evidence of a version mismatch.
+fn preparing_document(value: &Value) -> bool {
+    value.is_null()
+        || matches!(
+            value["diagnostics"]["reason"].as_str(),
+            Some(
+                "document-loading"
+                    | "missing-app-initial"
+                    | "missing-rspack-runtime"
+                    | "rspack-modules-unavailable"
+                    | "incomplete-gates"
+                    | "invalid-factories"
+                    | "module-preparation-failed"
+            )
+        )
+}
 fn run(target: &str, expected: &Value, generation: u64) -> Result<(), String> {
     run_with_state(target, expected, generation, state)
 }
@@ -379,8 +444,32 @@ fn run_with_state<F: Fn() -> Value>(
             json!({}),
             generation,
         )?;
-        let prepared = evaluate(&mut socket, &mut next_id,
-            format!("{SCRIPT}\nwindow.__GAOGE_NATIVE_FAST_OWNER__={owner};\ninstallCodexNativeFastRuntime({expected}).prepare()"), generation)?;
+        let started = Instant::now();
+        let prepared = loop {
+            if !is_current() {
+                return Ok(());
+            }
+            let attempt = evaluate(&mut socket, &mut next_id,
+                format!("{SCRIPT}\nwindow.__GAOGE_NATIVE_FAST_OWNER__={owner};\ninstallCodexNativeFastRuntime({expected}).prepare()"), generation);
+            match attempt {
+                Ok(value) if !preparing_document(&value) => break value,
+                Ok(value) if started.elapsed() >= PREPARATION_GRACE => {
+                    if value.is_null() || value["diagnostics"]["reason"] == "document-loading" {
+                        return Err(CONTEXT_UNAVAILABLE.into());
+                    }
+                    break value;
+                }
+                Err(error)
+                    if error != CONTEXT_UNAVAILABLE || started.elapsed() >= PREPARATION_GRACE =>
+                {
+                    return Err(error);
+                }
+                _ => {
+                    publish(generation, pending("preparing-modules", true));
+                    thread::sleep(Duration::from_millis(350));
+                }
+            }
+        };
         if !is_current() {
             return Ok(());
         }
@@ -390,7 +479,16 @@ fn run_with_state<F: Fn() -> Value>(
                 publish(generation, pending("unsupported-modules", true));
                 return Ok(());
             }
-            let source = format!("if(window===window.top && location.protocol==='app:' && location.host==='-'){{\n{SCRIPT}\nwindow.__GAOGE_NATIVE_FAST_OWNER__={owner};\ninstallCodexNativeFastRuntime({expected}).installPrepared({prepared});\n}}");
+            let Ok(local) = delivery::registration(&prepared) else {
+                publish(generation, pending("unsupported-modules", true));
+                return Ok(());
+            };
+            let install = if local.is_some() {
+                String::new()
+            } else {
+                format!(".installPrepared({prepared})")
+            };
+            let source = format!("if(window===window.top && location.protocol==='app:' && location.host==='-' && location.pathname==='/index.html'){{\n{SCRIPT}\nwindow.__GAOGE_NATIVE_FAST_OWNER__={owner};\ninstallCodexNativeFastRuntime({expected}){install};\n}}");
             let registration = command(
                 &mut socket,
                 &mut next_id,
@@ -419,13 +517,23 @@ fn run_with_state<F: Fn() -> Value>(
             );
             if reload {
                 navigation_started = Some(Instant::now());
-                command(
-                    &mut socket,
-                    &mut next_id,
-                    "Page.reload",
-                    json!({"ignoreCache":true}),
-                    generation,
-                )?;
+                if let Some(module) = local {
+                    let installed =
+                        delivery::reload(&mut socket, &mut next_id, generation, module, is_current);
+                    if !matches!(installed, Ok(true)) {
+                        invalidate_codex_runtime_injection_state();
+                        publish(generation, pending("module-install-failed", true));
+                        return Ok(());
+                    }
+                } else {
+                    command(
+                        &mut socket,
+                        &mut next_id,
+                        "Page.reload",
+                        json!({"ignoreCache":true}),
+                        generation,
+                    )?;
+                }
                 invalidate_codex_runtime_injection_state();
             }
         }
@@ -490,7 +598,7 @@ fn run_with_state<F: Fn() -> Value>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    static TEST_LOCK: Mutex<()> = Mutex::new(());
+    pub(super) static TEST_LOCK: Mutex<()> = Mutex::new(());
     fn modules() -> Value {
         json!({"ok":true,"version":1,"diagnostics":{"rewriters":{"fast":"patched"}},
             "modules":[{"url":"app://-/assets/index-test.js","patchedSource":"window.__codexPlusNativeFastCompiled=\"v1\";"}]})
@@ -531,6 +639,68 @@ mod tests {
             assert_eq!(value["verified"], false);
             assert_eq!(value["needsRestart"], reason == "awaiting-restart");
         }
+    }
+    #[test]
+    fn native_fast_disconnect_invalidates_ready_without_spending_a_launch_permit() {
+        let _lock = TEST_LOCK.lock().unwrap();
+        reset();
+        let expected = json!({"enabled":true,"scopeKey":"test"});
+        let generation = GENERATION.load(Ordering::SeqCst);
+        *SESSION.lock().unwrap() = Some(Session {
+            key: "mock".into(),
+            scope_key: "test".into(),
+            generation,
+            value: json!({"ready":true,"verified":true}),
+            updated: Instant::now(),
+            running: true,
+        });
+        assert_eq!(status_for(&expected)["verified"], true);
+        disconnected();
+        assert_eq!(status_for(&expected)["reason"], "connection-unavailable");
+        assert_eq!(status_for(&expected)["verified"], false);
+        assert_eq!(status_for(&json!({"enabled":false}))["reason"], "disabled");
+        note_launch();
+        disconnected();
+        assert_eq!(status_for(&expected)["reason"], "awaiting-page");
+        assert_eq!(
+            worker_retry_delay(&pending("awaiting-page", true)),
+            Duration::from_secs(2)
+        );
+        assert_eq!(
+            worker_retry_delay(&pending("unsupported-modules", true)),
+            Duration::from_secs(60)
+        );
+        PAGE_MISSING.store(false, Ordering::SeqCst);
+        assert_eq!(status_for(&expected)["verified"], false);
+        assert!(take_launch_permit());
+        assert!(!take_launch_permit());
+        SESSION.lock().unwrap().as_mut().unwrap().running = false;
+        disconnected();
+        assert!(SESSION.lock().unwrap().is_none());
+        reset();
+    }
+    #[test]
+    fn native_fast_only_retries_incomplete_documents_and_contexts() {
+        assert!(preparing_document(&Value::Null));
+        for reason in [
+            "missing-app-initial",
+            "document-loading",
+            "incomplete-gates",
+        ] {
+            assert!(preparing_document(
+                &json!({"diagnostics":{"reason":reason}})
+            ));
+        }
+        for reason in [
+            "ambiguous-gates",
+            "unsupported-document-url",
+            "unsupported-rspack-register",
+        ] {
+            assert!(!preparing_document(
+                &json!({"diagnostics":{"reason":reason}})
+            ));
+        }
+        assert!(!preparing_document(&modules()));
     }
     #[test]
     fn native_fast_observations_require_current_scope_and_fresh_connection() {
@@ -584,6 +754,7 @@ mod tests {
             let mut socket = tungstenite::accept(stream).unwrap();
             let mut methods = Vec::new();
             let mut polls = 0;
+            let mut preparations = 0;
             while let Ok(WebSocketMessage::Text(text)) = socket.read() {
                 let request: Value = serde_json::from_str(&text).unwrap();
                 let method = json_str(&request, "method");
@@ -601,7 +772,24 @@ mod tests {
                     }
                     "Runtime.evaluate" if expression.ends_with(".prepare()") => {
                         assert!(expression.contains("window.__GAOGE_NATIVE_FAST_OWNER__="));
-                        json!({"result":{"value":modules()}})
+                        preparations += 1;
+                        if fresh_launch && !cancel_registration && preparations == 1 {
+                            socket
+                                .send(WebSocketMessage::Text(
+                                    json!({
+                                        "id":request["id"],
+                                        "error":{"message":"Execution context was destroyed."}
+                                    })
+                                    .to_string(),
+                                ))
+                                .unwrap();
+                            continue;
+                        }
+                        if fresh_launch && !cancel_registration && preparations == 2 {
+                            json!({"result":{"value":{"ok":false,"diagnostics":{"reason":"document-loading"}}}})
+                        } else {
+                            json!({"result":{"value":modules()}})
+                        }
                     }
                     "Page.addScriptToEvaluateOnNewDocument" => {
                         let source = json_str(&request["params"], "source");
@@ -700,6 +888,8 @@ mod tests {
             methods,
             vec![
                 "Page.enable",
+                "Runtime.evaluate",
+                "Runtime.evaluate",
                 "Runtime.evaluate",
                 "Page.addScriptToEvaluateOnNewDocument",
                 "Page.reload",

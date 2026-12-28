@@ -53,8 +53,18 @@ function createCodexManagedFast(root, getState) {
       cursor = page.nextCursor;
       if (cursor != null && (typeof cursor !== 'string' || !cursor.length)) return false;
     } while (cursor != null);
-    return Array.isArray(candidate?.serviceTiers)
-      && candidate.serviceTiers.some(entry => entry.id === 'priority' || entry.id === 'fast');
+    if (!candidate) return false;
+    // Prefer the current model/list contract even when it explicitly lists
+    // no tiers. Older providers can return the serialized catalog instead.
+    for (const field of ['serviceTiers', 'service_tiers', 'additionalSpeedTiers', 'additional_speed_tiers']) {
+      if (!Object.hasOwn(candidate, field)) continue;
+      const tiers = candidate[field];
+      return Array.isArray(tiers) && tiers.some(entry => {
+        const id = typeof entry === 'string' ? entry : entry?.id;
+        return id === 'priority' || id === 'fast';
+      });
+    }
+    return false;
   }
   async function queued(manager, runtime, thread, host, options, auth) {
     try {
@@ -121,7 +131,9 @@ function createCodexManagedFast(root, getState) {
       pattern: pattern([
         'function\\((?<manager>@),\\{runtime:(?<runtime>@)\\},(?<before>@),@\\)\\{let (?<pending>@)=null;',
         'return\\{async readServiceTier\\((?<thread>@)\\)\\{for\\(;null!=\\k<pending>;\\)await \\k<pending>\\.catch\\(\\(\\)=>void 0\\);return \\k<before>\\(\\),',
-        '(?<site>async function\\(@,@,@,@,@\\)\\{try\\{if\\(!await @\\(\\)\\)return null;let @=await @\\.sendRequest\\("configRequirements/read",',
+        // 26.1218 adds an inert compiler directive to the default tier reader.
+        // Preserve it in the native call. Other prologues remain unsupported.
+        '(?<site>async function\\(@,@,@,@,@\\)\\{(?:"use owl ic1:1234s";)?try\\{if\\(!await @\\(\\)\\)return null;let @=await @\\.sendRequest\\("configRequirements/read",',
         '[^]{0,220}?"config/read"[^]{0,240}?"model/list"[^]{0,580}?\\}\\}\\(\\k<manager>\\.requestClient,\\k<manager>\\.logger,',
         '\\k<manager>\\.getConversation\\(\\k<thread>\\)\\?\\.latestModel\\|\\|null,async\\(\\)=>\\{',
         'if\\("local"===\\k<manager>\\.getHostId\\(\\)&&await \\k<runtime>\\.isUsingCopilotInference\\(\\)\\)return!1;',
@@ -256,10 +268,10 @@ function createCodexManagedFast(root, getState) {
       'window.__codexPlusNativeFastModuleComplete?.();',
       '};',
     ].join('\n');
-    return { ok: true, modules: [{ url, patchedSource: source + hook }],
+    return { ok: true, delivery: 'local-rspack', modules: [{ url, patchedSource: source + hook }],
       diagnostics: { reason: 'modules-prepared', rewriters: { fast: 'patched' }, matches: planned.diagnostics.matches } };
   }
 
-  return { access, request, queued, prepare, planFactories, usesSplitGraph };
+  return { revision: 2, access, request, queued, prepare, planFactories, usesSplitGraph };
 }
 if (typeof module === 'object' && module.exports) module.exports = { createCodexManagedFast };

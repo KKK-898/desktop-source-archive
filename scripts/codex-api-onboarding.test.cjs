@@ -22,6 +22,10 @@ const guardFactory=vm.runInThisContext(runtimeSource+'\ncreateCodexApiModeGuard;
 const {completionKey,timeKey,atomsKey,ownerKey}=fixture||{}
 let cachedModeFixture
 const modes=()=>cachedModeFixture||(cachedModeFixture=nativeWebpackApiFixture(packagePath))
+const modeServices=mode=>{
+ const id=modes().packageVersion==='26.1218.51550'?'J3me':'GaA7'
+ return mode.module.__webpack_require__.c[id].exports.appServices
+}
 const receipt={projectlessCompleted:true,completedAt:1794134871}
 const completedAtoms={[completionKey]:true,[timeKey]:receipt.completedAt,'electron:onboarding-welcome-pending':true}
 const restore=h=>bind([h.record],{window:h.window})
@@ -174,7 +178,7 @@ nativeTest('mode guard restores completion only under confirmed API identity thr
 nativeTest('immutable native service facades still restore completed API onboarding and verify Coding',async t=>{
  for(const frozen of ['both','publisher','settings']) {
  const mode=modes().createHarness(),native=fixture.create({atoms:completedAtoms});await native.hydrate()
- const services=mode.module.__webpack_require__.c.GaA7.exports.appServices
+ const services=modeServices(mode)
  const settings={read:mode.settings.read.bind(mode.settings),write:mode.settings.write.bind(mode.settings)}
  const access={publish:mode.settings.publish.bind(mode.settings)}
  if(frozen!=='publisher')Object.freeze(settings)
@@ -196,7 +200,7 @@ nativeTest('immutable native service facades still restore completed API onboard
 })
 
 nativeTest('immutable observer does not report success when native mode writes fail',async t=>{
- const mode=modes().createHarness(),services=mode.module.__webpack_require__.c.GaA7.exports.appServices
+ const mode=modes().createHarness(),services=modeServices(mode)
  mode.settings.store.setAndPersist=()=>Promise.reject(Error('synthetic native write failure'))
  services.settings=Object.freeze({read:mode.settings.read.bind(mode.settings),write:mode.settings.write.bind(mode.settings)})
  services.workModeAccess=Object.freeze({publish:mode.settings.publish.bind(mode.settings)})
@@ -207,7 +211,7 @@ nativeTest('immutable observer does not report success when native mode writes f
 
 nativeTest('real native RPC proxies restore API completion and Coding without assigning methods',async t=>{
  const mode=modes().createHarness(),native=fixture.create({atoms:completedAtoms});await native.hydrate()
- const services=mode.module.__webpack_require__.c.GaA7.exports.appServices
+ const services=modeServices(mode)
  const calls=[]
  services.settings=fixture.rpcFacade({read:async key=>{calls.push('read');return mode.settings.read(key)},write:async(key,value)=>{calls.push('write');return mode.settings.write(key,value)}})
  services.workModeAccess=fixture.rpcFacade({publish:async payload=>{calls.push('publish');return mode.settings.publish(payload)}})
@@ -232,7 +236,7 @@ nativeTest('real native RPC proxies restore API completion and Coding without as
 
 
 nativeTest('real native RPC rejection keeps API mode unverified',async t=>{
- const mode=modes().createHarness(),services=mode.module.__webpack_require__.c.GaA7.exports.appServices
+ const mode=modes().createHarness(),services=modeServices(mode)
  services.settings=fixture.rpcFacade({read:async key=>mode.settings.read(key),write:async(key,value)=>mode.settings.write(key,value)})
  services.workModeAccess=fixture.rpcFacade({publish:async()=>{throw Error('synthetic native RPC rejection')}})
  const guard=guardFactory(discover(mode),{getState:()=>({apiCodingModeEnabled:true}),eventTarget:null});t.after(()=>guard.dispose())
@@ -242,7 +246,7 @@ nativeTest('real native RPC rejection keeps API mode unverified',async t=>{
 
 
 nativeTest('real native RPC delayed read cannot verify a retired API identity',async t=>{
- const mode=modes().createHarness(),services=mode.module.__webpack_require__.c.GaA7.exports.appServices
+ const mode=modes().createHarness(),services=modeServices(mode)
  let releaseRead,readStarted
  const waiting=new Promise(resolve=>{releaseRead=resolve}),started=new Promise(resolve=>{readStarted=resolve})
  services.settings=fixture.rpcFacade({read:async key=>{readStarted();await waiting;return mode.settings.read(key)},write:async(key,value)=>mode.settings.write(key,value)})

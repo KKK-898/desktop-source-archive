@@ -44,7 +44,10 @@ test('desktop invoice requests require a cumulative amount of at least 100 yuan'
     'minimum amount must be checked again before the network request',
   )
 
-  assert.match(api, /return apiRequest<DesktopInvoiceApplication>\('\/v2\/desktop\/invoices'/)
+  const create = api.slice(api.indexOf('export async function createDesktopInvoiceBatchApplication('),
+    api.indexOf('export async function listDesktopProjectOutsourcingRequests('))
+  assert.match(create, /return apiRequest<DesktopInvoiceApplication>\('\/user\/invoices'/)
+  assert.doesNotMatch(create, /\/v[12]\/desktop\/invoices/)
 })
 
 test('desktop invoices include completed recharge and subscription payment orders', () => {

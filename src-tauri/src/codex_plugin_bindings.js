@@ -1,8 +1,9 @@
-/* Read-only bindings for the reviewed Codex 26.1103 Rspack renderer.
+/* Read-only bindings for the reviewed Codex 26.1103 and 26.1218 Rspack renderers.
  * Never executes a module factory, creates an RPC, reads authentication fields, or
  * mutates React state. Only already-committed AppScope refs are considered.
  */
-var CODEX_PLUGIN_BINDINGS_VERSION = 2;
+var CODEX_PLUGIN_BINDINGS_VERSION = 3;
+var codexPluginGraphContracts = new WeakMap();
 
 function discoverCodexPluginBindings({ module: entry, document: doc } = {}) {
   const result = { clients: [], probeOnly: true, pending: true, error: null, scopeToken: null,
@@ -18,21 +19,61 @@ function discoverCodexPluginBindings({ module: entry, document: doc } = {}) {
   const cached = id => own(own(cache, id), 'exports');
   // These IDs and exports are intentionally narrow. Unknown builds stay pending
   // instead of invoking arbitrary exports or probing guessed bridge endpoints.
-  const token = own(cached('OWtl'), 'u');
-  const connectionSignal = own(cached('l00C'), 'M4');
-  const navigationSignal = own(cached('E8Sp'), 'gM');
-  const accountSignal = own(cached('w0gB'), 'bV');
+  const graph = !!cached('K9HU');
+  const token = own(cached(graph ? 'K9HU' : 'OWtl'), 'u');
+  const connectionSignal = graph ? own(cached('RwRR'), 'M') : own(cached('l00C'), 'M4');
+  const navigationSignal = graph ? own(cached('NYDP'), 'g') : own(cached('E8Sp'), 'gM');
+  const accountSignal = graph ? own(cached('Mq9i'), 'b') : own(cached('w0gB'), 'bV');
   const inspectStore = own(cached('HkKI'), 'h7');
   const makeStore = own(cached('ouEa'), 'y$');
   // In this reviewed renderer, AppScope et() uses ouEa.y$(), which calls
   // HkKI._b() with no arguments. Its frozen tuple cannot acquire a custom [24]
   // inspection hook. Unknown store constructor/reader implementations fail shut.
   const functionSource = fn => { try { return Function.prototype.toString.call(fn); } catch { return ''; } };
+  // The newer framework exposes mounted external signals in AppScope. Its
+  // imperative getter can subscribe, so inspect only the already-mounted
+  // snapshot, never calling get()/subscribe() or traversing account data.
+  const reviewedGraph = () => {
+    if (cached('OWtl') || !accountSignal || own(accountSignal, 'scope') !== token
+        || own(connectionSignal, 'scope') !== token) return false;
+    const contracts = {
+      K9HU: [110, '58c1fa74759143b'], RwRR: [631, '38848a1d88143631'],
+      Mq9i: [4612, 'a94ab4e061b74976'], NYDP: [637, 'edac3c2fe051117'],
+      Tipu: [2873, '21eb5858dc39f709'], VcGF: [222, '7ba9aeb7fc62a938'],
+      NfLf: [1187, '369bee3edfe520c5'], u9rQ: [21644, '4591484498925954'],
+      mwjS: [1091, '6d7b5e3f46300f18'],
+    };
+    const checked = codexPluginGraphContracts.get(factories);
+    const members = Object.keys(contracts).map(id => own(factories, id));
+    if (checked && members.every((factory, index) => factory === checked[index])) return true;
+    for (const [index, [length, digest]] of Object.values(contracts).entries()) {
+      const source = functionSource(members[index]);
+      if (source.length !== length) return false;
+      let hash = 14695981039346656037n;
+      for (let i = 0; i < length; i++) hash = BigInt.asUintN(64, (hash ^ BigInt(source.charCodeAt(i))) * 1099511628211n);
+      if (hash.toString(16) !== digest) return false;
+    }
+    codexPluginGraphContracts.set(factories, members);
+    return true;
+  };
+  function graphValue(candidate, binding, mounted = false) {
+    try {
+      const node = own(candidate, 'node'), owner = own(node, 'graph');
+      if (!owner || own(owner, 'disposed') !== false || own(binding, 'scope') !== token) return null;
+      const cell = binding === navigationSignal
+        ? WeakMap.prototype.get.call(own(node, 'signalBindings'), binding)
+        : own(Map.prototype.get.call(Map.prototype.get.call(own(node, 'familyBindings'), binding), 'local'), 'value');
+      if (own(cell, 'owner') !== owner || (mounted && !own(cell, 'subs'))) return null;
+      const value = own(cell, 'last');
+      return value !== null && typeof value === 'object' ? value : null;
+    } catch { return null; }
+  }
   const nativeStoreContract = functionSource(inspectStore) === 'function(e){let t=D.get(e),n=t[24];return n?n(t,e):t}'
     && functionSource(makeStore) === 'function c(){return i?i():(0,o._b)()}'
     && functionSource(own(factories, 'ouEa')).includes('function c(){return i?i():(0,o._b)()}')
     && functionSource(own(factories, 'HkKI')).includes('D.set(t,Object.freeze(n))');
   function cachedAccountToken(candidate) {
+    if (graph) return graphValue(candidate, accountSignal, true);
     if (!accountSignal || !nativeStoreContract) return null;
     try {
       const node = own(candidate, 'node'), families = own(node, 'familyBindings');
@@ -55,7 +96,7 @@ function discoverCodexPluginBindings({ module: entry, document: doc } = {}) {
     result.error = 'native-module-contract-unavailable';
     return result;
   }
-  if (typeof own(factories, 'OWtl') !== 'function' || typeof own(factories, 'l00C') !== 'function') {
+  if (graph ? !reviewedGraph() : typeof own(factories, 'OWtl') !== 'function' || typeof own(factories, 'l00C') !== 'function') {
     result.error = 'native-module-contract-unavailable';
     return result;
   }
@@ -71,7 +112,7 @@ function discoverCodexPluginBindings({ module: entry, document: doc } = {}) {
   const isScope = value => value && own(value, 'scope') === token
     && own(own(value, 'node'), 'token') === token
     && typeof own(value, 'get') === 'function' && typeof own(value, 'set') === 'function'
-    && typeof own(value, 'watch') === 'function' && own(value, 'query') != null;
+    && typeof own(value, 'watch') === 'function' && (graph ? own(value, 'chain') != null : own(value, 'query') != null);
   const scopes = [], committed = new Set();
   const stack = [...roots];
   while (stack.length && committed.size < 14000) {
@@ -85,7 +126,8 @@ function discoverCodexPluginBindings({ module: entry, document: doc } = {}) {
     const seenHooks = new Set();
     while (hook && count++ < 160 && !seenHooks.has(hook)) {
       seenHooks.add(hook);
-      const candidate = own(own(hook, 'memoizedState'), 'current');
+      const memo = own(hook, 'memoizedState');
+      const candidate = graph && Array.isArray(memo) ? own(memo, '0') : own(memo, 'current');
       if (isScope(candidate) && !scopes.includes(candidate)) scopes.push(candidate);
       hook = own(hook, 'next');
     }
@@ -109,7 +151,7 @@ function discoverCodexPluginBindings({ module: entry, document: doc } = {}) {
   for (const element of doc.querySelectorAll?.('[data-sidebar-navigation-root], nav[data-app-navigation-rail]') || []) {
     if (nativeElement(element)) { result.sidebar = element; break; }
   }
-  for (const element of doc.querySelectorAll?.('[data-sidebar-destination="builtin:skills"], a[href="/plugins"]') || []) {
+  for (const element of doc.querySelectorAll?.('[data-sidebar-destination="builtin:skills"], [data-sidebar-destination="builtin:customize"], a[href="/plugins"]') || []) {
     if (!nativeElement(element) || !element.closest?.('[data-sidebar-navigation-root], nav[data-app-navigation-rail]')) continue;
     let fiber = fiberFor(element), count = 0;
     while (fiber && committed.has(fiber) && count++ < 14) {
@@ -125,7 +167,7 @@ function discoverCodexPluginBindings({ module: entry, document: doc } = {}) {
   let scope, rpc, accountToken;
   for (const candidate of scopes) {
     let state;
-    try { state = candidate.get(connectionSignal, 'local'); } catch { continue; }
+    try { state = graph ? graphValue(candidate, connectionSignal) : candidate.get(connectionSignal, 'local'); } catch { continue; }
     const status = own(state, 'status');
     const client = status === 'ready' ? own(state, 'client')
       : status === 'request-only' ? own(state, 'requestClient') : null;
@@ -154,7 +196,7 @@ function discoverCodexPluginBindings({ module: entry, document: doc } = {}) {
   result.pending = false;
   if (navigationSignal) {
     let bridge;
-    try { bridge = scope.get(navigationSignal); } catch { /* not mounted yet */ }
+    try { bridge = graph ? graphValue(scope, navigationSignal) : scope.get(navigationSignal); } catch { /* not mounted yet */ }
     if (bridge && typeof own(bridge, 'pathname') === 'string'
         && typeof own(bridge, 'navigate') === 'function'
         && typeof own(bridge, 'prepareNavigation') === 'function') {

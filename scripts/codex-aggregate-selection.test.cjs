@@ -194,9 +194,62 @@ test('missing, malformed, failed or excessive native reads are unknown and canno
 
 test('installed Codex ESM or Rspack ASAR lifecycle resolves in memory without native execution', {
   skip: !process.env.CODEX_NATIVE_APP_ASAR && 'Set CODEX_NATIVE_APP_ASAR for the read-only installed source check',
-}, () => {
+}, async () => {
   const asar = require('@electron/asar')
   const packagePath = path.resolve(process.env.CODEX_NATIVE_APP_ASAR)
+  const { chunk, versionOf } = require('./codex-api-split-native-fixture.cjs')
+  if (versionOf(packagePath) === '26.1218.51550') {
+    const r = Object.assign(runtime(), { crypto: require('node:crypto').webcrypto, TextEncoder, URL })
+    const registry = () => assert.fail('must not initialize native modules')
+    registry.m = {}; registry.c = {}
+    for (const [file, names] of [['mode', ['hsPr', 'acXn']], ['common', ['K9HU', 'fsOb', 'LPus', 'NfLf', 'MixP', 'TNeg']]]) {
+      const modules = chunk(packagePath, file)
+      for (const id of names) {
+        // Build inert function objects for source inspection only.
+        const factory = vm.runInNewContext('(' + modules.get(id).source + ')')
+        registry.m[id] = factory
+        registry.c[id] = { exports: {} }
+      }
+    }
+    const token = { id: Symbol(), __scopeBrand: 'AppScope' }
+    const family = () => ({ scope: token, kind: 'signal-family' })
+    const queued = family(), inFlight = family()
+    const composerScope = { id: Symbol(), __scopeBrand: 'ComposerScope', getKey: () => '', parent: { __scopeBrand: 'RouteScope' } }
+    registry.c.hsPr.exports = { E: queued, s: inFlight }
+    registry.c.acXn.exports.P = composerScope
+    registry.c.K9HU.exports.u = token
+    const src = 'https://native.invalid/assets/main.reviewed.js'
+    const load = () => r.loadAggregateNativeSelectionBindings({
+      location: new URL('https://native.invalid/'), document: { scripts: [{ type: 'module', src }] },
+      window: { electronBridge: { desktopUserAgent: 'Codex Desktop/26.1218.51550 (synthetic)' } },
+      assetUrl: name => name === 'main.reviewed.js' ? src : '', loadModule: async () => ({ __webpack_require__: registry }),
+    })
+    const bindings = await load()
+    assert.equal(bindings.queued, queued)
+    assert.equal(bindings.inFlight, inFlight)
+    assert.equal(bindings.composerScope, composerScope)
+    const graph = { disposed: false, get: signal => signal.value }
+    const members = new Map([queued, inFlight].map(key => [key, new Map([['target', { cacheKey: 'target', value: { owner: graph, value: null } }]])]))
+    const chain = new Map([[token.id, { token, graph, familyBindings: members }]])
+    const read = () => ({ ...r.readAggregateNativeSelectionPending(bindings, chain) })
+    assert.deepEqual(read(), { known: true, busy: false })
+    for (const member of members.values()) {
+      const signal = member.get('target').value
+      signal.value = { model: 'synthetic' }
+      assert.deepEqual(read(), { known: true, busy: true })
+      signal.value = null; signal.owner = {}
+      assert.deepEqual(read(), { known: false, busy: true })
+      signal.owner = graph
+    }
+    graph.disposed = true
+    assert.deepEqual(read(), { known: false, busy: true })
+    registry.c.hsPr.exports.s = queued
+    await assert.rejects(load(), /Unsupported/)
+    registry.c.hsPr.exports.s = inFlight
+    registry.m.hsPr = () => {}
+    await assert.rejects(load(), /Unsupported/)
+    return
+  }
   const packageFiles = asar.listPackage(packagePath)
   const files = packageFiles.filter(file => /[\\/]app-initial-[^\\/]+\.js$/.test(file))
   if (files.length === 0) {

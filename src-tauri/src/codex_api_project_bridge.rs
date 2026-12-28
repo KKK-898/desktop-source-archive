@@ -301,10 +301,7 @@ pub(super) fn request_graceful_native_exit() {
         {
             return Ok(false);
         }
-        let target = query_cdp_targets(codex_runtime_debug_port())?
-            .into_iter()
-            .find(|target| target.target_type == "page" && cdp_page_target_priority(target) <= 1)
-            .ok_or_else(|| "当前 API 原生页面不可用。".to_string())?;
+        let target = pick_cdp_page_target(query_cdp_targets(codex_runtime_debug_port())?)?;
         let websocket = target
             .web_socket_debugger_url
             .as_deref()

@@ -12,6 +12,9 @@ const graphDigest = 'a1418b130a5968599db2be4b91655ac000f5c544378313c0c9abf313c7f
 const graphProfile = { id: '26.1215', initial: 'j44z', roots: ['PsLZ', 'V69c', 'YgBJ', 'RqCy'],
   queryFamily: ['RqCy', 'O'], querySignal: ['RqCy', 'R'], hooks: 'RqCy',
   scopeProvider: ['RqCy', 'U'], queryProvider: ['RqCy', 'u'], preload: [], config: 'OeLR' }
+const currentProfile = { id: '26.1218', initial: 'auBd', roots: ['PsLZ', 'V69c', 'YgBJ', 'fsOb'],
+  queryFamily: ['fsOb', 'O'], querySignal: ['fsOb', 'R'], hooks: 'fsOb',
+  scopeProvider: ['fsOb', 'U'], queryProvider: ['fsOb', 'u'], preload: [], config: 'bSBZ' }
 
 // Reviewed framework/library closures in Codex 26.1029 and 26.1103. This is a
 // fail-closed test fixture, not a general application loader. App services,
@@ -72,7 +75,7 @@ function nativeFactoryRecord(member, tree, file) {
   return { name, source: member.getText(tree), node, tree, file }
 }
 
-function nativeWebpackFixture(packagePath) {
+function nativeWebpackFixture(packagePath, { pluginGraph = false } = {}) {
   const split = !asar.listPackage(packagePath).some(file => /webview[\\/]assets[\\/].*\.js$/.test(file))
   if (split) {
     const metadata = JSON.parse(asar.extractFile(packagePath, 'package.json').toString())
@@ -106,10 +109,11 @@ function nativeWebpackFixture(packagePath) {
     if (optional) return null
     throw new Error(`Installed webpack module ${id} was not found; this package requires fixture review`)
   }
-  const profiles = (split ? [graphProfile] : FRAMEWORK_PROFILES).map(profile => ({ profile, initial: moduleSource(profile.initial, true) }))
+  const profiles = (split ? [graphProfile, currentProfile] : FRAMEWORK_PROFILES).map(profile => ({ profile, initial: moduleSource(profile.initial, true) }))
     .filter(candidate => candidate.initial)
   assert.equal(profiles.length, 1, 'Installed webpack query ownership requires one reviewed framework profile')
   const { profile, initial } = profiles[0]
+  const current = profile === currentProfile
   const closure = new Map(), loaderProperties = new Set()
   function include(id) {
     if (closure.has(id)) return
@@ -129,7 +133,7 @@ function nativeWebpackFixture(packagePath) {
           assert.ok(ts.isStringLiteral(node.arguments[0]), `Dynamic native require in ${id} is forbidden`)
           dependencies.add(node.arguments[0].text)
         }
-        const lodashGlobalFallback = id === 'E6vh' && ts.isIdentifier(node.expression)
+        const lodashGlobalFallback = id === (current ? 'yS1p' : 'E6vh') && ts.isIdentifier(node.expression)
           && node.expression.text === 'Function' && node.arguments.length === 1
           && ts.isStringLiteral(node.arguments[0]) && node.arguments[0].text === 'return this';
         if (!lodashGlobalFallback && ts.isIdentifier(node.expression) && ['fetch', 'eval', 'Function'].includes(node.expression.text)) {
@@ -152,34 +156,46 @@ function nativeWebpackFixture(packagePath) {
   }
   ;(split ? profile.roots : [...FRAMEWORK_ROOTS, ...profile.roots]).forEach(include)
   if (split) {
-    assert.equal(digest([...closure.keys()].sort().map(id => closure.get(id).source)), graphDigest,
+    assert.equal(digest([...closure.keys()].sort().map(id => closure.get(id).source)),
+      current ? 'bdd215e8f9401c48c44da23965bf20aa3233b95e26792b7b2b386e516f97d06a' : graphDigest,
       'Unreviewed native graph dependencies, refusing framework initialization')
   }
   const implementedProperties = new Set(['d', 'n', 'o', 'r', 'j', 'g', 'nmd'])
   for (const property of loaderProperties) assert.ok(implementedProperties.has(property), `Unreviewed webpack loader helper ${property}`)
+  if (pluginGraph) {
+    assert.ok(current, 'The plugin graph requires the reviewed 26.1218 framework')
+    const ids = ['K9HU','RwRR','Mq9i','NYDP','Tipu','VcGF','NfLf','u9rQ','mwjS','KQsa','Av0x','tR6j','gMp2','FW28','ot2V','Pv0t']
+    const sources = Object.fromEntries(ids.map(id => [id, moduleSource(id).source]))
+    assert.equal(digest(Object.values(sources)), '70490ac24af6ca33a7700122b7f4fb72fb4b3e42b81c6c69b12f940f4d8ad37d')
+    return { sources, framework: [...closure.values()].map(record => record.source).join(',\n') }
+  }
 
   const initialSource = initial.source
-  const modelFilterSource = moduleSource('Xvtr').source
+  const [filter, validator, efforts, key, optional] = current ? ['dRs3', 'bmEQ', 'xeNu', 'RZom', 'NnBx']
+    : ['Xvtr', 'FQih', 'dl1g', 'Q4dB', 's7KD']
+  const bridge = current ? 'YXr0' : 'wCOm'
+  const modelFilterSource = moduleSource(filter).source
   const configHelperSource = profile.config ? moduleSource(profile.config).source : undefined
-  const configBridgeSource = profile.config ? moduleSource('wCOm').source : undefined
-  const graphSources = split ? Object.fromEntries(['j44z', 'Xvtr', 'wCOm', 'OeLR', 'FQih', 'dl1g', 'Q4dB', 's7KD']
+  const configBridgeSource = profile.config ? moduleSource(bridge).source : undefined
+  const graphSources = split ? Object.fromEntries([profile.initial, filter, bridge, profile.config, validator, efforts, key, optional]
     .map(id => [id, moduleSource(id).source])) : null
   if (split) {
-    assert.equal(digest(Object.values(graphSources)), 'e79894d89cfbad4420222efa3aeb8c923a08f05b4ab4d93a1cef87ac676dfa79',
+    assert.equal(digest(Object.values(graphSources)), current ? 'd114a09d8ebbb44c9098173e1f1dcfb7024de45cd96fcdb4f2483d2e441ca7a7'
+      : 'e79894d89cfbad4420222efa3aeb8c923a08f05b4ab4d93a1cef87ac676dfa79',
       'Unreviewed native graph query, filter, route helpers or effort enumeration')
     // Only the pure filter, validator, enumeration and query-key helpers
     // execute. Configuration bridges and the app query factory stay inert.
-    for (const id of ['Xvtr', 'FQih', 'dl1g', 'Q4dB', 's7KD']) closure.set(id, moduleSource(id))
+    for (const id of [filter, validator, efforts, key, optional]) closure.set(id, moduleSource(id))
   }
   const bindings = split ? `
 const React = requireNative('PsLZ'), ReactDOM = requireNative('V69c');
-const QueryClient = requireNative('YgBJ').E, api = requireNative('RqCy');
+const QueryClient = requireNative('YgBJ').E, api = requireNative('${profile.hooks}');
 const scope = api.z, signal = (token, value) => api.E(token, graph => graph.signal$(null, value));
 const derived = api.l, family = (token, read) => api.Q(token, (graph, key, context) =>
   graph.derived$(null, () => read(key, context)));
 export const graphFamily = api.T;
-export const graphHelpers = { filter: requireNative('Xvtr'), key: requireNative('Q4dB'), optional: requireNative('s7KD') };
-export const registerQuery = query => { cache.j44z.exports.z = query; };
+export const graphHelpers = { filter: requireNative('${filter}'), key: requireNative('${key}'), optional: requireNative('${optional}') };
+export const registerQuery = query => { cache['${profile.initial}'].exports.z = query; };
 ` : `
 const React = requireNative('zd8w');
 const ReactDOM = requireNative('i5yi');

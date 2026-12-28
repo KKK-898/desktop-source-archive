@@ -1,4 +1,4 @@
-// Semantic attributes/classes verified read-only against Codex 26.1120.50957. The backing layer is a sibling of main, not its child.
+// Semantic surfaces verified read-only against 26.1120 and the split 26.1218 webview.
 const fs = require('node:fs');
 const path = require('node:path');
 function themeRuntimeSource() {
@@ -10,12 +10,19 @@ function themeRuntimeSource() {
 }
 function nativeThemeAnchors(packagePath) {
   const asar = require('@electron/asar');
-  const tokens = ['data-app-navigation-rail', 'data-app-shell-left-panel-appearance',
+  const sibling = path.join(path.dirname(packagePath), 'webview.asar');
+  const split = path.basename(packagePath) === 'webview.asar'
+    || (path.basename(packagePath) === 'app.asar' && fs.existsSync(sibling));
+  if (split) packagePath = sibling;
+  const tokens = ['data-app-navigation-rail',
     'data-sidebar-navigation-root', 'data-composer-layout', 'data-composer-surface-variant',
     'data-thread-footer-background', 'background-uNUrfY', 'surface-nr8PSS', 'fade-AcMqqj',
-    'combined-vZM0uN', 'group/scroll-to-bottom', 'Tooltip-FE0nMY', 'data-sonner-toast',
+    'combined-vZM0uN', 'group/scroll-to-bottom', 'data-sonner-toast',
     'alert-ZnLiYv', 'data-image-preview-composer', 'data-app-shell-surface-backing',
-    '--app-shell-sidebar-docked-background', '--app-shell-sidebar-popover-background', 'data-slate-sidebar-content'];
+    '--app-shell-sidebar-docked-background', '--app-shell-sidebar-popover-background',
+    ...(split ? ['data-app-shell-frame', 'data-app-shell-main-surface', 'data-thread-scroll-footer',
+      'data-app-shell-fade', 'data-app-shell-focus-area', 'data-dot-sidebar', '--app-shell-content-fade',
+      'Tooltip-QFtnx6'] : ['data-app-shell-left-panel-appearance', 'Tooltip-FE0nMY', 'data-slate-sidebar-content'])];
   const found = new Map();
   for (const file of asar.listPackage(packagePath).map(p => p.replace(/^[\\/]/, ''))) {
     if (!/webview[\\/]assets[\\/].*\.(js|css)$/.test(file)) continue;

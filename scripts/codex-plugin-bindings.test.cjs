@@ -26,7 +26,7 @@ function fixture(native) {
   const root = { tag: 3, child: null, stateNode: null };
   root.stateNode = { current: root };
   const container = { isConnected: true, __reactContainer$fixture: root, contains: element => elements.has(element) };
-  const scopeFiber = { tag: 0, return: root, memoizedState: { memoizedState: { current: scope }, next: null } };
+  const scopeFiber = { tag: 0, return: root, memoizedState: { memoizedState: native?.graph ? [scope, [scope.node, token]] : { current: scope }, next: null } };
   root.child = scopeFiber;
   const sidebar = { isConnected: true }, entry = { isConnected: true, closest: selector => selector.includes('data-sidebar') ? sidebar : null };
   const sidebarFiber = { tag: 5, return: scopeFiber, memoizedProps: { 'data-sidebar-navigation-root': true } };
@@ -165,6 +165,18 @@ test('registered native AppScope, RPC selector and plugin/list query execute onl
     const hash = async () => { const h = crypto.createHash('sha256'); for await (const chunk of fs.createReadStream(packagePath)) h.update(chunk); return h.digest('hex'); };
     const before = await hash(), native = nativePluginFixture(packagePath), f = fixture(native);
     assert.deepEqual(discover(f).clients, [f.rpc]);
+    if (native.graph) {
+      const registry = native.module.__webpack_require__;
+      const original = registry.m.Mq9i;
+      registry.m.Mq9i = function replacedAccountFactory() { throw Error('Never execute an unfamiliar module'); };
+      assert.deepEqual(discover(f).clients, [], 'A replaced signal contract invalidates the cached profile');
+      registry.m.Mq9i = original;
+      const accountCell = native.node.familyBindings.get(native.accountSignal).get('local').value;
+      const owner = accountCell.owner;
+      accountCell.owner = {};
+      assert.deepEqual(discover(f).clients, [], 'A different graph cannot furnish the account identity');
+      accountCell.owner = owner;
+    }
     const accountBindings = discover(f);
     assert.equal(accountBindings.isCurrent(), true);
     assert.deepEqual(native.accessCounters, { get: 0, sub: 0, authSubscribe: 0 }, 'Binding inspects cached references without evaluating or subscribing');
@@ -175,14 +187,15 @@ test('registered native AppScope, RPC selector and plugin/list query execute onl
     native.unmountAccount(); native.resetAccessCounters();
     assert.deepEqual(discover(f).clients, []); assert.equal(native.accessCounters.sub, 0);
     native.unsafeImperativeRead();
-    assert.equal(native.accessCounters.sub, 1, 'Installed GNwQ scope.get path really subscribes');
+    assert.equal(native.accessCounters.sub, 1, 'Installed imperative scope.get path really subscribes');
     assert.equal(native.accessCounters.authSubscribe, 1, 'Unsafe imperative read mounts the external signal');
     native.restoreAccount(); native.setAccount(f.accountToken); native.resetAccessCounters();
     await native.queryLocal([]);
-    assert.deepEqual(f.calls, [['plugin/list', { marketplaceKinds: ['local'] }]]);
+    // Preserve all RPC keys, including undefined ones, across the isolated VM.
+    assert.deepEqual(structuredClone(f.calls), [['plugin/list', { marketplaceKinds: ['local'] }]]);
     f.calls.length = 0;
     await native.queryLocal(['C:/isolated-fixture']);
-    assert.deepEqual(f.calls, [['plugin/list', { cwds: ['C:/isolated-fixture'], marketplaceKinds: ['local'] }]]);
+    assert.deepEqual(structuredClone(f.calls), [['plugin/list', { cwds: ['C:/isolated-fixture'], marketplaceKinds: ['local'] }]]);
     const bindings = discover(f); assert.equal(bindings.navigation.openMarketplace(), true);
     assert.deepEqual(f.calls[1], ['navigate', '/plugins', { state: { initialHostId: 'local' } }]);
     f.setConnection({ status: 'request-only', client: null, requestClient: { rpc: f.rpc } });

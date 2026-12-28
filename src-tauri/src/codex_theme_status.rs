@@ -2,7 +2,7 @@
 use super::codex_themes::CodexThemeRuntimePayload;
 use serde_json::{json, Value};
 
-pub const RUNTIME_VERSION: u64 = 4;
+pub const RUNTIME_VERSION: u64 = 5;
 
 pub fn verified(runtime: &Value, theme: Option<&CodexThemeRuntimePayload>) -> bool {
     if runtime["version"].as_u64() != Some(RUNTIME_VERSION)

@@ -2,7 +2,7 @@ const fs = require('node:fs')
 const path = require('node:path')
 const crypto = require('node:crypto')
 const { spawnSync } = require('node:child_process')
-const { contentOwner, splitVersion, splitPath } = require('./codex-api-split-native-fixture.cjs')
+const { contentOwner, isSplitVersion, splitPath } = require('./codex-api-split-native-fixture.cjs')
 const { installedAsar } = require('./verify-codex-ultra-installed.cjs')
 
 function assertApiModePassed(result, format = 'esm', projectContract = 'renderer-owner') {
@@ -105,7 +105,7 @@ function verifyInstalledApiMode({ env = process.env, run = spawnSync, files = fs
   const rendererBefore = rendererDigest()
   const format = require('@electron/asar').listPackage(packagePath).some(name => /app-initial-[^\\/]+\.js$/.test(name)) ? 'esm' : 'webpack'
   const packageVersion = JSON.parse(require('@electron/asar').extractFile(packagePath, 'package.json')).version
-  if ((packageVersion === splitVersion) !== Boolean(rendererBefore)) throw new Error('Unreviewed API renderer layout: ' + packageVersion)
+  if (isSplitVersion(packageVersion) !== Boolean(rendererBefore)) throw new Error('Unreviewed API renderer layout: ' + packageVersion)
   const projectContract = contentOwner(packageVersion) ? 'content-owner' : 'renderer-owner'
   const tests = format === 'webpack' ? [
     'scripts/codex-api-mode-webpack.test.cjs', 'scripts/codex-api-onboarding.test.cjs',
@@ -114,7 +114,9 @@ function verifyInstalledApiMode({ env = process.env, run = spawnSync, files = fs
     'scripts/codex-api-project-owner-key.test.cjs', 'scripts/codex-api-project-scope.test.cjs',
   ] : ['scripts/codex-api-mode-runtime.test.cjs', 'scripts/codex-api-mode-bindings.test.cjs']
   log(`Verifying API coding mode against installed Codex: ${packagePath}`)
-  const result = run(process.execPath, ['--test', '--test-reporter=tap',
+  // Multiple workers parse the large split renderer. Bound peak memory while
+  // running every native suite and keeping the same evidence requirements.
+  const result = run(process.execPath, ['--test', '--test-concurrency=2', '--test-reporter=tap',
     ...tests], {
     cwd: path.resolve(__dirname, '..'), env: { ...env, CODEX_API_MODE_ASAR: packagePath, CODEX_NATIVE_APP_ASAR: packagePath },
     encoding: 'utf8', windowsHide: true, shell: false, timeout: 180000, maxBuffer: 16 * 1024 * 1024,

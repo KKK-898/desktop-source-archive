@@ -1,15 +1,19 @@
 <script setup lang="ts">
-import { computed, defineAsyncComponent, nextTick, onMounted, onUnmounted, ref, watch, type Ref } from 'vue'
+import { computed, defineAsyncComponent, nextTick, onMounted, onUnmounted, ref, shallowRef, watch, type Ref } from 'vue'
 import packageMetadata from '../../package.json'
 import releaseLicenseText from '../../LICENSE?raw'
 import TutorialVideoDialog from './TutorialVideoDialog.vue'
 import UsageLatency from './UsageLatency.vue'
+import InvoiceRecipients from './InvoiceRecipients.vue'
+import { formatDeduction, formatUsageCount } from '../usage-format'
 import OfficialSubscriptionReferral from './OfficialSubscriptionReferral.vue'
 import OfficialSubscriptionSessionRecovery from './OfficialSubscriptionSessionRecovery.vue'
 import CodexConfigUpgradeDialog from './CodexConfigUpgradeDialog.vue'
+import CodexConnectionStatus from './CodexConnectionStatus.vue'
 import MobileConnectionPanel from './MobileConnectionPanel.vue'
 import LoginBrandPanel from './LoginBrandPanel.vue'
 const CodexPluginMarket = defineAsyncComponent(() => import('./CodexPluginMarket.vue'))
+const UsageCharts = defineAsyncComponent(() => import('./UsageCharts.vue'))
 import CodexSessionImportDialog from './CodexSessionImportDialog.vue'
 import AggregateModelSettings from './AggregateModelSettings.vue'
 import { defaultOfficialSubscriptionPlans, normalizeOfficialSubscriptionPlan, requireOfficialReferralReceipt, type OfficialSubscriptionPlan, type OfficialReferralSelection } from '../official-subscription'
@@ -45,6 +49,7 @@ import {
   BookOpen,
   Bot,
   Brush,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
   ChevronsUpDown,
@@ -132,6 +137,7 @@ import {
   listSmsReceiverServices,
   getUsageDashboardStats,
   getUsageLogs,
+  getUsageSnapshot,
   getUsageStats,
   isTotpRequired,
   listDesktopInvoices,
@@ -192,7 +198,9 @@ import {
   type SmsReceiverOption,
   type SmsReceiverOrder,
   type SmsReceiverServiceItem,
+  type UsageFilters,
   type UsageLog,
+  type UsageSnapshot,
   type UsageStats,
   type UserDashboardStats,
 } from '../api'
@@ -636,7 +644,6 @@ interface UsageDetailRow {
   tokenCache: string
   tokenLines: DetailLine[]
   cost: string
-  costLines: DetailLine[]
   time: string
 }
 
@@ -778,6 +785,8 @@ interface InvoiceApplication {
   invoiceType: string
   invoiceKind: string
   status: InvoiceApplicationStatus
+  recipientEmail?: string
+  mailStatus?: string
   requestedAt: string
   pdfUrl?: string
   pdfDataUrl?: string
@@ -1998,6 +2007,12 @@ const usageTotal = ref(0)
 const usagePages = ref(1)
 const usageApiKeyFilter = ref('all')
 const usageSummary = ref<UsageStats | null>(null)
+const usageSnapshot = shallowRef<UsageSnapshot | null>(null)
+const isUsageSnapshotLoading = ref(false)
+const showUsageCharts = ref(true)
+const usageScroll = ref<HTMLDivElement | null>(null)
+const usageTable = ref<HTMLDivElement | null>(null)
+let appliedUsageFilters: UsageFilters | null = null
 const defaultUsageDateRange = getDefaultUsageDateRange()
 const usageTodayDate = ref(defaultUsageDateRange.endDate)
 const usageCustomStartDate = ref(defaultUsageDateRange.startDate)
@@ -2249,6 +2264,13 @@ const invoiceTitleForm = ref({ title: '', taxNumber: '' })
 const invoiceNotice = ref('')
 const invoiceError = ref('')
 const invoiceSelectedTitleId = ref('')
+const invoiceRecipients = ref<InstanceType<typeof InvoiceRecipients> | null>(null)
+const invoiceOwnerEmail = computed(() => normalizeAccountEmail(authUser.value?.email))
+const invoiceRecipientId = ref('')
+const invoiceRecipientReady = computed(() => Boolean(
+  invoiceRecipients.value?.ready && !invoiceRecipients.value.busy
+  && invoiceRecipients.value.verifiedItems.some(item => item.id === invoiceRecipientId.value),
+))
 const invoiceSelectedOrderIds = ref<string[]>([])
 const activeInvoiceRecordTab = ref<InvoiceRecordTab>('available')
 const invoiceAvailablePage = ref(1)
@@ -2330,6 +2352,7 @@ const settingLoading = ref<Record<SettingToggleKey, boolean>>({ sessionSync: fal
 const settingErrors = ref<Record<SettingToggleKey, string>>({ sessionSync: '', plugins: '', sessionDelete: '', language: '' })
 const settingNotices = ref<Record<SettingToggleKey, string>>({ sessionSync: '', plugins: '', sessionDelete: '', language: '' })
 const codexLanguageNeedsRestart = ref(false)
+const codexLanguageUnsupported = ref(false)
 const pluginRuntimeReady = ref(false)
 const pluginRuntimeInjected = ref(false)
 const pluginNativeEntryReady = ref(false)
@@ -3123,7 +3146,9 @@ const systemConfigCards = computed<DashboardCard[]>(() => [
   {
     label: '强制中文',
     value: '',
-    detail: 'Codex 强制使用中文语言包中文界面',
+    detail: codexLanguageUnsupported.value ? '语言接口未匹配，请检查高阁更新'
+      : codexLanguageNeedsRestart.value ? '请从高阁点击「重启 ChatGPT」'
+        : 'Codex 强制使用中文语言包中文界面',
     icon: Sparkles,
     tone: 'blue',
     disabled: settingLoading.value.language,
@@ -3636,10 +3661,10 @@ const isUsageDateRangeValid = computed(() => {
   return Boolean(startDate && endDate && startDate <= endDate && endDate <= usageTodayDate.value)
 })
 const usageSummaryTokensText = computed(() => (
-  usageSummary.value ? formatUsageSummaryTokens(Number(usageSummary.value.total_tokens || 0)) : '--'
+  usageSummary.value ? formatUsageCount(usageSummary.value.total_tokens || 0) : '--'
 ))
 const usageSummaryCostText = computed(() => (
-  usageSummary.value ? formatMoney(Number(usageSummary.value.total_actual_cost || 0), 6) : '--'
+  usageSummary.value ? formatDeduction(usageSummary.value.total_actual_cost) : '--'
 ))
 const usageSummaryRequestsText = computed(() => (
   usageSummary.value ? formatInteger(Number(usageSummary.value.total_requests || 0)) : '--'
@@ -4616,6 +4641,21 @@ function normalizeCodexThemeItem(item: GaogeDesktopCodexThemeItem): CodexThemeCa
   }
 }
 
+function normalizeCodexThemeCatalog(items: GaogeDesktopCodexThemeItem[]) {
+  const byId = new Map<string, CodexThemeCatalogItem>()
+  for (const item of items) {
+    if (!item.id || item.enabled === false) continue
+    const previous = byId.get(item.id)
+    // Older hosts may return both the local and remote card for the same ID.
+    // Preserve the selected or installed card irrespective of response order.
+    if (!previous || (item.active && !previous.active)
+      || (!previous.active && !previous.installed && item.installed)) {
+      byId.set(item.id, normalizeCodexThemeItem(item))
+    }
+  }
+  return [...byId.values()]
+}
+
 function mergeCodexThemeFallbackCatalog(items: CodexThemeCatalogItem[]) {
   const byId = new Map(items.map((item) => [item.id, item]))
   const merged = buildCodexThemeFallbackCatalog().map((fallback) => {
@@ -4669,8 +4709,7 @@ async function loadCodexThemeCatalog(options: { silent?: boolean } = {}) {
     const response = await window.gaogeDesktop.listCodexThemes()
     if (generation !== codexThemeCatalogGeneration) return
     codexThemeRuntime.value = response.runtime || null
-    const themes = (response.themes || []).filter((item) => item.enabled !== false)
-    const normalizedThemes = themes.map(normalizeCodexThemeItem)
+    const normalizedThemes = normalizeCodexThemeCatalog(response.themes || [])
     codexThemeCatalog.value = response.catalogError
       ? mergeCodexThemeFallbackCatalog(normalizedThemes)
       : normalizedThemes.length
@@ -4767,7 +4806,7 @@ async function previewCodexThemeDownload(item: CodexThemeCatalogItem) {
     codexThemeDownloadProgress.value = { ...codexThemeDownloadProgress.value, [item.id]: 0 }
     try {
       const result = await window.gaogeDesktop.installCodexTheme(item.id)
-      codexThemeCatalog.value = (result.status.themes || []).map(normalizeCodexThemeItem)
+      codexThemeCatalog.value = normalizeCodexThemeCatalog(result.status.themes || [])
       codexThemeRuntime.value = result.runtime || result.status.runtime || null
       codexThemeActiveName.value = codexThemeCatalog.value.find((theme) => theme.active)?.name || ''
       if (item.active) {
@@ -6118,6 +6157,10 @@ function persistAuth(response: AuthResponse, password?: string) {
 function clearLocalAuthState() {
   stopDesktopAnnouncementPolling()
   stopPendingRechargeBonusRetryTimer()
+  usageSyncGeneration += 1
+  isUsageLoading.value = false
+  usageApiKeyFilter.value = 'all'
+  resetUsageResults()
   selectedAggregateProviderId.value = ''
   authToken.value = ''
   refreshToken.value = ''
@@ -6459,7 +6502,6 @@ async function handleNewThemeLogout() {
   openUserMenu.value = false
   isCollapsed.value = false
   activePage.value = '仪表盘'
-  usageRows.value = []
   dashboardStats.value = null
   connectedTools.value.codex = false
   claudeRelayStatus.value = null
@@ -7354,11 +7396,37 @@ async function syncUsageDashboardStats(options: { silent?: boolean } = {}) {
   }
 }
 
+function resetUsageResults() {
+  appliedUsageFilters = null
+  usagePage.value = 1
+  usageRows.value = []
+  usageTotal.value = 0
+  usagePages.value = 1
+  usageSummary.value = null
+  usageSnapshot.value = null
+  isUsageSnapshotLoading.value = false
+  usageScroll.value?.scrollTo(0, 0)
+}
+
+async function syncUsageSnapshot(filters: UsageFilters) {
+  isUsageSnapshotLoading.value = true
+  try {
+    const snapshot = await getUsageSnapshot(authToken.value, filters)
+    if (appliedUsageFilters === filters) usageSnapshot.value = snapshot
+  } catch (error) {
+    if (appliedUsageFilters !== filters) return
+    usageSnapshot.value = null
+    reportPageError('dashboard', 'sync-usage-snapshot', error)
+  } finally {
+    if (appliedUsageFilters === filters) isUsageSnapshotLoading.value = false
+  }
+}
+
 async function syncUsage(options: { silent?: boolean; force?: boolean; includeSummary?: boolean } = {}) {
   const rolled = syncUsageCalendar()
-  if (!authToken.value || !isUsageDateRangeValid.value) return
+  const includeSummary = !appliedUsageFilters || options.includeSummary !== false
+  if (!authToken.value || (includeSummary && !isUsageDateRangeValid.value)) return
   const force = rolled || options.force === true
-  const includeSummary = rolled || options.includeSummary !== false
   if (force) {
     usageSyncGeneration += 1
     isUsageLoading.value = false
@@ -7370,35 +7438,33 @@ async function syncUsage(options: { silent?: boolean; force?: boolean; includeSu
   if (!silent) usageError.value = ''
   isUsageLoading.value = true
   try {
-    const timeRange = getUsageTimeRangeQuery()
+    // Page changes reuse the last submitted filter, even while the date inputs are being edited.
+    const previous = appliedUsageFilters
+    const filters = !includeSummary && previous ? previous : getUsageFilters()
+    if (includeSummary) {
+      if (previous && (previous.apiKeyId !== filters.apiKeyId || previous.startDate !== filters.startDate
+        || previous.endDate !== filters.endDate || previous.timezone !== filters.timezone)) {
+        resetUsageResults()
+      }
+      appliedUsageFilters = filters
+      // A slow or unavailable chart service must not block the request table.
+      void syncUsageSnapshot(filters)
+    }
     const [logsResult, summaryResult] = await Promise.allSettled([
       getUsageLogs(authToken.value, {
         page: usagePage.value,
         pageSize: usagePageSize.value,
-        apiKeyId: usageApiKeyFilter.value,
-        ...timeRange,
+        ...filters,
       }),
-      includeSummary
-        ? getUsageStats(authToken.value, {
-            apiKeyId: usageApiKeyFilter.value,
-            ...timeRange,
-          })
-        : Promise.resolve(null),
+      includeSummary ? getUsageStats(authToken.value, filters) : Promise.resolve(null),
     ])
     if (generation !== usageSyncGeneration) return
-    if (logsResult.status === 'rejected') {
-      throw logsResult.reason
-    }
-    const logs = logsResult.value
-    usageRows.value = logs.items
-    usageTotal.value = Number(logs.total || 0)
-    usagePages.value = Math.max(1, Number(logs.pages || 1))
     if (includeSummary) {
       if (summaryResult.status === 'fulfilled' && summaryResult.value) {
         usageSummary.value = summaryResult.value
       } else {
         usageSummary.value = null
-        if (!silent) {
+        if (!silent && logsResult.status === 'fulfilled') {
           const summaryError = summaryResult.status === 'rejected'
             ? summaryResult.reason
             : new Error('统计汇总返回为空')
@@ -7406,6 +7472,15 @@ async function syncUsage(options: { silent?: boolean; force?: boolean; includeSu
           usageError.value = '请求记录已加载，但统计汇总加载失败，请稍后重试。'
         }
       }
+    }
+    if (logsResult.status === 'rejected') throw logsResult.reason
+    const logs = logsResult.value
+    usageRows.value = logs.items
+    usageTotal.value = Number(logs.total || 0)
+    usagePages.value = Math.max(1, Number(logs.pages || 1))
+    if (!includeSummary) {
+      await nextTick()
+      usageTable.value?.scrollIntoView({ block: 'start' })
     }
   } catch (error) {
     if (generation !== usageSyncGeneration) return
@@ -7459,11 +7534,7 @@ function syncUsageCalendar(now = new Date()) {
   const range = getDefaultUsageDateRange(now)
   usageCustomStartDate.value = range.startDate
   usageCustomEndDate.value = range.endDate
-  usagePage.value = 1
-  usageRows.value = []
-  usageTotal.value = 0
-  usagePages.value = 1
-  usageSummary.value = null
+  resetUsageResults()
   return true
 }
 
@@ -7490,8 +7561,9 @@ watch(activePage, function watchUsageDay(page, _previousPage, onCleanup) {
   })
 }, { immediate: true })
 
-function getUsageTimeRangeQuery() {
+function getUsageFilters(): UsageFilters {
   return {
+    apiKeyId: usageApiKeyFilter.value,
     startDate: usageCustomStartDate.value,
     endDate: usageCustomEndDate.value,
     timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Shanghai',
@@ -10146,6 +10218,14 @@ async function exportCurrentCodexSessionScope() {
   )
 }
 
+function updateConnectedLocale(state: NonNullable<GaogeDesktopCodexConnection['locale']>) {
+  if (settingLoading.value.language || !settingToggles.value.language) return
+  if (state === 'applied' || state === 'unsupported') {
+    codexLanguageUnsupported.value = state === 'unsupported'
+    codexLanguageNeedsRestart.value = false
+  }
+}
+
 async function loadCodexLanguageSettings(options: { silent?: boolean } = {}) {
   if (settingLoading.value.language || !window.gaogeDesktop?.getCodexLanguageSettings) return
   settingLoading.value.language = true
@@ -10156,6 +10236,7 @@ async function loadCodexLanguageSettings(options: { silent?: boolean } = {}) {
     )
     persistSettingToggle('language', result.enabled)
     codexLanguageNeedsRestart.value = Boolean(result.needsRestart)
+    codexLanguageUnsupported.value = Boolean(result.unsupported)
     settingErrors.value.language = ''
   } catch (error) {
     reportPageError('system-config', 'load-codex-language', error)
@@ -10175,9 +10256,10 @@ async function applyLanguageSetting(enabled: boolean) {
     const result = await window.gaogeDesktop.setCodexLanguage({ enabled })
     persistSettingToggle('language', result.enabled)
     codexLanguageNeedsRestart.value = Boolean(result.needsRestart)
-    settingNotices.value.language = result.needsRestart
+    codexLanguageUnsupported.value = Boolean(result.unsupported)
+    settingNotices.value.language = result.message || (result.needsRestart
       ? '已保存，重启 Codex 后生效。'
-      : result.enabled ? '已开启强制中文。' : '已关闭强制中文。'
+      : result.enabled ? '已开启强制中文。' : '已关闭强制中文。')
     return settingNotices.value.language
   } catch (error) {
     reportPageError('system-config', enabled ? 'enable-codex-language' : 'disable-codex-language', error)
@@ -10866,7 +10948,7 @@ async function forceOfficialCodexForActivePage() {
 
 async function restartCodexForActivePage() {
   const fromPluginMarket = activePage.value === '安装插件'
-  if (activeTool.value !== 'codex' && !fromPluginMarket) return
+  if (activeTool.value !== 'codex' && !fromPluginMarket && activePage.value !== '系统配置') return
   if (fromPluginMarket) pluginMarketRestartRequested.value = true
   toolErrors.value.codex = ''
   toolNotices.value.codex = ''
@@ -14019,6 +14101,8 @@ function normalizeInvoiceApplication(value: unknown): InvoiceApplication | null 
     taxNumber,
     invoiceType: String(source.invoiceType || source.invoice_type || invoiceTypeLabel),
     invoiceKind: String(source.invoiceKind || source.invoice_kind || invoiceKindLabel),
+    recipientEmail: String(source.recipientEmail || source.recipient_email || '').trim(),
+    mailStatus: String(source.mail?.status || source.mailStatus || source.mail_status || '').trim().toLowerCase(),
     status: completed ? 'completed' : 'waiting',
     requestedAt,
     pdfUrl,
@@ -14029,6 +14113,17 @@ function normalizeInvoiceApplication(value: unknown): InvoiceApplication | null 
 
 function normalizeInvoiceApplicationFromRemote(value: DesktopInvoiceApplication): InvoiceApplication | null {
   return normalizeInvoiceApplication(value)
+}
+
+const invoiceMailStatuses: Record<string, string> = {
+  queued: '邮件待发送',
+  sending: '邮件发送中',
+  sent: '邮件已发送',
+  failed: '邮件发送失败',
+  paused: '邮件暂停发送',
+  unknown: '发送结果未知',
+  unsent: '邮件未发送',
+  awaitingupload: '等待上传发票',
 }
 
 function invoiceApplicationRank(application: InvoiceApplication) {
@@ -14137,6 +14232,11 @@ function getInvoiceOwnerParams() {
     userId: authUser.value?.id ? String(authUser.value.id) : '',
     email: authUser.value?.email || user.value.email || '',
   }
+}
+
+function isCurrentInvoiceOwner(owner: ReturnType<typeof getInvoiceOwnerParams>) {
+  const current = getInvoiceOwnerParams()
+  return Boolean(authToken.value) && owner.userId === current.userId && owner.email === current.email
 }
 
 function normalizeProjectOutsourcingRecord(value: DesktopProjectOutsourcingRequest | unknown): ProjectOutsourcingRecord | null {
@@ -14306,8 +14406,9 @@ function saveInvoiceApplications() {
   writeStoredInvoiceArray(INVOICE_APPLICATIONS_STORAGE_KEY, invoiceApplications.value)
 }
 
-async function syncInvoicePaymentOrders() {
+async function syncInvoicePaymentOrders(owner: ReturnType<typeof getInvoiceOwnerParams>) {
   const paymentOrders = await listAllPaymentOrders()
+  if (!isCurrentInvoiceOwner(owner)) return 0
   const orderMap = new Map<string, InvoiceStoredOrder>()
   paymentOrders.forEach((paymentOrder) => {
     const order = normalizeInvoiceOrderFromPayment(paymentOrder)
@@ -14337,19 +14438,22 @@ async function syncInvoiceApplications(options: { silent?: boolean } = {}) {
     let syncedOrderCount = 0
     let orderSyncError: unknown = null
     try {
-      syncedOrderCount = await syncInvoicePaymentOrders()
+      syncedOrderCount = await syncInvoicePaymentOrders(owner)
     } catch (error) {
       reportPageError('invoice', 'sync-invoice-payment-orders', error)
       orderSyncError = error
     }
 
+    if (!isCurrentInvoiceOwner(owner)) return
     let remoteApplications: DesktopInvoiceApplication[] = []
     try {
       remoteApplications = await listDesktopInvoiceBatchApplications(owner, authToken.value)
     } catch (error) {
-      if (!isApiNotFound(error)) throw error
+      if (!isApiNotFound(error) || (error as ApiError)?.reason) throw error
+      if (!isCurrentInvoiceOwner(owner)) return
       remoteApplications = await listDesktopInvoices(owner, authToken.value)
     }
+    if (!isCurrentInvoiceOwner(owner)) return
     const nextApplications = remoteApplications
       .map(normalizeInvoiceApplicationFromRemote)
       .filter((application): application is InvoiceApplication => Boolean(application))
@@ -14382,6 +14486,7 @@ function resetInvoiceUiState() {
   invoiceNotice.value = ''
   invoiceError.value = ''
   invoiceSelectedTitleId.value = ''
+  invoiceRecipientId.value = ''
   invoiceSelectedOrderIds.value = []
   activeInvoiceRecordTab.value = 'available'
   invoiceAvailablePage.value = 1
@@ -14511,13 +14616,21 @@ function openInvoiceApplyDialog(order?: InvoiceCandidate) {
   }
   pendingInvoiceOrders.value = selectedOrders.map((item) => ({ ...item }))
   invoiceSelectedTitleId.value = invoiceTitles.value[0]?.id || ''
+  invoiceRecipientId.value = invoiceRecipients.value?.defaultId || ''
   showInvoiceApplyDialog.value = true
+}
+
+function selectInvoiceRecipient(id: string) {
+  if (!showInvoiceApplyDialog.value || isInvoiceSubmitting.value) return
+  invoiceRecipientId.value = id
+  invoiceError.value = ''
 }
 
 function closeInvoiceApplyDialog() {
   showInvoiceApplyDialog.value = false
   pendingInvoiceOrders.value = []
   invoiceSelectedTitleId.value = ''
+  invoiceRecipientId.value = ''
 }
 
 async function submitInvoiceApplication() {
@@ -14552,12 +14665,17 @@ async function submitInvoiceApplication() {
     invoiceError.value = '未读取到当前账号信息，请重新登录后再试。'
     return
   }
+  const recipient = invoiceRecipients.value?.selection(invoiceRecipientId.value)
+  if (!recipient) {
+    invoiceError.value = invoiceRecipientId.value
+      ? '接收邮箱列表已变更，请重新选择。'
+      : '请先添加并验证接收邮箱，再选择已保存的邮箱。'
+    return
+  }
   isInvoiceSubmitting.value = true
   try {
     const remoteApplication = await createDesktopInvoiceBatchApplication({
-      userId: owner.userId || owner.email,
-      email: owner.email,
-      user: owner.email || owner.userId,
+      ...recipient,
       orders: orders.map((order) => ({
         orderId: order.id,
         orderNo: order.orderNo,
@@ -14571,6 +14689,7 @@ async function submitInvoiceApplication() {
       invoiceType: invoiceTypeLabel,
       invoiceKind: invoiceKindLabel,
     }, authToken.value)
+    if (!isCurrentInvoiceOwner(owner)) return
     const application = normalizeInvoiceApplicationFromRemote(remoteApplication)
     if (!application) throw new Error('开票申请返回数据不完整。')
     mergeInvoiceApplications([application])
@@ -14578,13 +14697,27 @@ async function submitInvoiceApplication() {
     saveInvoiceApplications()
     clearInvoiceOrderSelection()
     closeInvoiceApplyDialog()
-    invoiceNotice.value = `已合并提交 ${application.orderCount} 笔在线支付订单，后台会尽快处理。`
+    if (!application.recipientEmail) {
+      notify('开票申请已提交，后台未确认接收邮箱。开具后可在发票记录中下载。', 'warning')
+    } else if (normalizeAccountEmail(application.recipientEmail) !== normalizeAccountEmail(recipient.recipientEmail)) {
+      notify('开票申请已提交，后台返回的接收邮箱与所选邮箱不一致，请联系人工客服核对。', 'warning')
+    } else {
+      invoiceNotice.value = `已合并提交 ${application.orderCount} 笔在线支付订单，接收邮箱已确认。`
+    }
   } catch (error) {
+    if (!isCurrentInvoiceOwner(owner)) return
     reportPageError('invoice', 'submit-invoice-application', error, {
       orderIds: orders.map((order) => order.id),
       orderCount: orders.length,
     })
     invoiceError.value = getErrorMessage(error, { notFoundMessage: '开票接口暂不可用，请稍后重试。' })
+    const reason = (error as ApiError)?.reason
+    if (reason === 'INVOICE_ACCOUNT_RECIPIENT_SESSION' || reason === 'INVOICE_RECIPIENT_MISSING'
+      || reason === 'INVOICE_DESTINATION_REQUIRED' || reason === 'INVOICE_RECIPIENT_VERIFY') {
+      invoiceRecipientId.value = ''
+      invoiceRecipients.value?.expire()
+      invoiceError.value = '收票邮箱列表已刷新，请重新选择已验证的邮箱。'
+    }
   } finally {
     isInvoiceSubmitting.value = false
   }
@@ -15681,20 +15814,6 @@ function formatCompactNumber(value: number) {
   return formatInteger(number)
 }
 
-function formatUsageSummaryTokens(value: number) {
-  const number = Number(value || 0)
-  const absoluteNumber = Math.abs(number)
-  const units = [
-    { threshold: 1_000_000_000, suffix: 'B' },
-    { threshold: 1_000_000, suffix: 'M' },
-    { threshold: 1_000, suffix: 'K' },
-  ]
-  const unit = units.find((item) => absoluteNumber >= item.threshold)
-  if (!unit) return formatInteger(number)
-  const compactValue = Math.round((number / unit.threshold) * 100) / 100
-  return `${compactValue.toLocaleString('en-US', { maximumFractionDigits: 2 })}${unit.suffix}`
-}
-
 function formatMoney(value: number, precision = 2) {
   return `$${Number(value || 0).toFixed(precision)}`
 }
@@ -16571,12 +16690,6 @@ function toUsageDetailRow(row: UsageLog): UsageDetailRow {
   const cacheWriteTokens = Number(row.cache_creation_tokens || 0)
   const cacheReadTokens = Number(row.cache_read_tokens || 0)
   const totalTokens = inputTokens + outputTokens + cacheWriteTokens + cacheReadTokens
-  const inputCost = Number(row.input_cost || 0)
-  const outputCost = Number(row.output_cost || 0)
-  const cacheWriteCost = Number(row.cache_creation_cost || 0)
-  const cacheReadCost = Number(row.cache_read_cost || 0)
-  const originalCost = Number(row.total_cost || 0)
-  const billedCost = Number(row.actual_cost ?? row.total_cost ?? 0)
   return {
     log: row,
     apiKey: row.api_key?.name || '默认',
@@ -16593,15 +16706,7 @@ function toUsageDetailRow(row: UsageLog): UsageDetailRow {
       { label: '缓存读取 Token', value: formatInteger(cacheReadTokens) },
       { label: '总 Token', value: formatInteger(totalTokens), accent: true },
     ],
-    cost: formatMoney(billedCost, 6),
-    costLines: [
-      { label: '输入成本', value: formatMoney(inputCost, 6) },
-      { label: '输出成本', value: formatMoney(outputCost, 6) },
-      { label: '缓存写入成本', value: formatMoney(cacheWriteCost, 6) },
-      { label: '缓存读取成本', value: formatMoney(cacheReadCost, 6) },
-      { label: '原始费用', value: formatMoney(originalCost, 6) },
-      { label: '计费费用', value: formatMoney(billedCost, 6), accent: true },
-    ],
+    cost: formatDeduction(row.actual_cost),
     time: formatFullTime(row.created_at),
   }
 }
@@ -18904,6 +19009,7 @@ void [
           </div>
 
 
+          <CodexConnectionStatus v-if="activeTool === 'codex'" :busy="isLoginActionBusy" />
           <div class="new-theme-login-steps">
             <article v-for="step in currentLoginPanel.steps" :key="step.label" class="new-theme-login-step">
               <span>
@@ -19292,7 +19398,7 @@ void [
             >
               <span class="new-theme-card-accent" aria-hidden="true" />
               <div class="new-theme-stat-head">
-                <span>{{ card.label }}<small v-if="card.label === '强制中文' && codexLanguageNeedsRestart" class="new-theme-language-restart">需重启</small></span>
+                <span>{{ card.label }}<small v-if="card.label === '强制中文' && (codexLanguageUnsupported || codexLanguageNeedsRestart)" class="new-theme-language-restart">{{ codexLanguageUnsupported ? '待适配' : '需重启' }}</small></span>
                 <component v-if="card.label !== '强制中文'" :is="card.icon" :size="18" />
               </div>
               <p v-if="card.label === '官方插件'" class="new-theme-plugin-help">API 用户可强制开启官方插件，未找到的插件请前往插件市场自行下载。</p>
@@ -19361,6 +19467,12 @@ void [
             </div>
             <p v-if="codexLaunchTargetError" class="new-theme-codex-path-feedback error" role="alert">{{ codexLaunchTargetError }}</p>
             <p v-else-if="codexLaunchTargetNotice" class="new-theme-codex-path-feedback" role="status">{{ codexLaunchTargetNotice }}</p>
+            <CodexConnectionStatus
+              :busy="isCodexRestarting || isCodexLaunchTargetLoading || settingLoading.language"
+              can-restart
+              @restart="restartCodexForActivePage"
+              @locale="updateConnectedLocale"
+            />
           </article>
 
           <article class="new-theme-runtime-server-panel">
@@ -19718,7 +19830,7 @@ void [
               <div>
                 <Wallet :size="15" />
                 <span>
-                  <small>消费金额</small>
+                  <small>扣费总额</small>
                   <strong>{{ usageSummaryCostText }}</strong>
                 </span>
               </div>
@@ -19731,6 +19843,15 @@ void [
               </div>
             </div>
             <div class="new-theme-page-actions">
+              <button
+                type="button"
+                aria-controls="usage-charts"
+                :aria-expanded="showUsageCharts"
+                @click="showUsageCharts = !showUsageCharts; usageScroll?.scrollTo(0, 0)"
+              >
+                <ChevronDown :size="15" :class="{ 'usage-charts-open': showUsageCharts }" />
+                {{ showUsageCharts ? '收起图表' : '展开图表' }}
+              </button>
               <button type="button" :disabled="isUsageLoading" @click="syncUsage()">
                 <RefreshCcw :size="15" />
                 {{ isUsageLoading ? '刷新中' : '刷新' }}
@@ -19781,14 +19902,23 @@ void [
                 </div>
               </div>
             </div>
-            <div class="new-theme-usage-table-scroll">
-              <div class="new-theme-usage-table">
+            <div ref="usageScroll" class="new-theme-usage-table-scroll">
+              <UsageCharts
+                v-show="showUsageCharts"
+                id="usage-charts"
+                :dark="colorMode === 'dark'"
+                :snapshot="usageSnapshot"
+                :loading="isUsageSnapshotLoading"
+                :summary="usageSummary"
+                :summary-loading="isUsageLoading && !usageSummary"
+              />
+              <div ref="usageTable" class="new-theme-usage-table">
                 <div class="new-theme-usage-row new-theme-usage-head">
                   <span>API 密钥</span>
                   <span>分组</span>
                   <span>模型</span>
                   <span>Token</span>
-                  <span>费用</span>
+                  <span>扣费</span>
                   <span>耗时</span>
                   <span>时间</span>
                 </div>
@@ -19822,19 +19952,7 @@ void [
                       </span>
                     </small>
                   </span>
-                  <span class="new-theme-cost-cell">
-                    {{ row.cost }}
-                    <span class="new-theme-detail-popover-wrap">
-                      <span class="new-theme-detail-mark" tabindex="0" aria-label="费用明细">i</span>
-                      <span class="new-theme-detail-popover">
-                        <strong>费用明细</strong>
-                        <span v-for="line in row.costLines" :key="line.label">
-                          <em>{{ line.label }}</em>
-                          <b :class="{ accent: line.accent }">{{ line.value }}</b>
-                        </span>
-                      </span>
-                    </span>
-                  </span>
+                  <span class="new-theme-cost-cell">{{ row.cost }}</span>
                   <UsageLatency :log="row.log" />
                   <span class="new-theme-time-cell">{{ row.time }}</span>
                 </div>
@@ -20995,6 +21113,13 @@ void [
               </div>
             </article>
 
+            <InvoiceRecipients
+              :key="`${authUser?.id}:${invoiceOwnerEmail}`"
+              ref="invoiceRecipients"
+              @select="selectInvoiceRecipient"
+              @saved="notify($event, 'success')"
+            />
+
             <article class="new-theme-invoice-card new-theme-invoice-record-card">
               <div class="new-theme-invoice-card-head">
                 <div>
@@ -21124,19 +21249,27 @@ void [
                     <span>申请编号</span>
                     <span>包含订单</span>
                     <span>合计金额</span>
-                    <span>开票抬头</span>
+                    <span>开票抬头 / 接收邮箱</span>
                     <span>状态</span>
                     <span>操作</span>
                   </div>
                   <article v-for="application in pagedInvoiceApplications" :key="application.id" class="new-theme-invoice-row invoice-applications-grid">
                     <span class="new-theme-invoice-time">{{ formatFullTime(application.requestedAt) }}</span>
-                    <strong>{{ application.id }}</strong>
+                    <strong :title="application.id">{{ application.id }}</strong>
                     <span :title="application.orderNos.join('、')">{{ application.orderCount }} 笔</span>
                     <span class="new-theme-invoice-amount">{{ formatCny(application.orderAmount) }}</span>
-                    <span :title="application.taxNumber">{{ application.titleName }}</span>
-                    <span :class="['new-theme-invoice-status', invoiceApplicationStatusClass(application)]">
-                      {{ invoiceApplicationStatusText(application) }}
-                    </span>
+                    <div class="invoice-mail-cell">
+                      <strong :title="application.titleName + ' · ' + application.taxNumber">{{ application.titleName }}</strong>
+                      <small :title="application.recipientEmail">{{ application.recipientEmail || '接收邮箱未确认' }}</small>
+                    </div>
+                    <div class="invoice-mail-cell">
+                      <span :class="['new-theme-invoice-status', invoiceApplicationStatusClass(application)]">
+                        {{ invoiceApplicationStatusText(application) }}
+                      </span>
+                      <small v-if="application.mailStatus" :class="{ failed: application.mailStatus === 'failed' }">
+                        {{ invoiceMailStatuses[application.mailStatus] || '发送状态未知' }}
+                      </small>
+                    </div>
                     <div class="new-theme-invoice-actions">
                       <button
                         v-if="isInvoiceApplicationCompleted(application)"
@@ -22214,11 +22347,45 @@ void [
           </button>
         </div>
 
-        <p v-if="invoiceError" class="official-dialog-error">{{ invoiceError }}</p>
+        <div class="invoice-recipient-picker">
+          <label for="invoice-recipient">接收发票邮箱</label>
+          <div>
+            <select
+              id="invoice-recipient"
+              v-model="invoiceRecipientId"
+              class="invoice-recipient-select"
+              :disabled="isInvoiceSubmitting || !invoiceRecipients?.ready || !invoiceRecipients.verifiedItems.length || invoiceRecipients.busy"
+              @change="invoiceError = ''"
+            >
+              <option value="" disabled>{{ invoiceRecipients?.verifiedItems.length ? '请选择接收邮箱' : invoiceRecipients?.hasRecipients ? '请先验证接收邮箱' : '请先添加接收邮箱' }}</option>
+              <option v-for="item in invoiceRecipients?.verifiedItems" :key="item.id" :value="item.id">
+                {{ item.recipientEmail }}{{ item.remark ? '（' + item.remark + '）' : '' }}{{ item.isDefault ? ' · 默认' : '' }}
+              </option>
+            </select>
+            <button
+              v-if="invoiceRecipients?.lookupError"
+              type="button"
+              :disabled="isInvoiceSubmitting || invoiceRecipients.lookupPending"
+              @click="invoiceRecipients.lookup()"
+            >重试</button>
+            <button
+              type="button"
+              :disabled="isInvoiceSubmitting || !invoiceRecipients?.ready || invoiceRecipients.busy || invoiceRecipients.atLimit"
+              @click="invoiceRecipients?.open('add')"
+            ><Plus :size="14" />添加接收邮箱</button>
+          </div>
+          <small v-if="invoiceRecipients?.lookupError">{{ invoiceRecipients.lookupError }}</small>
+          <small v-else-if="invoiceRecipients?.lookupPending">正在读取接收邮箱…</small>
+          <small v-else-if="invoiceRecipients?.hasRecipients && !invoiceRecipients.verifiedItems.length">请在发票管理中点击“去验证”，验证收票邮箱后再选择。</small>
+          <small v-else-if="!invoiceRecipients?.verifiedItems.length">添加接收邮箱并完成验证后，才能提交开票申请。</small>
+          <small v-else>开具后也可以在发票记录中下载。邮件发送状态以后台返回为准。</small>
+        </div>
+
+        <p v-if="invoiceError" class="official-dialog-error" role="alert">{{ invoiceError }}</p>
 
         <footer class="new-theme-dialog-actions">
           <button type="button" :disabled="isInvoiceSubmitting" @click="closeInvoiceApplyDialog">取消</button>
-          <button class="primary" type="button" :disabled="isInvoiceSubmitting" @click="submitInvoiceApplication">
+          <button class="primary" type="button" :disabled="isInvoiceSubmitting || !invoiceRecipientReady" @click="submitInvoiceApplication">
             {{ isInvoiceSubmitting ? '提交中' : '确认合并开票' }}
           </button>
         </footer>
@@ -29790,8 +29957,27 @@ button {
 
 .new-theme-invoice-table-head.invoice-applications-grid,
 .new-theme-invoice-row.invoice-applications-grid {
-  grid-template-columns: minmax(9.2rem, 0.9fr) minmax(10rem, 1fr) minmax(5.6rem, 0.45fr) minmax(6.2rem, 0.52fr) minmax(8rem, 0.75fr) minmax(5.2rem, 0.45fr) minmax(14rem, 1fr);
-  min-width: 70rem;
+  grid-template-columns: minmax(8.6rem, 1fr) minmax(7rem, 1fr) 4rem minmax(5rem, 0.55fr) minmax(9.5rem, 1.4fr) 6rem minmax(12.5rem, 1.3fr);
+  min-width: 58rem;
+}
+
+.invoice-mail-cell {
+  display: grid;
+  gap: 0.18rem;
+  min-width: 0;
+  padding-block: 0.36rem;
+}
+
+.invoice-mail-cell small {
+  overflow: hidden;
+  color: var(--muted-foreground);
+  font-size: 0.72rem;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.invoice-mail-cell .failed {
+  color: #ef4444;
 }
 
 .new-theme-invoice-table-head {
@@ -29879,6 +30065,12 @@ button {
   justify-content: flex-start;
   gap: 0.4rem;
   min-width: 0;
+}
+
+.invoice-applications-grid .new-theme-invoice-actions button {
+  gap: 0.28rem;
+  padding-inline: 0.4rem;
+  font-size: 0.75rem;
 }
 
 .new-theme-invoice-actions button:disabled {
@@ -30080,6 +30272,62 @@ button {
   font-weight: 700;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.invoice-recipient-picker {
+  display: grid;
+  gap: 0.45rem;
+  min-width: 0;
+  padding: 0.82rem 1rem 0;
+  color: var(--muted-foreground);
+  font-size: 0.75rem;
+}
+
+.invoice-recipient-picker label {
+  font-weight: 820;
+}
+
+.invoice-recipient-picker > div,
+.invoice-recipient-picker button {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.42rem;
+}
+
+.invoice-recipient-picker button,
+.invoice-recipient-select {
+  min-height: 2.35rem;
+  padding-inline: 0.72rem;
+  border: 1px solid var(--border);
+  border-radius: 0.65rem;
+  background: var(--background);
+  color: var(--foreground);
+  font-size: 0.8rem;
+  font-weight: 700;
+}
+
+.invoice-recipient-select {
+  flex: 1 1 14rem;
+  min-width: 0;
+  text-overflow: ellipsis;
+}
+
+.invoice-recipient-picker button {
+  color: #0369a1;
+}
+
+.mode-dark .invoice-recipient-picker button {
+  color: #7dd3fc;
+}
+
+.invoice-recipient-picker button:disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
+}
+
+.invoice-recipient-picker small {
+  font-size: 0.74rem;
 }
 
 .new-theme-official-plans {
@@ -30612,7 +30860,8 @@ button {
 }
 
 .new-theme-usage-page {
-  grid-template-rows: auto auto minmax(0, 1fr);
+  grid-template-rows: auto minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1fr);
 }
 
 .new-theme-page-head,
@@ -30952,10 +31201,6 @@ button {
   grid-template-rows: auto minmax(0, 1fr) auto;
   min-height: 0;
   overflow: hidden;
-}
-
-.new-theme-usage-page .new-theme-table-panel {
-  overflow: visible;
 }
 
 .new-theme-sms-page {
@@ -33060,12 +33305,21 @@ button.new-theme-sms-table-row:hover:not(:disabled) {
   align-items: end;
   gap: 0.8rem;
   border-bottom: 1px solid #eef2f7;
-  padding: 0.75rem;
+  padding: 0.6rem 0.75rem;
 }
 
 .new-theme-usage-page .new-theme-page-head {
   display: grid;
-  grid-template-columns: auto minmax(22rem, 28rem) minmax(8rem, 1fr);
+  grid-template-columns: auto minmax(21rem, 28rem) minmax(max-content, 1fr);
+}
+
+.new-theme-usage-page .new-theme-page-actions {
+  display: flex;
+  gap: 0.5rem;
+}
+
+.usage-charts-open {
+  transform: rotate(180deg);
 }
 
 .new-theme-page-head > .new-theme-usage-summary {
@@ -33343,6 +33597,9 @@ button.new-theme-sms-table-row:hover:not(:disabled) {
 }
 
 .new-theme-usage-head {
+  position: sticky;
+  top: 0;
+  z-index: 1;
   min-height: 2.35rem;
   color: #64748b;
   background: #fafbfc;
@@ -33509,11 +33766,6 @@ button.new-theme-sms-table-row:hover:not(:disabled) {
 .new-theme-detail-popover-wrap:focus-within .new-theme-detail-popover {
   display: grid;
   gap: 0.32rem;
-}
-
-.new-theme-cost-cell .new-theme-detail-popover {
-  left: auto;
-  right: calc(100% + 0.45rem);
 }
 
 .new-theme-detail-popover strong {

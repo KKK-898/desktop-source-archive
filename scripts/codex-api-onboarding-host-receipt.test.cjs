@@ -144,8 +144,10 @@ test('unknown or conflicting host contracts never authorize local completion or 
   }
   if (contentOwner(version)) {
     const {window, calls} = receiptWindow(h)
+    const hydrationBinding = version === '26.1218.51550' ? 'A:()=>w' : fixture.split ? 'A:function(' : 'A2:function('
+    assert.ok(h.record.source.includes(hydrationBinding), 'tamper the actual native hydration binding')
     const records = [[], [h.record, h.record], [{...h.record, exports: {...h.record.exports, [fixture.split?'J':'JQ']: h.persisted.jx}}],
-      [{...h.record, source: h.record.source.replace(fixture.split?'A:function(':'A2:function(', 'other:function(')}],
+      [{...h.record, source: h.record.source.replace(hydrationBinding, hydrationBinding.replace(/^A2?:/, 'other:'))}],
       [{...h.record, exports: {...h.record.exports, [fixture.split?'K':'Ki']: () => {throw Error('unreviewed hydration')}}}]]
     for (const invalid of records) assert.equal(bind(invalid, {window}).synchronize(receipt, () => true).ready, false)
     const adapter = bind([h.record], {window})

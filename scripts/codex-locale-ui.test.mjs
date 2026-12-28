@@ -9,7 +9,7 @@ import { computed, ref } from 'vue'
 const text = readFileSync(new URL('../src/components/新版主题.vue', import.meta.url), 'utf8')
 const script = text.match(/<script setup lang="ts">([\s\S]*?)<\/script>/)[1]
 const source = ts.createSourceFile('locale-ui.vue.ts', script, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS)
-const names = ['settingStorageKeys', 'settingToggles', 'settingLoading', 'settingErrors', 'settingNotices', 'codexLanguageNeedsRestart', 'loadCodexLanguageSettings', 'applyLanguageSetting', 'persistSettingToggle', 'toggleSetting', 'codexLaunchPathParts', 'handleWindowFocus', 'refreshCurrentPageAfterWindowRestore']
+const names = ['settingStorageKeys', 'settingToggles', 'settingLoading', 'settingErrors', 'settingNotices', 'codexLanguageNeedsRestart', 'codexLanguageUnsupported', 'loadCodexLanguageSettings', 'applyLanguageSetting', 'persistSettingToggle', 'toggleSetting', 'codexLaunchPathParts', 'handleWindowFocus', 'refreshCurrentPageAfterWindowRestore']
 const declarations = source.statements.filter(node =>
   ts.isFunctionDeclaration(node) && names.includes(node.name?.text) ||
   ts.isVariableStatement(node) && node.declarationList.declarations.some(item => names.includes(item.name.getText(source))),
@@ -165,6 +165,17 @@ test('focus and restore on other pages do not issue locale reads or writes', asy
   h.subject.refreshCurrentPageAfterWindowRestore()
   await new Promise(resolve => setImmediate(resolve))
   assert.deepEqual(h.calls, [])
+})
+
+test('an unmatched language interface shows the compatibility warning instead of an endless restart prompt', async () => {
+  const response = { enabled: true, unsupported: true, needsRestart: false, message: '语言接口未匹配' }
+  const h = harness({ set: () => response, get: () => ({ ...response, unsupported: false }) })
+  await h.subject.applyLanguageSetting(true)
+  assert.equal(h.subject.codexLanguageUnsupported.value, true)
+  assert.equal(h.subject.codexLanguageNeedsRestart.value, false)
+  assert.equal(h.subject.settingNotices.value.language, response.message)
+  await h.subject.loadCodexLanguageSettings()
+  assert.equal(h.subject.codexLanguageUnsupported.value, false)
 })
 
 test('a missing mutation bridge reports an actionable error without changing the preference', async () => {

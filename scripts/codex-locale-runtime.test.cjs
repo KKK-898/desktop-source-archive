@@ -180,9 +180,55 @@ test('an uninitialized or changed Rspack contract is rejected without executing 
   assert.equal(h.context.codexLocaleSettingsFromRegistry(changed.module),null);assert.equal(changed.factories(),0);
 });
 
+test('a mixed 26.1215 and 26.1218 locale registry cannot write through a stale settings module',async()=>{
+  const h=harness({enabled:false});await h.settle();
+  const fixture=nativeFixture(),cache=fixture.module.__webpack_require__.c;
+  cache.U8qn={exports:{get L(){throw Error('Do not read an ambiguous binding');}}};
+  assert.equal(h.context.codexLocaleSettingsFromRegistry(fixture.module),null);
+  assert.equal(fixture.factories(),0);
+});
+
 test('foreign and nested module script URLs are never used for native settings discovery',async()=>{
   const h=harness({enabled:false});await h.settle();h.doc.scripts=[{type:'module',src:'https://other.local/assets/main.abc.js'},{type:'module',src:'https://codex.local/assets/async/123.abc.js'}];
   assert.equal(h.context.codexLocaleEntryUrls().length,0);
+});
+
+function setNativeDocument(h, entries) {
+  h.doc.readyState = 'complete';
+  h.doc.scripts = entries.map(name=>({type:'module',src:'https://codex.local'+name}));
+  h.window.performance = {getEntriesByName:name=>[{name,entryType:'resource',initiatorType:'script',responseEnd:1}]};
+}
+
+const splitEntries = [...Array.from({length:23},(_,i)=>'/assets/'+(i+1)+'.123456789a.js'),'/assets/348410.abcdef1234.js'];
+test('split locale entry discovery only imports a loaded, same-origin, unambiguous runtime',async()=>{
+  const h=harness({enabled:false});await h.settle();
+  setNativeDocument(h,splitEntries);
+  assert.deepEqual([...h.context.codexLocaleEntryUrls()],[h.doc.scripts.at(-1).src]);
+  h.window.performance.getEntriesByName=name=>[{name,entryType:'resource',initiatorType:'fetch',responseEnd:2}];
+  assert.equal(h.context.codexLocaleEntryUrls().length,0);
+  setNativeDocument(h,splitEntries);
+  h.doc.readyState='loading';
+  assert.equal(h.context.codexLocaleEntryUrls().length,0);
+  for(const entries of [
+    [...splitEntries,'/assets/348410.0987654321.js'],
+    [...splitEntries,'/assets/1234.123456789a.js'],
+    [...splitEntries.slice(0,-1),splitEntries.at(-1)+'?other'],
+    [...splitEntries.slice(0,-1),'/assets/999.abcdef1234.js'],
+    [...Array.from({length:32},(_,i)=>'/assets/'+(i+1)+'.123456789a.js'),splitEntries.at(-1)],
+  ]){
+    setNativeDocument(h,entries);assert.equal(h.context.codexLocaleEntryUrls().length,0);
+  }
+});
+
+test('changing the split entry while importing cancels the native settings write',async()=>{
+  const fixture=nativeFixture(),url='https://codex.local'+splitEntries.at(-1);
+  const h=harness({runtimeOptions:{assetUrl:name=>url.endsWith(name)?url:'',loadModule:async(name,guard)=>{
+    assert.equal(guard.expectedUrl,url);assert.equal(guard.validate(url),true);
+    h.doc.scripts.pop();assert.equal(guard.validate(url),false);return fixture.module;
+  }}});
+  setNativeDocument(h,splitEntries);await h.settle();
+  assert.equal(h.runtime.status().error,'native-locale-entry-changed');
+  assert.deepEqual(fixture.writes,[]);assert.equal(fixture.factories(),0);
 });
 
 test('a writable DynamicConfig cannot conceal a frozen disabled native Layer',async()=>{
@@ -202,17 +248,30 @@ test('module discovery does not invoke arbitrary plain-object export getters',as
 
 test('installed Codex native settings adapter applies and restores Chinese in an isolated service',
   {skip:process.env.CODEX_NATIVE_APP_ASAR?false:'Set CODEX_NATIVE_APP_ASAR for read-only native validation',timeout:120000},async()=>{
-    const {nativeLocaleFixture}=require('./codex-locale-native-fixture.cjs');
+    const {nativeLocaleFixture,localeArchive}=require('./codex-locale-native-fixture.cjs');
     const {createHash}=require('node:crypto');const packagePath=process.env.CODEX_NATIVE_APP_ASAR;
-    const fingerprint=()=>createHash('sha256').update(fs.readFileSync(packagePath)).digest('hex');
+    const archive=localeArchive(packagePath);
+    const fingerprint=()=>createHash('sha256').update(fs.readFileSync(archive)).digest('hex');
     const before=fingerprint(),native=nativeLocaleFixture(packagePath);
     const url='https://codex.local'+native.anchors.entry;
     const h=harness({runtimeOptions:{assetUrl:name=>url.endsWith(name)?url:'',loadModule:async()=>native.module}});
-    h.doc.scripts=[{type:'module',src:url}];await h.settle();
+    setNativeDocument(h,native.anchors.entries||[native.anchors.entry]);await h.settle();
     assert.equal(native.value(),'zh-CN');assert.equal(native.executedFactories(),0);assert.equal(h.runtime.status().localeApplied,true);
     assert.equal(h.runtime.status().needsRestart,true);assert.equal(h.reloads(),0);assert.equal(h.runtime.status().adapter,'native-settings');
     h.runtime.update({enabled:false,revision:'2'});await h.settle();assert.equal(native.value(),null);assert.equal(native.executedFactories(),0);
     assert.deepEqual(native.calls.filter(call=>call[0]==='write'),[['write','localeOverride','zh-CN'],['write','localeOverride',null]]);
+    if (native.anchors.entries) {
+      const cache=native.module.__webpack_require__.c;
+      const callsBefore=native.calls.length;
+      const reader=cache[native.anchors.reader].exports;
+      const original=reader.$;
+      reader.$=async function changedWrite(){ throw Error('must not write'); };
+      assert.equal(h.context.codexLocaleSettingsFromRegistry(native.module),null);
+      reader.$=original;
+      cache[native.anchors.schema].exports.CG.localeOverride.key='other-setting';
+      assert.equal(h.context.codexLocaleSettingsFromRegistry(native.module),null);
+      assert.equal(native.calls.length,callsBefore);assert.equal(native.executedFactories(),0);
+    }
     assert.equal(fingerprint(),before);h.runtime.dispose();
   });
 
@@ -240,21 +299,34 @@ test('cleanup preserves a later change to the same raw i18n object',async()=>{
   assert.equal(h.layer.__value.enable_i18n,'later-value');assert.equal(h.layer.__value.locale_source,'USER');
 });
 
-test('native HHvo updates a previously memoized disabled i18n Layer and loads Chinese messages without reload',
+test('native locale provider updates a previously memoized disabled i18n Layer and loads Chinese messages without reload',
   {skip:process.env.CODEX_NATIVE_APP_ASAR?false:'Set CODEX_NATIVE_APP_ASAR for native renderer verification',timeout:120000},async()=>{
     const {createNativeLocaleRendererFixture}=require('./codex-locale-renderer-native-fixture.cjs');
     const f=await createNativeLocaleRendererFixture({archivePath:process.env.CODEX_NATIVE_APP_ASAR,locale:'zh-CN',gateEnabled:false});
-    await f.settle();const nativeMemo=f.compilerCaches.find(item=>item.size===30).cache;
-    assert.equal(nativeMemo[0],f.layer);assert.equal(nativeMemo[1],false);assert.equal(f.messages(),undefined);
-    const compiler=f.module.__webpack_require__.c.F0CT.exports,original=compiler.c;
+    await f.settle();const nativeMemo=f.compilerCaches.find(item=>item.size===30);
+    assert.equal(nativeMemo.cache[0],f.layer);assert.equal(nativeMemo.cache[1],false);assert.equal(f.messages(),undefined);
+    const compiler=f.compiler,original=compiler.c;
     const runtime=f.install(source);await runtime.refresh();await f.settle();
-    assert.equal(nativeMemo[1],true);assert.equal(f.intl().locale,'zh-CN');assert.equal(f.messages().fixtureSettings,'设置');
+    assert.equal(nativeMemo.cache[1],true);assert.equal(f.intl().locale,'zh-CN');assert.equal(f.messages()['codex.command.settings'],'设置');
     assert.equal(runtime.status().uiReady,true);assert.equal(runtime.status().ready,true);assert.equal(runtime.status().needsRestart,false);
     assert.equal(f.events(),1);assert.ok(f.translationLoads.length>0);assert.equal(f.writes.length,0);
     await runtime.refresh();await f.settle();assert.equal(f.events(),1);
     runtime.update({enabled:false,revision:'native-fixture:2'});await runtime.refresh();await f.settle();
-    assert.equal(f.layer.get('enable_i18n',false),false);assert.equal(nativeMemo[1],false);assert.equal(f.messages(),undefined);
+    assert.equal(f.layer.get('enable_i18n',false),false);assert.equal(nativeMemo.cache[1],false);assert.equal(f.messages(),undefined);
     assert.equal(compiler.c,original);assert.equal(f.events(),2);assert.equal(runtime.status().enabled,false);
+  });
+
+test('new native renders supersede older Chinese messages and disable preserves a later language choice',
+  {skip:process.env.CODEX_NATIVE_APP_ASAR?false:'Set CODEX_NATIVE_APP_ASAR for native renderer verification',timeout:120000},async()=>{
+    const {createNativeLocaleRendererFixture}=require('./codex-locale-renderer-native-fixture.cjs');
+    const f=await createNativeLocaleRendererFixture({archivePath:process.env.CODEX_NATIVE_APP_ASAR,locale:'ja-JP'});
+    await f.settle();
+    const runtime=f.install(source);await runtime.refresh();await f.settle();
+    assert.equal(runtime.status().ready,true);assert.deepEqual(f.writes,['zh-CN']);
+    f.setLocale('en-US');await f.settle();
+    assert.equal(f.messages(),undefined);assert.equal(f.intl().locale,'en-US');assert.equal(runtime.status().ready,false);
+    runtime.update({enabled:false,revision:'native-fixture:2'});await runtime.refresh();await f.settle();
+    assert.equal(f.locale(),'en-US');assert.deepEqual(f.writes,['zh-CN']);
   });
 
 test('the native memo adapter leaves unrelated compiler caches and later third party wrappers intact',
@@ -262,10 +334,9 @@ test('the native memo adapter leaves unrelated compiler caches and later third p
     const {createNativeLocaleRendererFixture}=require('./codex-locale-renderer-native-fixture.cjs');
     const f=await createNativeLocaleRendererFixture({archivePath:process.env.CODEX_NATIVE_APP_ASAR});await f.settle();
     const runtime=f.install(source);await runtime.refresh();await f.settle();
-    const registry=f.module.__webpack_require__,compiler=registry.c.F0CT.exports;
-    const dispatcher=registry.c.zd8w.exports.__CLIENT_INTERNALS_DO_NOT_USE_OR_WARN_USERS_THEY_CANNOT_UPGRADE.H;
+    const {compiler,dispatcher}=f;
     const originalMemo=dispatcher.useMemoCache;
-    const foreignLayer={get:()=>false};const unrelated=Array(30).fill(null);unrelated[0]=foreignLayer;unrelated[1]=true;
+    const foreignLayer={name:'72216192',get:()=>false};const unrelated=Array(30).fill(null);unrelated[0]=foreignLayer;unrelated[1]=true;
     dispatcher.useMemoCache=()=>unrelated;assert.equal(compiler.c(30),unrelated);assert.equal(unrelated[0],foreignLayer);assert.equal(unrelated[1],true);
     const differentSize=Array(29).fill(null);differentSize[0]=f.layer;differentSize[1]=false;
     dispatcher.useMemoCache=()=>differentSize;assert.equal(compiler.c(29),differentSize);assert.equal(differentSize[0],f.layer);assert.equal(differentSize[1],false);
@@ -280,13 +351,14 @@ test('an unknown native renderer contract stays pending even when the document l
   {skip:process.env.CODEX_NATIVE_APP_ASAR?false:'Set CODEX_NATIVE_APP_ASAR for native renderer verification',timeout:120000},async()=>{
     const {createNativeLocaleRendererFixture}=require('./codex-locale-renderer-native-fixture.cjs');
     const f=await createNativeLocaleRendererFixture({archivePath:process.env.CODEX_NATIVE_APP_ASAR});await f.settle();
-    const registry=f.module.__webpack_require__,original=registry.c.F0CT.exports.c;
-    registry.m.HHvo=function unsupportedFactory(){};
+    const registry=f.module.__webpack_require__,original=f.compiler.c;
+    registry.m[f.providerId]=function unsupportedFactory(){};
     const runtime=f.install(source);await runtime.refresh();await f.settle();
     assert.equal(f.window.document.documentElement.lang,'zh-CN');assert.equal(f.messages(),undefined);
     assert.equal(runtime.status().localeApplied,true);assert.equal(runtime.status().gateReady,true);
     assert.equal(runtime.status().uiReady,false);assert.equal(runtime.status().ready,false);assert.equal(runtime.status().needsRestart,true);
-    assert.equal(registry.c.F0CT.exports.c,original);assert.equal(f.events(),0);
+    assert.equal(runtime.status().reason,'unsupported-native-renderer');
+    assert.equal(f.compiler.c,original);assert.equal(f.events(),0);
     runtime.dispose();
   });
 
@@ -298,7 +370,7 @@ test('native Chinese is only reported ready after the original translation loade
     assert.equal(f.intl().locale,'zh-CN');assert.equal(f.messages(),undefined);assert.equal(f.translationLoads.length,1);
     assert.equal(runtime.status().localeApplied,true);assert.equal(runtime.status().gateReady,true);
     assert.equal(runtime.status().ready,false);assert.equal(runtime.status().needsRestart,true);assert.equal(runtime.status().reason,'awaiting-native-messages');
-    translation.resolve();await f.settle();assert.equal(f.messages().fixtureSettings,'设置');
+    translation.resolve();await f.settle();assert.equal(f.messages()['codex.command.settings'],'设置');
     assert.equal(runtime.status().ready,true);assert.equal(runtime.status().needsRestart,false);assert.equal(f.translationLoads.length,1);assert.equal(f.events(),1);
     runtime.dispose();
   });
@@ -307,19 +379,19 @@ test('the real Statsig ErrorBoundary wrapper still delivers one native language 
   {skip:process.env.CODEX_NATIVE_APP_ASAR?false:'Set CODEX_NATIVE_APP_ASAR for native renderer verification',timeout:120000},async()=>{
     const {createNativeLocaleRendererFixture}=require('./codex-locale-renderer-native-fixture.cjs');
     const f=await createNativeLocaleRendererFixture({archivePath:process.env.CODEX_NATIVE_APP_ASAR,locale:'zh-CN'});await f.settle();
-    const factory=f.module.__webpack_require__.m.CAnX;assert.equal(typeof factory,'function');
+    const factory=f.boundaryFactory;assert.equal(typeof factory,'function');
     const boundaryModule={exports:{}};
     factory(boundaryModule,boundaryModule.exports,id=>{
-      if(id==='qn8S')return {Log:{warn(){},error(){}}};
-      if(id==='sUS3')return {SDKType:{_get:()=> 'fixture'}};
-      if(id==='MB5G')return {StatsigMetadataProvider:{get:()=>({})}};
+      if(id===(f.split?'iTqk':'qn8S'))return {Log:{warn(){},error(){}}};
+      if(id===(f.split?'elyO':'sUS3'))return {SDKType:{_get:()=> 'fixture'}};
+      if(id===(f.split?'Mwjl':'MB5G'))return {StatsigMetadataProvider:{get:()=>({})}};
       throw Error('Unexpected ErrorBoundary native dependency '+id);
     });
     const boundary=new boundaryModule.exports.ErrorBoundary('fixture',{networkConfig:{preventAllNetworkTraffic:true}},()=>{});
     f.client._errorBoundary=boundary;boundary.wrap(f.client);
     const emitter=f.client.$emt;assert.equal(emitter.$EB,true);assert.match(Function.prototype.toString.call(emitter),/_capture/);
     const runtime=f.install(source);await runtime.refresh();await f.settle();
-    assert.equal(f.client.$emt,emitter);assert.equal(f.messages().fixtureSettings,'设置');
+    assert.equal(f.client.$emt,emitter);assert.equal(f.messages()['codex.command.settings'],'设置');
     assert.equal(f.events(),1);assert.equal(runtime.status().ready,true);assert.equal(runtime.status().needsRestart,false);
     runtime.update({enabled:false,revision:'native-fixture:2'});await runtime.refresh();await f.settle();
     assert.equal(f.client.$emt,emitter);assert.equal(f.events(),2);assert.equal(f.messages(),undefined);

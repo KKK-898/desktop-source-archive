@@ -123,11 +123,15 @@ fn plugin_market_root(home: &Path, source: Source, id: &str) -> PathBuf {
 }
 
 fn package_root(home: &Path, source: Source, plugin: &PluginEntry) -> PathBuf {
+    version_root(home, source, &plugin.id, &plugin.name, &plugin.version)
+}
+
+fn version_root(home: &Path, source: Source, id: &str, name: &str, version: &str) -> PathBuf {
     home.join("plugins")
         .join("cache")
-        .join(plugin_market_name(source, &plugin.id))
-        .join(&plugin.name)
-        .join(&plugin.version)
+        .join(plugin_market_name(source, id))
+        .join(name)
+        .join(version)
 }
 
 fn state_path(home: &Path) -> PathBuf {
@@ -217,6 +221,18 @@ fn parse_index(bytes: &[u8], source: Source) -> anyhow::Result<PluginIndex> {
     Ok(index)
 }
 
+fn linked(metadata: &fs::Metadata) -> bool {
+    // Windows junctions are reparse points but not necessarily symlinks.
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        if metadata.file_attributes() & 0x400 != 0 {
+            return true;
+        }
+    }
+    metadata.file_type().is_symlink()
+}
+
 /// 已有目录逐层检查，避免缓存路径通过符号链接写到市场之外。
 fn ensure_directory(home: &Path, target: &Path) -> anyhow::Result<()> {
     let relative = target
@@ -229,7 +245,7 @@ fn ensure_directory(home: &Path, target: &Path) -> anyhow::Result<()> {
         }
         current.push(component);
         match fs::symlink_metadata(&current) {
-            Ok(metadata) if metadata.is_dir() && !metadata.file_type().is_symlink() => {}
+            Ok(metadata) if metadata.is_dir() && !linked(&metadata) => {}
             Ok(_) => bail!("插件缓存目录被文件或符号链接占用"),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                 fs::create_dir(&current).context("无法创建插件缓存目录")?;
@@ -249,7 +265,7 @@ fn prepare_home(home: &Path) -> anyhow::Result<PathBuf> {
 
 fn check_regular_file(path: &Path) -> anyhow::Result<()> {
     match fs::symlink_metadata(path) {
-        Ok(metadata) if metadata.is_file() && !metadata.file_type().is_symlink() => Ok(()),
+        Ok(metadata) if metadata.is_file() && !linked(&metadata) => Ok(()),
         Ok(_) => bail!("插件市场文件被目录或符号链接占用"),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(error) => Err(error).context("无法检查插件市场文件"),
@@ -436,10 +452,14 @@ fn plugin_payload(
         .plugins
         .get(&install_key(source, &plugin.id))
         .filter(|installed| {
-            let mut entry = plugin.clone();
-            entry.version.clone_from(&installed.version);
-            fs::symlink_metadata(package_root(home, source, &entry))
-                .is_ok_and(|metadata| metadata.is_dir() && !metadata.file_type().is_symlink())
+            let root = version_root(
+                home,
+                source,
+                &installed.id,
+                &installed.name,
+                &installed.version,
+            );
+            existing_directory_chain(home, &root).unwrap_or(false)
         });
     let mut result = serde_json::to_value(plugin).unwrap_or_else(|_| json!({}));
     result["installed"] = json!(local.is_some());
@@ -449,6 +469,21 @@ fn plugin_payload(
     result["enabled"] = json!(local.is_some() && enabled.get(&key).copied().unwrap_or(false));
     result["marketplaceName"] = json!(plugin_market_name(source, &plugin.id));
     result["installedVersion"] = json!(local.map(|item| item.version.as_str()).unwrap_or_default());
+    if let Some(installed) = local {
+        // Use the installed version, even when the index advertises a newer one.
+        let directory = version_root(
+            home,
+            source,
+            &installed.id,
+            &installed.name,
+            &installed.version,
+        );
+        if let Ok(names) =
+            plugin_manifest(&directory).and_then(|manifest| skill_names(&directory, &manifest))
+        {
+            result["installedSkills"] = json!(names);
+        }
+    }
     result["updateAvailable"] = json!(local
         .map(|item| item.version != plugin.version || !item.tree.eq_ignore_ascii_case(&plugin.tree))
         .unwrap_or(false));
@@ -458,13 +493,54 @@ fn plugin_payload(
 pub async fn list_plugins(home: &Path, source: &str, refresh: bool) -> anyhow::Result<Value> {
     let source = Source::parse(source)?;
     let home = prepare_home(home)?;
-    let (index, cached) = load_index(&home, source, refresh).await?;
-    let state = read_state(&home)?;
-    let enabled = configured_plugin_enabled(&home)?;
+    let index = load_index(&home, source, refresh).await;
+    catalog_snapshot(&home, source, index)
+}
+
+fn catalog_snapshot(
+    home: &Path,
+    source: Source,
+    index: anyhow::Result<(PluginIndex, bool)>,
+) -> anyhow::Result<Value> {
+    let state = read_state(home)?;
+    let enabled = configured_plugin_enabled(home)?;
+    let mut warnings = Vec::new();
+    let (index, cached) = match index {
+        Ok(value) => value,
+        Err(error) => {
+            if let Some(index) = cached_index(home, source) {
+                warnings.push("插件市场刷新失败，当前显示上次同步的目录。");
+                (index, true)
+            } else if state.plugins.values().any(|item| item.source == source.id) {
+                warnings.push("暂时无法读取插件市场，仅显示本机已安装的插件。");
+                (
+                    PluginIndex {
+                        schema_version: 1,
+                        repository: source.repository.to_owned(),
+                        revision: String::new(),
+                        updated_at: String::new(),
+                        plugins: vec![],
+                    },
+                    true,
+                )
+            } else {
+                return Err(error);
+            }
+        }
+    };
     let mut plugins = index
         .plugins
         .iter()
-        .map(|plugin| plugin_payload(&home, source, plugin, &state, &enabled))
+        .map(|plugin| {
+            if let Some(installed) = state.plugins.get(&install_key(source, &plugin.id)) {
+                if installed.name != plugin.name {
+                    warnings.push("市场目录中有插件名称与本机记录不符，已保留本机版本。");
+                    let entry = installed_fallback(home, source, installed);
+                    return plugin_payload(home, source, &entry, &state, &enabled);
+                }
+            }
+            plugin_payload(home, source, plugin, &state, &enabled)
+        })
         .collect::<Vec<_>>();
     // Keep locally installed entries manageable when an upstream index drops them.
     for installed in state
@@ -473,8 +549,8 @@ pub async fn list_plugins(home: &Path, source: &str, refresh: bool) -> anyhow::R
         .filter(|item| item.source == source.id)
     {
         if !index.plugins.iter().any(|entry| entry.id == installed.id) {
-            let entry = installed_fallback(&home, source, installed);
-            plugins.push(plugin_payload(&home, source, &entry, &state, &enabled));
+            let entry = installed_fallback(home, source, installed);
+            plugins.push(plugin_payload(home, source, &entry, &state, &enabled));
         }
     }
     Ok(json!({
@@ -482,7 +558,7 @@ pub async fn list_plugins(home: &Path, source: &str, refresh: bool) -> anyhow::R
         "message": if cached { "已读取本地插件索引。" } else { "插件索引已刷新。" },
         "source": source.id, "repository": source.repository,
         "revision": index.revision, "updatedAt": index.updated_at,
-        "codexHome": home.to_string_lossy(), "warnings": [],
+        "codexHome": home.to_string_lossy(), "warnings": warnings,
         "total": plugins.len(), "plugins": plugins, "cached": cached,
     }))
 }
@@ -1119,7 +1195,7 @@ fn inspect_payload(
         bail!("插件目录层级超过限制");
     }
     let metadata = fs::symlink_metadata(directory).context("无法检查插件目录")?;
-    if metadata.file_type().is_symlink() || !metadata.is_dir() {
+    if linked(&metadata) || !metadata.is_dir() {
         bail!("插件包目录不是普通目录");
     }
     for entry in fs::read_dir(directory).context("无法读取插件目录")? {
@@ -1130,7 +1206,7 @@ fn inspect_payload(
             bail!("插件包含 Git 目录或可能含凭据的 .env 文件，拒绝安装");
         }
         let metadata = fs::symlink_metadata(entry.path()).context("无法检查插件文件")?;
-        if metadata.file_type().is_symlink() {
+        if linked(&metadata) {
             bail!("插件包含符号链接，拒绝安装");
         }
         if metadata.is_dir() {
@@ -1155,7 +1231,9 @@ fn plugin_manifest(directory: &Path) -> anyhow::Result<Value> {
         "plugin.json",
     ] {
         let path = directory.join(relative);
-        if path.exists() {
+        if existing_directory_chain(directory, path.parent().context("插件清单缺少父目录")?)?
+            && path.exists()
+        {
             check_regular_file(&path)?;
             let metadata = fs::metadata(&path).context("无法读取插件清单")?;
             if metadata.len() > 1024 * 1024 {
@@ -1167,6 +1245,68 @@ fn plugin_manifest(directory: &Path) -> anyhow::Result<Value> {
     bail!("插件包中没有 plugin.json 清单")
 }
 
+// Read folder names only. SKILL.md is untrusted content and does not need to
+// be loaded (or executed) to expose the installed plugin's skill inventory.
+fn skill_names(directory: &Path, manifest: &Value) -> anyhow::Result<BTreeSet<String>> {
+    let roots = match manifest.get("skills") {
+        None | Some(Value::Null) => vec!["skills"],
+        Some(Value::String(path)) => vec![path.as_str()],
+        Some(Value::Array(paths)) => paths
+            .iter()
+            .map(|item| item.as_str().context("插件技能清单包含无效路径"))
+            .collect::<anyhow::Result<Vec<_>>>()?,
+        _ => bail!("插件技能清单格式错误"),
+    };
+    let mut names = BTreeSet::new();
+    let mut seen = BTreeSet::new();
+    let mut inspected = 0;
+    for relative in roots {
+        if relative.trim().is_empty()
+            || relative.contains([':', '\\'])
+            || !Path::new(relative)
+                .components()
+                .all(|part| matches!(part, Component::CurDir | Component::Normal(_)))
+        {
+            bail!("插件技能路径必须位于插件目录内");
+        }
+        let root = directory.join(relative);
+        if !seen.insert(root.clone()) || !existing_directory_chain(directory, &root)? {
+            continue;
+        }
+        let mut add_skill = |folder: &Path| -> anyhow::Result<bool> {
+            let path = folder.join("SKILL.md");
+            check_regular_file(&path)?;
+            if !path.is_file() {
+                return Ok(false);
+            }
+            let name = folder
+                .file_name()
+                .and_then(|value| value.to_str())
+                .context("插件技能目录名无效")?;
+            names.insert(name.to_owned());
+            Ok(true)
+        };
+        if add_skill(&root)? {
+            continue;
+        }
+        for entry in fs::read_dir(root).context("无法检查插件技能目录")? {
+            inspected += 1;
+            if inspected > MAX_PACKAGE_FILES {
+                bail!("插件技能清单超过限制");
+            }
+            let entry = entry?;
+            let metadata = fs::symlink_metadata(entry.path())?;
+            if linked(&metadata) {
+                bail!("插件技能目录包含链接");
+            }
+            if metadata.is_dir() {
+                add_skill(&entry.path())?;
+            }
+        }
+    }
+    Ok(names)
+}
+
 fn validate_payload(directory: &Path, plugin: &PluginEntry) -> anyhow::Result<()> {
     let mut bytes = 0;
     let mut files = 0;
@@ -1175,6 +1315,7 @@ fn validate_payload(directory: &Path, plugin: &PluginEntry) -> anyhow::Result<()
     if manifest["name"] != plugin.name || manifest["version"] != plugin.version {
         bail!("插件包的名称或版本与索引不一致");
     }
+    skill_names(directory, &manifest)?;
     Ok(())
 }
 
@@ -1242,7 +1383,15 @@ fn updated_config(
     let plugin = plugins[&key]
         .as_table_mut()
         .context("插件启用配置冲突，拒绝覆盖")?;
-    plugin["enabled"] = toml_edit::value(true);
+    // New installs default to enabled. Updating a disabled plugin must not
+    // reactivate its skills, MCP servers or other integrations.
+    match plugin.get("enabled") {
+        None => plugin["enabled"] = toml_edit::value(true),
+        Some(value) if value.as_bool().is_none() => {
+            bail!("插件启用配置不是布尔值，请检查 config.toml")
+        }
+        _ => {}
+    }
     Ok((original, document.to_string()))
 }
 
@@ -1355,6 +1504,13 @@ fn commit_install(
         "另一个窗口正在更新插件配置，请稍后重试",
     )?;
     let mut state = read_state(home)?;
+    if state
+        .plugins
+        .get(&install_key(source, &plugin.id))
+        .is_some_and(|item| item.name != plugin.name)
+    {
+        bail!("插件标识对应的名称已变更，已保留原插件，请核对来源后再安装");
+    }
     let target = package_root(home, source, plugin);
     let (original_config, config) = updated_config(home, source, plugin)?;
     ensure_directory(home, target.parent().context("插件缓存路径无父目录")?)?;
@@ -1366,7 +1522,7 @@ fn commit_install(
         tree: plugin.tree.clone(),
     };
     let target_exists = match fs::symlink_metadata(&target) {
-        Ok(metadata) if metadata.is_dir() && !metadata.file_type().is_symlink() => true,
+        Ok(metadata) if metadata.is_dir() && !linked(&metadata) => true,
         Ok(_) => bail!("插件安装位置被文件或符号链接占用，拒绝覆盖"),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
         Err(error) => return Err(error).context("无法检查插件安装位置"),
@@ -1405,9 +1561,20 @@ fn commit_install(
         original_config.as_deref(),
         &config,
     )?;
+    let item = plugin_payload(
+        home,
+        source,
+        plugin,
+        &state,
+        &configured_plugin_enabled(home)?,
+    );
     Ok(json!({
-        "status": "ok", "message": "插件文件已安装并启用，重启 Codex 后加载。",
-        "plugin": plugin_payload(home, source, plugin, &state, &configured_plugin_enabled(home)?), "restartRequired": true,
+        "status": "ok", "message": if item["enabled"] == true {
+            "插件文件已安装并启用，重启 Codex 后加载。"
+        } else {
+            "插件文件已更新，已保留停用状态。"
+        },
+        "plugin": item, "restartRequired": true,
     }))
 }
 
@@ -1502,7 +1669,7 @@ fn owned_directory_present(
         }
         current.push(component);
         match fs::symlink_metadata(&current) {
-            Ok(metadata) if metadata.is_dir() && !metadata.file_type().is_symlink() => {}
+            Ok(metadata) if metadata.is_dir() && !linked(&metadata) => {}
             Ok(_) => bail!("插件目录被文件或符号链接占用，拒绝删除"),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
             Err(error) => return Err(error).context("无法检查插件目录"),
@@ -1522,7 +1689,7 @@ fn existing_directory_chain(home: &Path, target: &Path) -> anyhow::Result<bool> 
         }
         current.push(component);
         match fs::symlink_metadata(&current) {
-            Ok(metadata) if metadata.is_dir() && !metadata.file_type().is_symlink() => {}
+            Ok(metadata) if metadata.is_dir() && !linked(&metadata) => {}
             Ok(_) => bail!("插件目录被文件或符号链接占用，拒绝启停"),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
             Err(error) => return Err(error).context("无法检查插件目录"),
@@ -1725,7 +1892,11 @@ fn installed_fallback(home: &Path, source: Source, installed: &InstalledPlugin) 
         skills: 0,
         requires_auth: false,
     };
-    if let Ok(manifest) = plugin_manifest(&package_root(home, source, &plugin)) {
+    let directory = package_root(home, source, &plugin);
+    if !existing_directory_chain(home, &directory).unwrap_or(false) {
+        return plugin;
+    }
+    if let Ok(manifest) = plugin_manifest(&directory) {
         plugin.display_name = manifest
             .pointer("/interface/displayName")
             .and_then(Value::as_str)
@@ -1801,7 +1972,10 @@ pub fn set_plugin_enabled(
         bail!("插件文件缺失，请重新安装");
     }
     let plugin = installed_fallback(&home, source, installed);
-    validate_payload(&installed_path, &plugin)?;
+    // A broken skill manifest should not trap the user with an enabled plugin.
+    if enabled {
+        validate_payload(&installed_path, &plugin)?;
+    }
     let (original, config) = updated_config(&home, source, &plugin)?;
     let mut document = config
         .parse::<DocumentMut>()
@@ -2549,6 +2723,96 @@ enabled = false
             assert_eq!(fs::read(home.join("config.toml")).unwrap(), before);
             assert!(moved.is_dir());
         }
+    }
+
+    #[test]
+    fn marketplace_update_preserves_disabled_state_and_local_skill_files() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = prepare_home(temp.path()).unwrap();
+        let source = Source::parse("public").unwrap();
+        let plugin = entry();
+        let download = home.join(".tmp/downloaded");
+        write_payload(&download, &plugin);
+        commit_install(&home, source, &plugin, Some(&download)).unwrap();
+        set_plugin_enabled(&home, "public", &plugin.id, false).unwrap();
+        let old_skill = package_root(&home, source, &plugin).join("skills/sample/SKILL.md");
+        fs::write(&old_skill, "local edits").unwrap();
+        let newer = PluginEntry {
+            version: "2.0.0".into(),
+            tree: "f".repeat(40),
+            ..plugin
+        };
+        write_payload(&download, &newer);
+        let result = commit_install(&home, source, &newer, Some(&download)).unwrap();
+        assert_eq!(result["plugin"]["installedVersion"], "2.0.0");
+        assert_eq!(result["plugin"]["enabled"], false);
+        assert_eq!(result["plugin"]["installedSkills"], json!(["sample"]));
+        assert_eq!(fs::read_to_string(old_skill).unwrap(), "local edits");
+        let renamed = PluginEntry {
+            name: "other".into(),
+            ..newer
+        };
+        let snapshot =
+            catalog_snapshot(&home, source, Ok((index(renamed.clone()), false))).unwrap();
+        assert_eq!(snapshot["plugins"][0]["name"], "sample");
+        assert_eq!(snapshot["plugins"][0]["installable"], false);
+        assert!(commit_install(&home, source, &renamed, None).is_err());
+    }
+
+    #[test]
+    fn marketplace_offline_uses_only_verified_cache_or_local_receipts_for_that_source() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = prepare_home(temp.path()).unwrap();
+        let source = Source::parse("public").unwrap();
+        let plugin = entry();
+        let download = home.join(".tmp/downloaded");
+        write_payload(&download, &plugin);
+        commit_install(&home, source, &plugin, Some(&download)).unwrap();
+        let offline = |source| catalog_snapshot(&home, source, Err(anyhow::anyhow!("offline")));
+        assert!(offline(Source::parse("full").unwrap()).is_err());
+        fs::write(index_path(&home, source), b"broken").unwrap();
+        let local = offline(source).unwrap();
+        assert_eq!(local["plugins"][0]["installable"], false);
+        assert_eq!(local["plugins"][0]["installedSkills"], json!(["sample"]));
+        fs::write(
+            index_path(&home, source),
+            serde_json::to_vec(&index(plugin)).unwrap(),
+        )
+        .unwrap();
+        let cached = offline(source).unwrap();
+        assert_eq!(cached["cached"], true);
+        assert!(cached["warnings"][0].is_string());
+        assert_eq!(cached["plugins"][0]["installable"], true);
+    }
+
+    #[test]
+    fn marketplace_validates_skill_roots_before_install_and_allows_disabling_broken_packages() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = prepare_home(temp.path()).unwrap();
+        let source = Source::parse("public").unwrap();
+        let plugin = entry();
+        let download = home.join(".tmp/downloaded");
+        write_payload(&download, &plugin);
+        let names =
+            skill_names(&download, &json!({"skills":["./skills/","skills/sample"]})).unwrap();
+        assert_eq!(names.into_iter().collect::<Vec<_>>(), vec!["sample"]);
+        for invalid in [
+            json!("../other"),
+            json!("C:/other"),
+            json!("/tmp"),
+            json!(["./skills", 3]),
+        ] {
+            assert!(skill_names(&download, &json!({"skills":invalid})).is_err());
+        }
+        commit_install(&home, source, &plugin, Some(&download)).unwrap();
+        let manifest = package_root(&home, source, &plugin).join(".codex-plugin/plugin.json");
+        write_json(
+            &manifest,
+            &json!({"name":plugin.name,"version":plugin.version,"skills":"../other"}),
+        )
+        .unwrap();
+        set_plugin_enabled(&home, source.id, &plugin.id, false).unwrap();
+        assert!(set_plugin_enabled(&home, source.id, &plugin.id, true).is_err());
     }
 
     #[test]

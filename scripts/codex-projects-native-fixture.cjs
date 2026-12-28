@@ -6,6 +6,7 @@ const { isDeepStrictEqual } = require('node:util')
 const asar = require('@electron/asar')
 const ts = require('typescript')
 const { nativeWebpackApiFixture } = require('./codex-api-mode-webpack-native-fixture.cjs')
+const splitRenderer = require('./codex-api-split-native-fixture.cjs')
 
 // First entry in each pair is the desktop copy in 26.1111.21308. index.html
 // loads 348410; its loader explicitly requests 982888, not 760507.
@@ -44,7 +45,8 @@ function selectProjectFactoryCopy(id, copies, reviewed) {
 // test, NOT an Electron/app-server/UI end-to-end test.
 function nativeProjectsFixture(packagePath) {
   const apiFixture = nativeWebpackApiFixture(packagePath)
-  const split = apiFixture.packageVersion === require('./codex-api-split-native-fixture.cjs').splitVersion
+  const split = splitRenderer.isSplitVersion(apiFixture.packageVersion)
+  const current = apiFixture.packageVersion === splitRenderer.currentVersion
   const modern = split && require('./codex-api-split-projects-fixture.cjs')
   function legacyModules() {
     const files = asar.listPackage(packagePath).map(file => file.replace(/^[\\/]/, ''))
@@ -84,12 +86,15 @@ function nativeProjectsFixture(packagePath) {
       : copies.reduce((best, copy) => copy.source.length > best.source.length ? copy : best)]))
     return records
   }
-  const splitHelpers = require('./codex-api-split-native-fixture.cjs').contentOwner(apiFixture.packageVersion)
+  const splitHelpers = splitRenderer.contentOwner(apiFixture.packageVersion)
   const records = split ? modern.projectModules(packagePath) : legacyModules()
-  assert.match(records.get('Wbxh').source, /projectCatalog/)
-  assert.match(records.get('Wbxh').source, /readMemberships\(\)/)
-  assert.match(records.get('DZgh').source, /hasLoadedProjectSources/)
-  assert.match(records.get('sHm2').source, /codexProjectGroups/)
+  const catalogId = current ? 'UDwz' : 'Wbxh'
+  const groupsId = current ? 'JFmp' : 'DZgh'
+  const sidebarId = current ? 'STaH' : 'sHm2'
+  assert.match(records.get(catalogId).source, /projectCatalog/)
+  assert.match(records.get(catalogId).source, /readMemberships\(\)/)
+  assert.match(records.get(groupsId).source, /hasLoadedProjectSources/)
+  assert.match(records.get(sidebarId).source, /codexProjectGroups/)
 
   function createHarness({ catalog, memberships, threads, state = {}, identity } = {}) {
     const base = apiFixture.createHarness(identity ? { identity, authMethod: identity.authMethod } : undefined)
@@ -98,7 +103,6 @@ function nativeProjectsFixture(packagePath) {
     const baseGet = scope.get.bind(scope)
     const values = new Map(), queryRows = new Map(), pending = new Set(), families = new Map()
     const observed = { reads: [], writes: [], remoteRequests: [] }
-    const appScope = registry.c.OWtl.exports.u
     let currentCatalog = structuredClone(catalog)
     let currentMemberships = structuredClone(memberships)
     let currentThreads = structuredClone(threads)
@@ -293,7 +297,7 @@ function nativeProjectsFixture(packagePath) {
     registry.j = 348410
     for (const [id, record] of records) registry.m[id] = record.source.startsWith('function(')
       ? vm.runInThisContext('('+record.source+')') : vm.runInThisContext('({' + record.source + '})')[id]
-    if (split) modern.configure({registry,cache,records,descriptor,constant,primitive,keys,entryMap})
+    if (split) modern.configure({registry,cache,records,descriptor,constant,primitive,keys,entryMap,current})
     else {
       const globalKeys = registry('HI9o')
       const membershipTools = registry('CiYY')
@@ -310,7 +314,7 @@ function nativeProjectsFixture(packagePath) {
         aiU: { THREAD_SORT_KEY: 'thread-sort-key' },
       })
     }
-    const services = registry.c.GaA7.exports.appServices
+    const services = registry.c[current ? 'J3me' : 'GaA7'].exports.appServices
     Object.assign(services, {
       executionPaths: { read: async () => ({ codexHome: '/synthetic-home/.codex' }) },
       workspaceRoots: { read: async () => {
@@ -328,11 +332,11 @@ function nativeProjectsFixture(packagePath) {
         write: (...args) => { observed.writes.push(args); throw Error('Unexpected native state write') },
       },
     })
-    const groupsDescriptor = registry('DZgh')[split?'$':'sS']
-    const sidebarMode = registry('pasN').l
-    const sidebarDescriptor = registry('sHm2')[split?'O':'v']
+    const groupsDescriptor = registry(groupsId)[split?'$':'sS']
+    const sidebarMode = registry(current ? 'Kvdf' : 'pasN').l
+    const sidebarDescriptor = registry(sidebarId)[split?'O':'v']
     const emptyChatGptSource = { pinnedTargets: [], projects: [], pinnedProjects: [], chatTargets: [] }
-    const access = registry(split?'OFP1':'eFn4')
+    const access = registry(current ? 'OwuU' : split ? 'OFP1' : 'eFn4')
     async function settle(read) {
       for (let round = 0; round < 30; round++) {
         const result = read()
@@ -353,7 +357,7 @@ function nativeProjectsFixture(packagePath) {
       readGroups: () => settle(() => scope.get(groupsDescriptor, 'codex')),
       readSidebar: () => settle(() => scope.get(sidebarDescriptor, { sidebarMode: scope.get(sidebarMode) === 'codex' ? 'codex' : 'chatgpt', chatGptSource: emptyChatGptSource })),
       readMode: () => scope.get(sidebarMode),
-      setDetail: value => registry('qixt')[split?'a':'aK'](scope,value),
+      setDetail: value => registry(current ? 'LqAV' : 'qixt')[split?'a':'aK'](scope,value),
       readLocalAccess: () => scope.get(access[split?'V':'VJ']),
       readCloudAccess: () => scope.get(access[split?'x':'xI']),
       readIdentity: () => scope.get(base.descriptors.realAuth),

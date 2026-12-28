@@ -3,7 +3,7 @@ use serde_json::{json, Value};
 use std::{fs, path::Path};
 
 pub const SCRIPT: &str = include_str!("codex_locale_runtime.js");
-pub const VERSION: u64 = 1;
+pub const VERSION: u64 = 3;
 pub const SETTINGS_FILE: &str = "codex-language.json";
 
 pub fn read_enabled(path: &Path) -> Result<Option<bool>, String> {

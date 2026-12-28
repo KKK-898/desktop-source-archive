@@ -522,6 +522,13 @@ interface GaogeDesktopCodexNativeFastResult {
   warnings?: string[]
 }
 
+interface GaogeDesktopCodexConnection {
+  connected: boolean
+  debugPort: number
+  reason: 'connected' | 'not-running' | 'port-unavailable' | 'awaiting-main-page' | 'awaiting-renderer' | 'awaiting-runtime' | 'awaiting-bridge'
+  locale?: 'applied' | 'disabled' | 'pending' | 'unsupported'
+}
+
 interface GaogeDesktopCodexLaunchFeedback {
   warnings?: string[]
   apiMode?: GaogeDesktopCodexUltraResult | null
@@ -1164,6 +1171,7 @@ interface GaogeDesktopCodexMarketPlugin {
   license: string
   bytes: number
   skills: number
+  installedSkills?: string[]
   requiresAuth: boolean
   installed: boolean
   installedVersion?: string | null
@@ -1314,6 +1322,7 @@ interface GaogeDesktopLanguageRequest {
 }
 
 interface GaogeDesktopLanguageResponse {
+  unsupported?: boolean
   enabled: boolean
   language: string
   applied: boolean
@@ -1576,6 +1585,7 @@ interface Window {
     getCodexUltraStatus?(): Promise<GaogeDesktopCodexUltraResult>
     getCodexApiModeStatus?(): Promise<GaogeDesktopCodexUltraResult>
     getCodexNativeFastStatus?(): Promise<GaogeDesktopCodexNativeFastResult>
+    getCodexConnectionStatus?(): Promise<GaogeDesktopCodexConnection>
     getAggregateLoginStatus?(): Promise<GaogeDesktopAggregateLoginStatus>
     getAggregateModelSettings?(): Promise<GaogeAggregateSettings>
     getAggregateModelMetadata?(model: string): Promise<GaogeAggregateModelMetadata>

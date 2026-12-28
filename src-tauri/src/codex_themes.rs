@@ -1182,6 +1182,18 @@ pub fn import_theme(file_path: &str, replace: bool) -> Result<Value, String> {
     }))
 }
 
+fn read_installed_background(path: &Path) -> Result<Vec<u8>, String> {
+    let mut bytes = Vec::new();
+    fs::File::open(path)
+        .and_then(|file| {
+            file.take(THEME_BACKGROUND_MAX_BYTES as u64 + 1)
+                .read_to_end(&mut bytes)
+        })
+        .map_err(|_| "无法读取主题背景，请重新下载或导入该主题。".to_string())?;
+    validate_image(&bytes, false)?;
+    Ok(bytes)
+}
+
 pub fn activate_theme(theme_id: &str) -> Result<Value, String> {
     let manifest = installed_manifest(theme_id)?;
     if !manifest
@@ -1191,6 +1203,9 @@ pub fn activate_theme(theme_id: &str) -> Result<Value, String> {
     {
         return Err("这个主题不支持当前操作系统。".to_string());
     }
+    // The package can be moved or damaged after installation. Keep the
+    // previous selection intact if the new wallpaper cannot be loaded.
+    read_installed_background(&theme_dir(theme_id).join("background.webp"))?;
     write_state(&ThemeState {
         active_theme_id: theme_id.to_string(),
         debug_port: None,
@@ -1260,13 +1275,7 @@ pub fn active_theme_runtime_payload() -> Result<Option<CodexThemeRuntimePayload>
     }
     let manifest = installed_manifest(&state.active_theme_id)?;
     let background_path = theme_dir(&manifest.id).join("background.webp");
-    let background = fs::read(&background_path).map_err(|error| {
-        format!(
-            "读取当前主题背景失败 {}：{error}",
-            background_path.display()
-        )
-    })?;
-    validate_image(&background, false)?;
+    let background = read_installed_background(&background_path)?;
     let runtime = if manifest.id == "qq-retro" {
         "qq-retro".to_string()
     } else {
@@ -1306,6 +1315,28 @@ pub fn disable_after_failure(error: impl Into<String>) -> String {
 mod tests {
     use super::*;
     use std::io::Write;
+
+    #[test]
+    fn theme_background_preflight_rejects_missing_corrupt_and_oversized_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("background.webp");
+        assert!(read_installed_background(&path).is_err());
+        fs::write(&path, b"not a wallpaper").unwrap();
+        assert!(read_installed_background(&path).is_err());
+        // A solid 1280x720 lossless WebP generated for this test.
+        let image = general_purpose::STANDARD.decode(
+            "UklGRk4AAABXRUJQVlA4TEEAAAAv/8SzAAdQiEIUov8BBW3bMOUPvzuO6H+G//znP//5z3/+85///Oc///nPf/7zn//85z//+c9//vOf//znP/+rAQA=",
+        ).unwrap();
+        fs::write(&path, &image).unwrap();
+        assert_eq!(read_installed_background(&path).unwrap(), image);
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_len(THEME_BACKGROUND_MAX_BYTES as u64 + 1)
+            .unwrap();
+        assert!(read_installed_background(&path).is_err());
+    }
 
     #[test]
     fn theme_preview_revision_changes_after_same_version_file_replacement() {

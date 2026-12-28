@@ -5,6 +5,7 @@ const path = require('node:path')
 const asar = require('@electron/asar')
 const ts = require('typescript')
 const { contentOwnerOnboardingFixture } = require('./codex-api-onboarding-content-owner-fixture.cjs')
+const { isSplitVersion, versionOf } = require('./codex-api-split-native-fixture.cjs')
 
 const reviewed = {
   KD: ['early-bootstrap-331-29198f5b57adf59a.js', 'd4fc10e2dbfc4b86a2ddc0e69b97ef25370b81dfac8e9dc400cc1165e7254e2b'],
@@ -51,8 +52,8 @@ function validateShared(key, value) {
 // validation. No Electron entry point, filesystem persistence, real account,
 // app-server request, project migration or Gaoge cache restore is executed.
 function nativeSharedProjectStateFixture(packagePath) {
-  const version = JSON.parse(asar.extractFile(packagePath, 'package.json')).version
-  if (version === require('./codex-api-split-native-fixture.cjs').splitVersion) {
+  const version = versionOf(packagePath)
+  if (isSplitVersion(version)) {
     const onboarding = require('./codex-api-split-onboarding-fixture.cjs').splitOnboardingFixture(packagePath)
     const nativeServices = onboarding.services(catalog, assignments)
     const modes = require('./codex-api-mode-webpack-native-fixture.cjs').nativeWebpackApiFixture(packagePath)

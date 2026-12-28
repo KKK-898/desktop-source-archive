@@ -334,8 +334,17 @@ function codexApiModeLocalOnboardingBindings(records, options = {}) {
   const stores = records.filter(record => typeof record?.source === 'string' && record.source.includes('Persisted atom store accessed before initialization')
     && record.source.includes('preservePendingPublishes') && record.source.includes('savedCustomSectionOperationIds'));
   const raw = stores.length === 1 ? stores[0].exports : null;
-  const split = raw && ['A','K','c','N','T','J','j'].every(key => typeof raw[key] === 'function'
-    && stores[0].source.includes(key + ':' + Function.prototype.toString.call(raw[key])))
+  // 26.1218 exports named declarations through getters. Match the whole
+  // export map and the actual function bodies before using the local setter.
+  const names = {A:'w', K:'M', c:'B', N:'j', T:'V', J:'Q', j:'W'};
+  const getterStore = raw && stores[0].source.includes('n.d(t,{$:()=>X,A:()=>w,C:()=>z,E:()=>K,F:()=>$,G:()=>q,I:()=>ee,J:()=>Q,K:()=>M,N:()=>j,T:()=>V,U:()=>U,W:()=>G,Y:()=>et,Z:()=>k,b:()=>Y,c:()=>B,d:()=>J,e:()=>er,h:()=>H,j:()=>W,')
+    && Object.entries(names).every(([key, name]) => {
+      if (typeof raw[key] !== 'function') return false;
+      const body = Function.prototype.toString.call(raw[key]);
+      return body.startsWith('function ' + name + '(') && stores[0].source.includes(body);
+    });
+  const split = raw && (getterStore || Object.keys(names).every(key => typeof raw[key] === 'function'
+    && stores[0].source.includes(key + ':' + Function.prototype.toString.call(raw[key]))))
     && Function.prototype.toString.call(raw.A).includes('preservePendingPublishes')
     && Function.prototype.toString.call(raw.J).includes('!1,void 0,')
     && Function.prototype.toString.call(raw.T).includes('.get(');
@@ -354,7 +363,8 @@ function codexApiModeLocalOnboardingBindings(records, options = {}) {
     try {
       const bridge = (options.window || globalThis.window)?.electronBridge;
       if (split && typeof bridge?.desktopUserAgent === 'string') {
-        return /^Codex Desktop\/26\.1215\.40051 \([^)]+\)$/.test(bridge.desktopUserAgent) && supported
+        const agentPattern = getterStore ? /^Codex Desktop\/26\.1218\.51550 \([^)]+\)$/ : /^Codex Desktop\/26\.1215\.40051 \([^)]+\)$/;
+        return agentPattern.test(bridge.desktopUserAgent) && supported
           && bridge.getDesktopUserAgent == null ? 'content-owner' : null;
       }
       const agent = bridge?.getDesktopUserAgent?.();
@@ -492,8 +502,24 @@ function codexApiModeWebpackBindings(options) {
       policyDescriptor, accessDescriptor, localAccessDescriptor, serviceExports, statsigDescriptor;
     if (splitRenderer) {
       const loaded = id => one(records.filter(record => record.id === id), id);
-      const policy = loaded('r8WG'), auth = loaded('CWeU'), access = loaded('OFP1'), stats = loaded('OMIV');
-      if (setterRecord.id !== 'qixt' || !setterRecord.source.includes('c=n("r8WG")')
+      const current = setterRecord.id === 'LqAV';
+      const [policy, auth, access, stats] = (current
+        ? ['BQ1g','rJaI','OwuU','zEAl'] : ['r8WG','CWeU','OFP1','OMIV']).map(loaded);
+      if (current) {
+        if (!setterRecord.source.includes('c=n("U8qn"),d=n("BQ1g")') || !setterRecord.source.includes('Q:()=>h')
+          || !setterRecord.source.includes('h=a.u(u.u,({get:e})=>e(d.a))')
+          || !setterSource.includes('let n=e.get(h),r=e.get(d.K),a={detailLevel:t,explicit:c.v(e.get)};e.set(d.K,a)')
+          || !setterSource.includes('c.P(e,o.TV.conversationDetailMode,t,{optimistic:!1})')
+          || !policy.source.includes('l=n("OwuU")') || !policy.source.includes('K:_,O:m,P:v,_:g,a:y')
+          || !policy.source.includes('_=i.L(p.u,()=>null),v=i.u(p.u,({get:e})=>{let t=e(l.l);if("denied"===t.status&&"unsupported-auth"===t.reason)return"coding"')
+          || !policy.source.includes('let i=e(l.V);return f.E(i.status,"allowed","loading","error")?"preference":"everyday"')
+          || !auth.source.includes('l=i.L(r.u,({scope:e})=>') || !auth.source.includes('authenticatedAccountId:i,authenticatedUserId:r')
+          || !auth.source.includes('P:l,h:u,t:c') || !access.source.includes('$:()=>A,p:()=>L,V:()=>x')
+          || !access.source.includes('l:()=>N,c:()=>C') || !access.source.includes('l=n("J3me")')
+          || !access.source.includes('l.appServices?.accessInputs') || !access.source.includes('A=i.L(s.u,()=>({accountId:null,accountInfoError:!1,accountInfoLoading:!0,authLoading:!0,authMethod:null,plan:null,supportedSurface:!0,workCloudSupportedSurface:!0})')
+          || !stats.source.includes('let a=i.v(r.u,null)') || !stats.source.includes('M:a,O:function')
+          || !stats.source.includes('t.on("values_updated",') || !stats.source.includes('getFeatureGate')) unsupported('26.1218 renderer mode contract');
+      } else if (setterRecord.id !== 'qixt' || !setterRecord.source.includes('c=n("r8WG")')
         || !setterRecord.source.includes('Q:()=>h') || !setterRecord.source.includes('h=a.u(u.u,({get:e})=>e(c.a))')
         || !setterSource.includes('let n=e.get(h),r=e.get(c.K),a={detailLevel:t,explicit:d.v(e.get)};e.set(c.K,a)')
         || !setterSource.includes('d.P(e,s.TV.conversationDetailMode,t,{optimistic:!1})')
@@ -513,7 +539,7 @@ function codexApiModeWebpackBindings(options) {
       accessDescriptor = access.exports.l;
       localAccessDescriptor = access.exports.V;
       statsigDescriptor = stats.exports.M;
-      serviceExports = imported(access, 'o');
+      serviceExports = imported(access, current ? 'l' : 'o');
     } else {
       const captured = [], stop = {};
       let stopped = false;

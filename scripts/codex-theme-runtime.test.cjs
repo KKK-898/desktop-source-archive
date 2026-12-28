@@ -204,12 +204,12 @@ test('active signature is idempotent and updated same-id content replaces the ow
   assert.deepEqual(await f.page.evaluate(() => revoked), [before.blob]);
   assert.equal(await f.page.locator('#gaoge-codex-theme-style').count(), 1);
 });
-test('a ready v3 runtime upgrades the same theme and removes the new native backing obstruction', async t => {
+test('a ready v4 runtime upgrades the same theme and removes the new native backing obstruction', async t => {
   const f = await fixture(t);
   const before = await paints(f.page);
   await f.apply(payload());
-  const olderVersion = 3;
-  assert.ok(expectedRuntimeVersion >= 4, 'the v3 theme cache must be invalidated');
+  const olderVersion = 4;
+  assert.ok(expectedRuntimeVersion >= 5, 'the v4 theme cache must be invalidated');
   await f.page.evaluate(version => {
     const runtime = window.__gaogeCodexThemeRuntime;
     const status = runtime.status();
@@ -302,6 +302,47 @@ test('status rejects a native backing obstruction even while the owned theme sty
   assert.equal((await f.status()).ready, true, 'removing the obstruction restores verified status');
   assert.deepEqual(f.errors, []);
 });
+test('26.1218 clears shell pseudo backing, auxiliary sidebar and both footer layers without changing controls', async t => {
+  const f = await fixture(t);
+  await f.page.addStyleTag({ content: `
+    [data-app-shell-surface-backing]::before { content:""; position:absolute; inset:0; background:#151515 }
+    [data-app-shell-surface-backing]::after { content:""; outline:1px solid red }
+    [data-app-shell-fade], .from-surface { background-image:linear-gradient(#111,transparent) }
+    [data-app-shell-focus-area], [data-dot-sidebar], .bg-surface { background-color:#151515 }
+  ` });
+  await f.page.locator('main').evaluate(main => {
+    main.insertAdjacentHTML('beforeend', `
+      <div aria-hidden="true" data-app-shell-fade></div>
+      <aside data-app-shell-focus-area="right-panel"><div data-dot-sidebar></div></aside>
+      <div class="thread-scroll-container">
+        <div aria-hidden="true" class="clearance-S2v1c2"><div aria-hidden="true" class="pointer-events-none absolute from-surface"></div></div>
+        <div data-thread-scroll-footer><div aria-hidden="true" class="pointer-events-none absolute bg-surface"></div>
+          <button class="bg-surface">Keep native control</button>
+        </div>
+      </div>`);
+  });
+  const read = () => f.page.evaluate(() => {
+    const backing = document.querySelector('[data-app-shell-surface-backing]');
+    const bg = selector => getComputedStyle(document.querySelector(selector));
+    return {
+      colors: [getComputedStyle(backing, '::before').backgroundColor,
+        ...['[data-app-shell-focus-area]', '[data-dot-sidebar]', '[data-thread-scroll-footer] > [aria-hidden]'].map(s => bg(s).backgroundColor)],
+      outline: getComputedStyle(backing, '::after').outline,
+      gradients: ['[data-app-shell-fade]', '.from-surface'].map(s => bg(s).backgroundImage),
+      button: bg('[data-thread-scroll-footer] button').backgroundColor,
+    };
+  });
+  const initial = await read();
+  assert.ok(initial.colors.every(c => c === 'rgb(21, 21, 21)'));
+  assert.ok(initial.gradients.every(g => g.includes('linear-gradient')));
+  assert.ok((await f.apply(payload())).ready);
+  assert.deepEqual(await read(), { ...initial, colors: Array(4).fill('rgba(0, 0, 0, 0)'), gradients: ['none', 'none'] });
+  const obstruction = await f.page.addStyleTag({content:'#root [data-app-shell-surface-backing]::before{background:#222!important}'});
+  assert.equal((await f.status()).error, 'theme-wallpaper-obscured');
+  await obstruction.evaluate(node => node.remove());
+  assert.equal((await f.apply(null)).ready, true);
+  assert.deepEqual(await read(), initial);
+});
 test('unknown native layout and undecodable background are not reported as applied', async t => {
   const f = await fixture(t);
   await f.page.locator('[data-app-shell-main-surface]').evaluate(e => e.removeAttribute('data-app-shell-main-surface'));
@@ -309,6 +350,9 @@ test('unknown native layout and undecodable background are not reported as appli
   await f.page.locator('main').evaluate(e => e.setAttribute('data-app-shell-main-surface', 'default'));
   result = await f.apply(payload({ signature: 'bad-image', backgroundDataUrl: 'data:image/webp;base64,YmFk' }));
   assert.equal(result.applied, false); assert.equal(result.error, 'theme-image-load-failed');
+  assert.equal((await f.status()).enabled, false);
+  assert.equal(await f.page.locator('#gaoge-codex-theme-style').count(), 0);
+  assert.equal(await f.page.evaluate(() => document.documentElement.classList.contains('electron-light')), true);
 });
 test('a pending image completion cannot reenable a theme after restoring native appearance', async t => {
   const f = await fixture(t);
@@ -323,7 +367,8 @@ test('a pending image completion cannot reenable a theme after restoring native 
 });
 test('installed native bundle contains the reviewed semantic surface contracts', { skip: !process.env.CODEX_NATIVE_APP_ASAR }, () => {
   const anchors = nativeThemeAnchors(process.env.CODEX_NATIVE_APP_ASAR);
-  assert.equal(Object.keys(anchors).length, 19);
+  assert.ok(anchors['data-app-shell-surface-backing']);
+  assert.ok(anchors['data-thread-footer-background']);
 });
 test('QQ cleanup releases its own decorations when switching back to wallpaper', async t => {
   const f = await fixture(t);

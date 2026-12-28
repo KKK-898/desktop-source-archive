@@ -26,6 +26,7 @@ mod codex_theme_status;
 mod codex_ultra_patch;
 mod codex_ultra_runtime;
 mod codex_locale;
+mod codex_connection;
 mod codex_native_fast_runtime;
 #[cfg(any(target_os = "macos", test))]
 mod macos_secure_storage;
@@ -134,15 +135,17 @@ const CODEX_MODEL_SELECTION_ORIGIN_USER: &str = "user";
 const CODEX_MODEL_CATALOG_SOURCE_UPSTREAM: &str = "upstream";
 const CODEX_MODEL_CATALOG_SOURCE_FALLBACK: &str = "fallback";
 const CODEX_FALLBACK_MODELS: [&str; 4] = ["gpt-6-astra", "gpt-5.5", "gpt-5.6-sol", "gpt-5.6-terra"];
-const CODEX_FAST_MODELS: [&str; 8] = [
+const CODEX_FAST_MODELS: [&str; 10] = [
     "gpt-5.5",
     "gpt-5.6-sol",
     "gpt-5.6-terra",
     "gpt-6-astra",
     "gpt-6-sol",
     "gpt-6.1-sol",
+    "gpt-6.1-terra",
     "gpt-6.2-astra",
     "gpt-6.2-sol",
+    "gpt-6.3-astra",
 ];
 const CLAUDE_FALLBACK_MODELS: [&str; 6] = [
     "claude-opus-4-6",
@@ -217,7 +220,7 @@ const OPENAI_CODEX_OAUTH_REDIRECT_URI: &str = "http://localhost:1455/auth/callba
 const OPENAI_CODEX_OAUTH_SCOPES: &str =
     "openid profile email offline_access api.connectors.read api.connectors.invoke";
 const OPENAI_CODEX_OAUTH_ORIGINATOR: &str = "codex_vscode";
-const GAOGE_USER_AGENT: &str = "GaogeAii/1.7.5";
+const GAOGE_USER_AGENT: &str = "GaogeAii/1.7.6";
 // This is a total budget shared by every compatible `/models` endpoint.
 const MODEL_FETCH_TIMEOUT_SECS: u64 = 6;
 const ACCOUNT_USAGE_TIMEOUT_SECS: u64 = 8;
@@ -277,7 +280,7 @@ const CODEX_SESSION_LOCK_STALE_SECS: i64 = 60 * 60;
 const CODEX_ROLLOUT_SCAN_CACHE_VERSION: u32 = 5;
 const CODEX_THREAD_HISTORY_INVALIDATION_JOURNAL_VERSION: u32 = 1;
 const CODEX_CANONICAL_ROLLOUT_DIR: &str = ".gaoge-canonical";
-const CODEX_PLUGIN_RUNTIME_VERSION: u64 = 3;
+const CODEX_PLUGIN_RUNTIME_VERSION: u64 = 4;
 const CODEX_PLUGIN_CDP_DEBUG_PORT: u16 = 9239;
 const CODEX_PLUGIN_CDP_RETRY_MS: u64 = 350;
 const CODEX_PLUGIN_CDP_REQUEST_TIMEOUT_MS: u64 = 400;
@@ -690,6 +693,7 @@ static CODEX_SESSION_DELETE_BRIDGE_TARGET: Lazy<Mutex<Option<CodexSessionDeleteB
 static CODEX_SESSION_DELETE_BRIDGE_GENERATION: AtomicU64 = AtomicU64::new(0);
 static CODEX_SESSION_DELETE_BRIDGE_INSTALL_SEQUENCE: AtomicU64 = AtomicU64::new(1);
 static CODEX_RUNTIME_WATCHER_STARTED: AtomicBool = AtomicBool::new(false);
+static CODEX_RUNTIME_WATCHER: Lazy<Mutex<Option<thread::Thread>>> = Lazy::new(|| Mutex::new(None));
 static CODEX_RUNTIME_REVISION: AtomicU64 = AtomicU64::new(1);
 static CODEX_RUNTIME_DEBUG_PORT: AtomicU64 = AtomicU64::new(CODEX_PLUGIN_CDP_DEBUG_PORT as u64);
 static CODEX_RUNTIME_INJECTION_STATE: Lazy<Mutex<CodexRuntimeInjectionState>> =
@@ -2312,7 +2316,7 @@ fn is_aggregate_openai_provider(provider_id: &str) -> bool {
 fn codex_openai_speed_profile(model: &str) -> Option<AggregateSpeedProfile> {
     let model = canonical_model_name(&normalized_aggregate_model_name(model));
     // Current relay models keep native Fast even when an older server sends only IDs.
-    if ["gpt-6.1-sol", "gpt-6.2-astra", "gpt-6.2-sol"]
+    if ["gpt-6.1-sol", "gpt-6.1-terra", "gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.3-astra"]
         .iter().any(|release| codex_speed_release_matches(&model, release))
     {
         return Some(AggregateSpeedProfile {
@@ -5608,9 +5612,9 @@ fn codex_fuel_runtime_config_path() -> PathBuf {
 }
 
 fn normalized_codex_speed_model_name(model: &str) -> String {
-    let model = model.trim().to_ascii_lowercase().replace('_', "-");
-    let upstream = model.rsplit('/').next().unwrap_or(model.as_str());
-    canonical_model_name(upstream)
+    // Only the application's own route wrapper is transparent. An unrelated
+    // provider that reuses a model name must declare its own speed tiers.
+    canonical_codex_catalog_model_name(model)
 }
 
 fn codex_model_entry_declares_speed(entry: &Value) -> bool {
@@ -5951,6 +5955,7 @@ impl Drop for CodexConfigureActivityGuard {
         let previous = CODEX_CONFIGURE_ACTIVE.fetch_sub(1, Ordering::SeqCst);
         if previous <= 1 {
             CODEX_SESSION_SYNC_FOREGROUND_PRIORITY.store(false, Ordering::SeqCst);
+            wake_codex_runtime_watcher();
         }
     }
 }
@@ -9814,11 +9819,17 @@ fn list_windows_apps_codex_dirs() -> Vec<PathBuf> {
             }
         }
     }
-    if dirs.is_empty() {
-        if let Some(app_dir) = registered_windows_appx_codex_dir() {
-            push_unique_path(&mut dirs, app_dir);
-        }
-    }
+    windows_store_candidates(dirs, registered_windows_appx_codex_dir)
+}
+
+// During a Store handoff an incomplete installation and an older version
+// can coexist. Prefer the registered package over a staged, higher version.
+fn windows_store_candidates(
+    mut dirs: Vec<PathBuf>,
+    registered: impl FnOnce() -> Option<PathBuf>,
+) -> Vec<PathBuf> {
+    let needs_registration = dirs.len() != 1 || !is_complete_codex_app_dir(&dirs[0]);
+    dirs.retain(|dir| is_complete_codex_app_dir(dir));
     dirs.sort_by(|left, right| {
         compare_version_parts_desc(
             &windows_apps_codex_version(left),
@@ -9826,6 +9837,13 @@ fn list_windows_apps_codex_dirs() -> Vec<PathBuf> {
         )
         .then_with(|| right.to_string_lossy().cmp(&left.to_string_lossy()))
     });
+    if needs_registration {
+        if let Some(active) = registered().filter(|dir| is_complete_codex_app_dir(dir)) {
+            let key = codex_path_identity(&active);
+            dirs.retain(|dir| codex_path_identity(dir) != key);
+            dirs.insert(0, active);
+        }
+    }
     dirs
 }
 
@@ -9876,6 +9894,15 @@ fn codex_app_dir_launch_priority(app_dir: &Path) -> u8 {
     codex_launch_path_priority(&codex_direct_launch_exe_path(app_dir))
 }
 
+fn order_codex_launch_candidates(candidates: &mut [PathBuf]) {
+    // Keep the registered Store package first even when a staged package
+    // already contains the renamed executable.
+    candidates.sort_by_key(|path| {
+        if is_windows_apps_codex_dir(path) { (0, 0) }
+        else { (1, codex_app_dir_launch_priority(path)) }
+    });
+}
+
 fn list_shortcut_codex_app_dirs() -> Vec<PathBuf> {
     let mut targets = codex_shortcut_paths()
         .iter()
@@ -9904,16 +9931,7 @@ fn choose_patchable_codex_app_dir(preferred: Vec<PathBuf>) -> Option<PathBuf> {
         candidates.push(home_dir().join("Applications").join("Codex.app"));
     }
 
-    candidates.sort_by_key(|path| {
-        (
-            if is_windows_apps_codex_dir(path) {
-                0
-            } else {
-                1
-            },
-            codex_app_dir_launch_priority(path),
-        )
-    });
+    order_codex_launch_candidates(&mut candidates);
 
     let mut seen = HashSet::new();
     candidates
@@ -9955,16 +9973,7 @@ fn choose_auto_launchable_codex_app_dir(preferred: Vec<PathBuf>) -> Option<PathB
         candidates.push(home_dir().join("Applications").join("Codex.app"));
     }
 
-    candidates.sort_by_key(|path| {
-        (
-            if is_windows_apps_codex_dir(path) {
-                0
-            } else {
-                1
-            },
-            codex_app_dir_launch_priority(path),
-        )
-    });
+    order_codex_launch_candidates(&mut candidates);
 
     let mut seen = HashSet::new();
     candidates
@@ -9985,8 +9994,7 @@ fn choose_runtime_enhancement_codex_app_dir(preferred: Vec<PathBuf>) -> Option<P
     }
 
     // Keep runtime enhancements on the same official-first discovery path as a
-    // normal launch. The packaged launcher verifies CDP and retries the official
-    // executable directly if Windows activation drops Chromium arguments.
+    // normal launch. Connection verification happens in the background.
     choose_auto_launchable_codex_app_dir(preferred)
 }
 
@@ -10381,7 +10389,7 @@ fn prepare_codex_model_picker_app(
         .iter()
         .find(|path| is_windows_apps_codex_dir(path) && is_complete_codex_app_dir(path))
         .cloned()
-        .or_else(registered_windows_appx_codex_dir)
+        .or_else(|| registered_windows_appx_codex_dir().filter(|dir| is_complete_codex_app_dir(dir)))
         .or_else(|| list_windows_apps_codex_dirs().into_iter().next())
         .or_else(|| choose_launchable_codex_app_dir(preferred))
         .or_else(|| is_complete_codex_app_dir(&target).then(|| target.clone()))
@@ -12949,7 +12957,7 @@ fn codex_plugin_cdp_script(
   }
 
   async function installThemeRuntime(theme) {
-    const runtimeVersion = 4;
+    const runtimeVersion = 5;
     const applyEpoch = (Number(window.__gaogeCodexThemeApplyEpoch) || 0) + 1;
     window.__gaogeCodexThemeApplyEpoch = applyEpoch;
     const superseded = () => window.__gaogeCodexThemeApplyEpoch !== applyEpoch;
@@ -13399,7 +13407,7 @@ fn codex_plugin_cdp_script(
         color: ${accent};
         text-decoration-color: ${secondary};
       }
-      /* Codex 26.1103/26.1120 semantic surfaces. These rules only paint surfaces: native
+      /* Codex 26.1103 through 26.1218 semantic surfaces. These rules only paint surfaces: native
          flex/grid sizing, positioning, portal layers and input events stay native. */
       :root[data-gaoge-codex-theme="${id}"][data-gaoge-codex-theme-runtime="wallpaper"] {
         --color-surface: ${surface} !important;
@@ -13415,10 +13423,20 @@ fn codex_plugin_cdp_script(
       :root[data-gaoge-codex-theme="${id}"][data-gaoge-codex-theme-runtime="wallpaper"] :is(
         [data-app-shell-frame], [data-app-shell-page-surface="true"], [data-app-shell-main-surface],
         [data-app-shell-surface-backing],
+        [data-app-shell-frame] [data-app-shell-fade][aria-hidden="true"],
+        [data-app-shell-frame] .pointer-events-none.text-surface[class*="--app-shell-content-fade"],
+        [data-app-shell-frame] [data-app-shell-focus-area="right-panel"],
+        [data-app-shell-frame] [data-app-shell-focus-area="right-panel"] [data-dot-sidebar],
+        [data-app-shell-main-surface] .thread-scroll-container [data-thread-scroll-footer] > .pointer-events-none[aria-hidden="true"].bg-surface,
+        [data-app-shell-main-surface] .thread-scroll-container [aria-hidden="true"][class*="clearance-"] > .pointer-events-none[aria-hidden="true"].from-surface,
         [data-app-shell-main-surface] .bg-surface:has([data-composer-layout]),
         [data-app-shell-main-surface] .bg-token-main-surface-primary:has([data-composer-layout]),
         [data-app-shell-main-surface] .thread-scroll-container .background-uNUrfY[aria-hidden="true"]
-      ) {
+      ),
+      /* The 26.1218 backing paints its own ::before, leaving the parent's
+         computed background transparent. Keep the native ::after border. */
+      :root[data-gaoge-codex-theme="${id}"][data-gaoge-codex-theme-runtime="wallpaper"]
+        [data-app-shell-surface-backing]::before {
         background-color: transparent !important; background-image: none !important;
         backdrop-filter: none !important; -webkit-backdrop-filter: none !important;
       }
@@ -13462,7 +13480,7 @@ fn codex_plugin_cdp_script(
         --composer-layout-surface-backdrop-filter: blur(${panelBlur}px) !important;
       }
       :root[data-gaoge-codex-theme="${id}"][data-gaoge-codex-theme-runtime="wallpaper"] :is(
-        .Tooltip-FE0nMY, .Tooltip-p2sGuF, .Tooltip-vqhien, [data-radix-tooltip-content],
+        .Tooltip-FE0nMY, .Tooltip-p2sGuF, .Tooltip-vqhien, .Tooltip-QFtnx6, [data-radix-tooltip-content],
         [data-sonner-toast][data-styled="true"], [data-sonner-toast] [role="alert"],
         [data-sonner-toast] .alert-ZnLiYv,
         [data-image-preview-composer] [data-composer-layout],
@@ -14778,17 +14796,18 @@ fn codex_plugin_cdp_script(
     const wallpaperSurfacesReady = () => {
       if (runtimeMode !== "wallpaper") return true;
       if (!document.body || !getComputedStyle(document.body).backgroundImage.includes(backgroundUrl)) return false;
-      // These are the reviewed full-window surfaces, including 26.1120's
-      // backing sibling of main. Dialogs and local glass panels remain opaque.
+      const clearPaint = paint => paint.backgroundColor === "rgba(0, 0, 0, 0)"
+        && paint.backgroundImage === "none"
+        && paint.filter === "none" && paint.backdropFilter === "none";
       return Array.from(document.querySelectorAll(
         "#root, [data-app-shell-frame], [data-app-shell-page-surface=\"true\"], " +
         "[data-app-shell-main-surface], [data-app-shell-surface-backing]"
       )).every(node => {
         if (!node.getClientRects().length) return true;
-        const paint = getComputedStyle(node);
-        return paint.backgroundColor === "rgba(0, 0, 0, 0)"
-          && paint.backgroundImage === "none"
-          && paint.filter === "none" && paint.backdropFilter === "none";
+        if (!clearPaint(getComputedStyle(node))) return false;
+        if (!node.hasAttribute("data-app-shell-surface-backing")) return true;
+        const backing = getComputedStyle(node, "::before");
+        return backing.content === "none" || backing.display === "none" || clearPaint(backing);
       });
     };
     runtime.status = () => {
@@ -14824,18 +14843,22 @@ fn codex_plugin_cdp_script(
       image.onload = () => finish(true); image.onerror = () => finish(false);
       image.src = backgroundUrl;
     });
-    return runtime.status();
+    const outcome = runtime.status();
+    // An unreadable image must not leave a theme with no wallpaper active.
+    // A late decoder failure must never undo a newer theme.
+    if (!backgroundLoaded && !superseded() && window.__gaogeCodexThemeRuntime === runtime) cleanup();
+    return outcome;
   }
 
   // The controller remains available after restoring the native appearance, so
   // the desktop host can apply only a theme without reinjecting other features.
   window.__gaogeCodexThemeController = {
-    version: 4,
+    version: 5,
     apply: installThemeRuntime,
     status() {
       const runtime = window.__gaogeCodexThemeRuntime;
       if (runtime?.status) return runtime.status();
-      if (runtime) return { version: 4, enabled: true, applied: false, ready: false,
+      if (runtime) return { version: 5, enabled: true, applied: false, ready: false,
         id: runtime.id || "", themeVersion: runtime.themeVersion || "", signature: runtime.signature || "",
         reason: "theme-initializing", error: runtime.error || "" };
       const clean = !!document.documentElement && !!document.body
@@ -14847,7 +14870,7 @@ fn codex_plugin_cdp_script(
         && !document.documentElement.dataset.gaogeCodexThemeRuntime
         && !document.documentElement.classList.contains("gaoge-codex-theme-active")
         && !document.documentElement.classList.contains("codex-dream-skin");
-      return { version: 4, enabled: false, applied: clean, ready: clean, id: "",
+      return { version: 5, enabled: false, applied: clean, ready: clean, id: "",
         themeVersion: "", signature: "", error: clean ? "" : "theme-cleanup-incomplete" };
     },
   };
@@ -15273,6 +15296,18 @@ fn codex_plugin_cdp_script(
   try {
     pasteFixResult = installCodexPasteRuntime().status();
   } catch (_) { /* Preserve the native clipboard path if installation fails. */ }
+  // Start locale discovery before awaiting any model, quota or theme modules.
+  let localeResult = { enabled: window.__GAOGE_CODEX_LOCALE_CONFIG__?.enabled === true, ready: false, needsRestart: true };
+  try {
+    const localeRuntime = installCodexLocaleRuntime({
+      ...window.__GAOGE_CODEX_LOCALE_CONFIG__,
+      loadModule: loadCodexAppModule,
+      assetUrl: codexAppAssetUrl,
+    });
+    localeResult = localeRuntime.status();
+  } catch (error) {
+    localeResult.error = runtimeErrorMessage(error);
+  }
   // Install the plugin monitor independently. Native discovery is asynchronous
   // and must not block quota, paste, themes, or the shared CDP response.
   let pluginRuntime = null;
@@ -15361,17 +15396,6 @@ fn codex_plugin_cdp_script(
     modelTransitionGuardResult.enabled = true;
     modelTransitionGuardResult.ready = false;
     modelTransitionGuardResult.error = runtimeErrorMessage(error);
-  }
-  let localeResult = { enabled: window.__GAOGE_CODEX_LOCALE_CONFIG__?.enabled === true, ready: false, needsRestart: true };
-  try {
-    const localeRuntime = installCodexLocaleRuntime({
-      ...window.__GAOGE_CODEX_LOCALE_CONFIG__,
-      loadModule: loadCodexAppModule,
-      assetUrl: codexAppAssetUrl,
-    });
-    localeResult = localeRuntime.status();
-  } catch (error) {
-    localeResult.error = runtimeErrorMessage(error);
   }
   let themeResult;
   try {
@@ -15491,6 +15515,7 @@ fn codex_plugin_cdp_script(
 fn query_cdp_targets(debug_port: u16) -> Result<Vec<CdpTarget>, String> {
     let client = reqwest::blocking::Client::builder()
         .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_millis(CODEX_PLUGIN_CDP_REQUEST_TIMEOUT_MS))
         .build()
         .map_err(|error| format!("创建 CDP 客户端失败：{error}"))?;
@@ -15499,11 +15524,21 @@ fn query_cdp_targets(debug_port: u16) -> Result<Vec<CdpTarget>, String> {
         format!("http://[::1]:{debug_port}/json"),
     ];
     let mut errors = Vec::new();
+    let mut pending = None;
     for url in urls {
         match client.get(&url).send() {
             Ok(response) => match response.error_for_status() {
                 Ok(ok) => match ok.json::<Vec<CdpTarget>>() {
-                    Ok(targets) => return Ok(targets),
+                    Ok(mut targets) => {
+                        targets.retain(|target| target.web_socket_debugger_url.as_deref()
+                            .is_some_and(|address| codex_connection::page_socket(address, debug_port)));
+                        if targets.iter().any(|target| target.target_type == "page"
+                            && codex_connection::is_main_document(&target.url)) {
+                            return Ok(targets);
+                        }
+                        // A prewarmed page on IPv4 must not hide a live IPv6 main window.
+                        pending.get_or_insert(targets);
+                    }
                     Err(error) => errors.push(format!("{url}: {error}")),
                 },
                 Err(error) => errors.push(format!("{url}: {error}")),
@@ -15511,6 +15546,7 @@ fn query_cdp_targets(debug_port: u16) -> Result<Vec<CdpTarget>, String> {
             Err(error) => errors.push(format!("{url}: {error}")),
         }
     }
+    if let Some(targets) = pending { return Ok(targets); }
     Err(format!(
         "无法读取 Codex CDP 页面列表：{}",
         errors.join("; ")
@@ -15518,23 +15554,12 @@ fn query_cdp_targets(debug_port: u16) -> Result<Vec<CdpTarget>, String> {
 }
 
 fn cdp_page_target_priority(target: &CdpTarget) -> u8 {
-    let url = target.url.to_lowercase();
-    let haystack = format!("{} {}", target.title, target.url).to_lowercase();
-    let auxiliary_page = url.contains("initialroute=%2favatar-overlay")
-        || url.contains("initialroute=/avatar-overlay")
-        || url.contains("/avatar-overlay");
-    if url == "app://-/index.html" {
+    if target.url.eq_ignore_ascii_case("app://-/index.html") {
         0
-    } else if url.starts_with("app://-/index.html") && !auxiliary_page {
+    } else if codex_connection::is_main_document(&target.url) {
         1
-    } else if !auxiliary_page
-        && (haystack.contains("codex")
-            || haystack.contains("localhost")
-            || haystack.contains("file://"))
-    {
-        2
     } else {
-        3
+        u8::MAX
     }
 }
 
@@ -15543,6 +15568,7 @@ fn pick_cdp_page_target(targets: Vec<CdpTarget>) -> Result<CdpTarget, String> {
         .into_iter()
         .filter(|target| {
             target.target_type == "page"
+                && cdp_page_target_priority(target) <= 1
                 && !target
                     .web_socket_debugger_url
                     .as_deref()
@@ -15860,7 +15886,18 @@ struct CodexBridgeReplyTarget {
 struct CodexSessionDeleteBridgeTarget {
     generation: u64,
     websocket_url: String,
+    instance: String,
     probes: mpsc::Sender<mpsc::SyncSender<Result<(), String>>>,
+}
+
+// A renderer can retain its old JavaScript wrappers after the socket worker
+// exits. Only the current worker for this exact main window owns the bridge.
+fn codex_bridge_instance(websocket_url: &str) -> Option<String> {
+    let target = CODEX_SESSION_DELETE_BRIDGE_TARGET.lock().ok()?;
+    let active = target.as_ref()?;
+    (active.websocket_url == websocket_url
+        && active.generation == CODEX_SESSION_DELETE_BRIDGE_GENERATION.load(Ordering::SeqCst))
+        .then(|| active.instance.clone())
 }
 
 fn send_codex_session_delete_bridge_reply(
@@ -15902,22 +15939,22 @@ fn invalidate_codex_session_delete_bridge(generation: u64) {
 fn run_codex_session_delete_bridge(
     websocket_url: &str,
     binding_token: &str,
+    instance: &str,
     generation: u64,
     ready_sender: &mpsc::SyncSender<Result<(), String>>,
     probes: mpsc::Receiver<mpsc::SyncSender<Result<(), String>>>,
 ) -> Result<(), String> {
     let active = || CODEX_SESSION_DELETE_BRIDGE_GENERATION.load(Ordering::SeqCst) == generation;
-    let instance = random_session_helper_token();
     let mut cdp = codex_runtime_bridge::Cdp::connect(websocket_url)?;
     cdp.initialize(&active)?;
-    cdp.wait_until_installed(binding_token, &instance, &active)?;
+    cdp.wait_until_installed(binding_token, instance, &active)?;
     let _ = ready_sender.send(Ok(()));
 
     let mut balance_requests = codex_bridge_balance::BridgeRequests::default();
     let mut balance_context = None;
     while active() {
         for probe in probes.try_iter() {
-            let result = cdp.wait_until_installed(binding_token, &instance, &active);
+            let result = cdp.wait_until_installed(binding_token, instance, &active);
             let failed = result.is_err();
             let _ = probe.send(result);
             if failed { return Err("本地桥接健康检查失败。".to_string()); }
@@ -15927,7 +15964,7 @@ fn run_codex_session_delete_bridge(
             // so old balance replies cannot enter a replacement document.
             balance_requests = codex_bridge_balance::BridgeRequests::default();
             balance_context = None;
-            if !cdp.ensure_installed(binding_token, &instance, &active)? {
+            if !cdp.ensure_installed(binding_token, instance, &active)? {
                 cdp.poll_event()?;
                 continue;
             }
@@ -16014,9 +16051,10 @@ fn ensure_codex_session_delete_bridge(websocket_url: &str) -> Result<(), String>
 
     let generation = CODEX_SESSION_DELETE_BRIDGE_GENERATION.fetch_add(1, Ordering::SeqCst) + 1;
     let (probe_sender, probe_receiver) = mpsc::channel();
+    let instance = random_session_helper_token();
     *CODEX_SESSION_DELETE_BRIDGE_TARGET.lock()
         .map_err(|_| "本地桥接状态锁失败。".to_string())? = Some(CodexSessionDeleteBridgeTarget {
-            generation, websocket_url: websocket_url.to_string(), probes: probe_sender,
+            generation, websocket_url: websocket_url.to_string(), instance: instance.clone(), probes: probe_sender,
         });
     let websocket_url = websocket_url.to_string();
     let binding_token = random_session_helper_token();
@@ -16024,7 +16062,7 @@ fn ensure_codex_session_delete_bridge(websocket_url: &str) -> Result<(), String>
     if thread::Builder::new().name("gaoge-codex-session-delete-bridge".to_string())
         .spawn(move || {
             let result = run_codex_session_delete_bridge(
-                &websocket_url, &binding_token, generation, &ready_sender, probe_receiver,
+                &websocket_url, &binding_token, &instance, generation, &ready_sender, probe_receiver,
             );
             if let Err(error) = result { let _ = ready_sender.try_send(Err(error)); }
             clear_codex_session_delete_bridge_target(generation);
@@ -16044,15 +16082,8 @@ fn stop_codex_session_delete_bridge() {
 fn cdp_evaluate_script(websocket_url: &str, script: &str) -> Result<Value, String> {
     let parsed = url::Url::parse(websocket_url)
         .map_err(|error| format!("CDP WebSocket 地址无效：{error}"))?;
-    if parsed.scheme() != "ws" {
-        return Err("CDP WebSocket 只允许本机 ws 连接。".to_string());
-    }
-    let host = parsed
-        .host_str()
-        .ok_or_else(|| "CDP WebSocket 缺少主机地址。".to_string())?;
-    if !matches!(host, "127.0.0.1" | "::1" | "localhost") {
-        return Err("CDP WebSocket 必须使用本机回环地址。".to_string());
-    }
+    let host = codex_connection::loopback_host(&parsed)
+        .ok_or_else(|| "CDP WebSocket 必须使用本机回环地址。".to_string())?;
     let port = parsed
         .port_or_known_default()
         .ok_or_else(|| "CDP WebSocket 缺少端口。".to_string())?;
@@ -16062,7 +16093,7 @@ fn cdp_evaluate_script(websocket_url: &str, script: &str) -> Result<Value, Strin
         .map_err(|error| format!("解析 Codex CDP 地址失败：{error}"))?;
     let mut last_error = None;
     let mut stream = None;
-    for address in addresses {
+    for address in addresses.filter(|address| address.ip().is_loopback()) {
         match TcpStream::connect_timeout(&address, timeout) {
             Ok(connected) => {
                 stream = Some(connected);
@@ -16115,6 +16146,10 @@ fn cdp_evaluate_script(websocket_url: &str, script: &str) -> Result<Value, Strin
         if let Some(error) = value.get("error") {
             return Err(format!("Codex CDP 注入返回错误：{error}"));
         }
+        if value["result"]["exceptionDetails"].is_object() {
+            // Exception payloads may contain application state. Do not log them.
+            return Err("Codex 页面脚本执行失败，等待界面重新就绪。".to_string());
+        }
         return Ok(value
             .get("result")
             .and_then(|result| result.get("result"))
@@ -16130,19 +16165,21 @@ fn cdp_runtime_revision_matches(
     plugin_enabled: bool,
     session_delete_enabled: bool,
     aggregate_model_picker_enabled: bool,
-    theme_id: Option<&str>,
+    theme_payload: Option<&codex_themes::CodexThemeRuntimePayload>,
     last_fuel_log: &mut Option<Value>,
 ) -> Result<bool, String> {
     let bridge_ready = codex_session_delete_bridge_ready_script();
+    let Some(instance) = codex_bridge_instance(websocket_url) else { return Ok(false); };
+    let owner = serde_json::to_string(&instance).map_err(|error| error.to_string())?;
     let expected = serde_json::to_string(&codex_runtime_revision_token(revision))
         .unwrap_or_else(|_| "\"\"".to_string());
+    let theme_id = theme_payload.map(|theme| theme.id.as_str());
     let theme_id =
         serde_json::to_string(theme_id.unwrap_or_default()).unwrap_or_else(|_| "\"\"".to_string());
     let script = format!(
         "(() => String(window.__GAOGE_RUNTIME_REVISION__ || \"\") === {expected} && (window.__GAOGE_PLUGIN_ENHANCEMENTS_ENABLED__ === true) === {plugin_enabled} && (window.__GAOGE_SESSION_DELETE_ENABLED__ === true) === {session_delete_enabled} && (window.__gaogeCodexPluginRuntime?.version === {CODEX_PLUGIN_RUNTIME_VERSION} && !window.__gaogeCodexPluginRuntime?.disposed && window.__gaogeCodexPluginRuntime?.status?.()?.enabled === {plugin_enabled}) && (!{session_delete_enabled} || window.__GAOGE_SESSION_DELETE_RUNTIME_READY__ === true) && (!{aggregate_model_picker_enabled} || (window.__GAOGE_AGGREGATE_MODEL_PICKER_READY__ === true && window.__gaogeAggregateModelPickerRuntime?.enabled === true && window.__gaogeAggregateModelPickerRuntime?.disposed !== true && window.__gaogeAggregateModelPickerRuntime?.status?.()?.ready === true)) && window.__GAOGE_ACCOUNT_BALANCE_RUNTIME_READY__ === true && {bridge_ready} && String(document.documentElement?.dataset?.gaogeCodexTheme || \"\") === {theme_id} && ({theme_id} === \"\" || window.__GAOGE_THEME_RUNTIME_READY__ === true))()"
     );
-    let theme_payload = codex_themes::active_theme_runtime_payload().ok().flatten();
-    let theme_signature = serde_json::to_string(&theme_payload.as_ref().map(|theme| theme.signature.as_str()).unwrap_or_default())
+    let theme_signature = serde_json::to_string(&theme_payload.map(|theme| theme.signature.as_str()).unwrap_or_default())
         .unwrap_or_else(|_| "\"\"".to_string());
     let theme_version = codex_theme_status::RUNTIME_VERSION;
     let script = format!("({script}) && (() => {{ const c = window.__gaogeCodexThemeController; if (c?.version !== {theme_version}) return false; const s = c.status?.(); return s?.version === {theme_version} && s.ready === true && s.applied === true && !s.error && s.id === {theme_id} && s.enabled === ({theme_id} !== \"\") && ({theme_id} === \"\" || s.signature === {theme_signature}); }})()");
@@ -16161,10 +16198,15 @@ fn cdp_runtime_revision_matches(
     let script = format!(
         "({{locale: (window.__gaogeCodexLocaleRuntime?.ensure?.(), window.__gaogeCodexLocaleRuntime?.status?.() || null), matches: Boolean({script}), runtimeRevision: String(window.__GAOGE_RUNTIME_REVISION__ || \"\"), apiMode: window.__gaogeCodexApiModeRuntime?.status?.() || null, ultra: window.__gaogeCodexUltraRuntime?.status?.() || null, fuel: (() => {{ const r = window.__gaogeCodexFuelRuntime; return {{fuelRuntimePresent: !!r && !r.disposed, fuelRuntimeVersion: r?.version || 0, fuelRuntimeEnabled: r?.enabled === true, fuelRuntimeReady: r?.ready === true, fuelRuntimeError: r?.error || \"\", fuelRuntimeUsageCache: r?.usageCache || null, fuelRuntimeHealth: r?.health || null}}; }})()}})"
     );
+    let script = format!("window.__gaogeSessionDeleteBridgeRuntime?.instance === {owner} ? ({script}) : null");
     cdp_evaluate_script(websocket_url, &script).map_err(|error| {
         codex_ultra_runtime::disconnected();
         error
     }).map(|value| {
+        if value.is_null() || revision != current_codex_runtime_revision()
+            || codex_bridge_instance(websocket_url).as_deref() != Some(instance.as_str()) {
+            return false;
+        }
         log_codex_fuel_cache_status(&value["fuel"], last_fuel_log);
         if value["runtimeRevision"].as_str() == Some(codex_runtime_revision_token(revision).as_str()) {
             codex_ultra_runtime::record(&value["ultra"], revision);
@@ -16205,14 +16247,22 @@ fn launch_codex_with_cdp(app_dir: &Path, debug_port: u16) -> Result<(), String> 
     codex_config_recovery::ensure_launchable()?;
     #[cfg(any(target_os = "windows", target_os = "macos"))]
     let fresh_launch = !codex_app_is_running(app_dir);
-    let exe = codex_exe_path(app_dir);
+    let exe = codex_direct_launch_exe_path(app_dir);
     if !exe.exists() {
         return Err(format!("没有找到 Codex 应用入口：{}", exe.display()));
     }
     let arguments = codex_cdp_arguments(debug_port);
     #[cfg(target_os = "windows")]
     if is_windows_apps_codex_dir(app_dir) {
-        activate_windows_packaged_codex(app_dir, &arguments)?;
+        if let Err(error) = activate_windows_packaged_codex(app_dir, &arguments) {
+            // Activation can report a failure after starting a real window.
+            // Never start a duplicate or terminate a user's active session.
+            if !fresh_launch || confirm_codex_launch_lightweight(app_dir) {
+                return Err(error);
+            }
+            return launch_codex_executable_with_cdp(app_dir, debug_port)
+                .map_err(|retry| format!("{error}。直接启动也失败，{retry}"));
+        }
         if fresh_launch { codex_native_fast_runtime::note_launch(); }
         return Ok(());
     }
@@ -16579,7 +16629,14 @@ fn log_codex_fuel_cache_status(injection: &Value, previous: &mut Option<Value>) 
 
 fn is_transient_codex_cdp_connection_error(error: &str) -> bool {
     let lower = error.trim().to_ascii_lowercase();
-    lower.contains("10061")
+    ["连接本地桥接失败", "本地桥接连接已关闭", "读取本地桥接消息失败", "本地桥接实例已更新",
+     "本地桥接未找到主页面", "本地桥接等待主页面上下文", "本地桥接安装后校验未通过",
+     "发送本地桥接命令失败", "本地桥接心跳失败", "等待界面重新就绪"]
+        .iter().any(|reason| lower.contains(reason))
+        || lower.contains("execution context was destroyed")
+        || lower.contains("cannot find context")
+        || lower.contains("inspected target navigated")
+        || lower.contains("10061")
         || lower.contains("10060")
         || lower.contains("10054")
         || lower.contains("connection reset")
@@ -16629,23 +16686,34 @@ impl CodexRuntimeWarningThrottle {
     }
 }
 
+fn wake_codex_runtime_watcher() {
+    if let Ok(active) = CODEX_RUNTIME_WATCHER.lock() {
+        if let Some(worker) = active.as_ref() { worker.unpark(); }
+    }
+}
+
 fn start_codex_runtime_watcher() {
     if CODEX_RUNTIME_WATCHER_STARTED.swap(true, Ordering::SeqCst) {
+        wake_codex_runtime_watcher();
         return;
     }
     let spawned = thread::Builder::new()
         .name("gaoge-codex-runtime-watcher".to_string())
         .spawn(|| {
+            if let Ok(mut active) = CODEX_RUNTIME_WATCHER.lock() {
+                *active = Some(thread::current());
+            }
             let mut retry_delay_ms = CODEX_RUNTIME_ACTIVE_POLL_MS;
             let mut bridge_transient_failures = 0u32;
             let mut injection_transient_failures = 0u32;
             let mut verification_failures = 0u32;
             let mut observed_revision = 0u64;
             let mut last_fuel_log = None;
+            let mut theme_warnings = CodexRuntimeWarningThrottle::default();
             let mut warning_throttle = CodexRuntimeWarningThrottle::default();
             loop {
                 if CODEX_CONFIGURE_ACTIVE.load(Ordering::SeqCst) != 0 {
-                    thread::sleep(Duration::from_millis(CODEX_RUNTIME_ACTIVE_POLL_MS));
+                    thread::park_timeout(Duration::from_millis(CODEX_RUNTIME_ACTIVE_POLL_MS));
                     continue;
                 }
                 if !codex_runtime_enhancements_needed() {
@@ -16656,51 +16724,13 @@ fn start_codex_runtime_watcher() {
                     injection_transient_failures = 0;
                     verification_failures = 0;
                     warning_throttle.reset();
-                    thread::sleep(Duration::from_millis(CODEX_RUNTIME_IDLE_POLL_MS));
+                    thread::park_timeout(Duration::from_millis(CODEX_RUNTIME_IDLE_POLL_MS));
                     continue;
                 }
 
                 let plugin_enabled = codex_plugin_enhancement_enabled();
                 let session_delete_enabled = codex_session_delete_enabled();
                 let aggregate_picker_required = aggregate_model_picker_enabled();
-                let theme_enabled = codex_themes::theme_enabled();
-                let theme_id = theme_enabled.then(codex_themes::active_theme_id).flatten();
-                let debug_port = if session_delete_enabled {
-                    codex_session_delete_debug_port()
-                } else if plugin_enabled {
-                    codex_plugin_debug_port()
-                } else if let Some(theme_debug_port) = codex_themes::theme_debug_port() {
-                    theme_debug_port
-                } else {
-                    codex_runtime_debug_port()
-                };
-                let target = match query_cdp_targets(debug_port).and_then(pick_cdp_page_target) {
-                    Ok(target) => target,
-                    Err(_) => {
-                        invalidate_codex_runtime_injection_state();
-                        codex_ultra_runtime::disconnected();
-                        codex_api_mode::reset();
-                        bridge_transient_failures = 0;
-                        injection_transient_failures = 0;
-                        thread::sleep(Duration::from_millis(retry_delay_ms));
-                        retry_delay_ms =
-                            (retry_delay_ms.saturating_mul(2)).min(CODEX_RUNTIME_RETRY_MAX_MS);
-                        continue;
-                    }
-                };
-                let Some(websocket_url) = target.web_socket_debugger_url.as_deref() else {
-                    invalidate_codex_runtime_injection_state();
-                    codex_ultra_runtime::disconnected();
-                    thread::sleep(Duration::from_millis(retry_delay_ms));
-                    retry_delay_ms = (retry_delay_ms.saturating_mul(2)).min(CODEX_RUNTIME_RETRY_MAX_MS);
-                    continue;
-                };
-                codex_native_fast_runtime::ensure(websocket_url);
-                if codex_ultra_runtime::observe_target(websocket_url, &target.url) {
-                    invalidate_codex_runtime_injection_state();
-                    // Keep existing retry backoff until a live observer succeeds:
-                    // /json may be available while this page still rejects CDP.
-                }
                 let revision = current_codex_runtime_revision();
                 if revision != observed_revision {
                     observed_revision = revision;
@@ -16711,21 +16741,63 @@ fn start_codex_runtime_watcher() {
                     warning_throttle.reset();
                     retry_delay_ms = CODEX_RUNTIME_ACTIVE_POLL_MS;
                 }
-                if codex_runtime_injection_recent(websocket_url, revision) {
+                let debug_port = codex_runtime_debug_port();
+                let target = query_cdp_targets(debug_port).and_then(pick_cdp_page_target);
+                if revision != current_codex_runtime_revision() || debug_port != codex_runtime_debug_port()
+                    || CODEX_CONFIGURE_ACTIVE.load(Ordering::Acquire) != 0 { continue; }
+                let target = match target {
+                    Ok(target) => target,
+                    Err(_) => {
+                        invalidate_codex_runtime_injection_state();
+                        codex_ultra_runtime::disconnected();
+                        codex_native_fast_runtime::disconnected();
+                        codex_api_mode::reset();
+                        bridge_transient_failures = 0;
+                        injection_transient_failures = 0;
+                        thread::park_timeout(Duration::from_millis(retry_delay_ms));
+                        retry_delay_ms =
+                            (retry_delay_ms.saturating_mul(2)).min(CODEX_RUNTIME_RETRY_MAX_MS);
+                        continue;
+                    }
+                };
+                let Some(websocket_url) = target.web_socket_debugger_url.as_deref() else {
+                    invalidate_codex_runtime_injection_state();
+                    codex_ultra_runtime::disconnected();
+                    codex_native_fast_runtime::disconnected();
+                    thread::park_timeout(Duration::from_millis(retry_delay_ms));
+                    retry_delay_ms = (retry_delay_ms.saturating_mul(2)).min(CODEX_RUNTIME_RETRY_MAX_MS);
+                    continue;
+                };
+                codex_native_fast_runtime::ensure(websocket_url);
+                if codex_ultra_runtime::observe_target(websocket_url, &target.url) {
+                    invalidate_codex_runtime_injection_state();
+                    // Keep existing retry backoff until a live observer succeeds:
+                    // /json may be available while this page still rejects CDP.
+                }
+                if codex_runtime_injection_recent(websocket_url, revision)
+                    && codex_bridge_instance(websocket_url).is_some() {
                     bridge_transient_failures = 0;
                     injection_transient_failures = 0;
                     verification_failures = 0;
                     retry_delay_ms = CODEX_RUNTIME_ACTIVE_POLL_MS;
-                    thread::sleep(Duration::from_millis(CODEX_RUNTIME_ACTIVE_POLL_MS));
+                    thread::park_timeout(Duration::from_millis(CODEX_RUNTIME_ACTIVE_POLL_MS));
                     continue;
                 }
+                // A broken theme must not block the native language, plugin,
+                // or model adapters. Retry its payload on the next health check.
+                let theme = codex_themes::active_theme_runtime_payload().unwrap_or_else(|error| {
+                    if theme_warnings.should_log("theme-payload", &error) {
+                        log::warn!("Codex theme unavailable, keeping native appearance: {error}");
+                    }
+                    None
+                });
                 if cdp_runtime_revision_matches(
                     websocket_url,
                     revision,
                     plugin_enabled,
                     session_delete_enabled,
                     aggregate_picker_required,
-                    theme_id.as_deref(),
+                    theme.as_ref(),
                     &mut last_fuel_log,
                 )
                 .unwrap_or(false)
@@ -16736,7 +16808,7 @@ fn start_codex_runtime_watcher() {
                     verification_failures = 0;
                     warning_throttle.reset();
                     retry_delay_ms = CODEX_RUNTIME_ACTIVE_POLL_MS;
-                    thread::sleep(Duration::from_millis(CODEX_RUNTIME_ACTIVE_POLL_MS));
+                    thread::park_timeout(Duration::from_millis(CODEX_RUNTIME_ACTIVE_POLL_MS));
                     continue;
                 }
 
@@ -16782,7 +16854,7 @@ fn start_codex_runtime_watcher() {
                     } else {
                         (retry_delay_ms.saturating_mul(2)).min(CODEX_RUNTIME_RETRY_MAX_MS)
                     };
-                    thread::sleep(Duration::from_millis(retry_delay_ms));
+                    thread::park_timeout(Duration::from_millis(retry_delay_ms));
                     continue;
                 }
                 let session_delete_runtime_enabled = session_delete_enabled && bridge_ready;
@@ -16799,22 +16871,6 @@ fn start_codex_runtime_watcher() {
                 } else {
                     None
                 };
-                let theme = if theme_enabled {
-                    match codex_themes::active_theme_runtime_payload() {
-                        Ok(payload) => payload,
-                        Err(error) => {
-                            invalidate_codex_runtime_injection_state();
-                            if warning_throttle.should_log("theme-payload", &error) {
-                                log::warn!("Codex theme runtime payload entered slow retry: {error}");
-                            }
-                            retry_delay_ms = CODEX_RUNTIME_PERMANENT_RETRY_MS;
-                            thread::sleep(Duration::from_millis(retry_delay_ms));
-                            continue;
-                        }
-                    }
-                } else {
-                    None
-                };
                 let script = codex_plugin_cdp_script(
                     &app_version,
                     helper.as_ref(),
@@ -16822,7 +16878,11 @@ fn start_codex_runtime_watcher() {
                     session_delete_runtime_enabled,
                     theme.as_ref(),
                 );
+                if revision != current_codex_runtime_revision() || debug_port != codex_runtime_debug_port()
+                    || CODEX_CONFIGURE_ACTIVE.load(Ordering::Acquire) != 0 { continue; }
                 let injection_result = cdp_evaluate_script(websocket_url, &script);
+                if revision != current_codex_runtime_revision() || debug_port != codex_runtime_debug_port()
+                    || CODEX_CONFIGURE_ACTIVE.load(Ordering::Acquire) != 0 { continue; }
                 if let Ok(injection) = &injection_result {
                     log_codex_fuel_cache_status(injection, &mut last_fuel_log);
                     if injection["runtimeRevision"].as_str() == Some(codex_runtime_revision_token(revision).as_str()) {
@@ -16839,7 +16899,7 @@ fn start_codex_runtime_watcher() {
                             revision,
                             plugin_enabled,
                             session_delete_enabled,
-                            theme_enabled,
+                            theme.is_some(),
                             theme.as_ref(),
                         ) =>
                     {
@@ -16894,7 +16954,7 @@ fn start_codex_runtime_watcher() {
                         };
                     }
                 }
-                thread::sleep(Duration::from_millis(retry_delay_ms));
+                thread::park_timeout(Duration::from_millis(retry_delay_ms));
             }
         });
     if spawned.is_err() {
@@ -32273,6 +32333,7 @@ fn codex_background_runtime_launch_result(
         object.insert("launchQueued".to_string(), Value::Bool(!launch_confirmed));
         object.insert("needsRestart".to_string(), Value::Bool(false));
         object.insert("background".to_string(), Value::Bool(true));
+        object.insert("ready".to_string(), Value::Bool(false));
         object.insert("runtimePending".to_string(), Value::Bool(true));
     }
     result
@@ -32297,9 +32358,7 @@ fn launch_prepared_codex_with_target(
     }
     // Every launch path (including aggregate login) starts a fresh verification
     // generation. A previous process must not validate the newly launched one.
-    codex_ultra_runtime::reset();
-    codex_native_fast_runtime::reset();
-    codex_api_mode::reset();
+    bump_codex_runtime_revision();
     let aggregate_picker_requested = aggregate_model_picker_enabled();
     let model_transition_guard_requested = codex_model_transition_guard_required(&codex_fuel_runtime_state());
     let api_coding_mode_requested = codex_api_coding_mode_enabled();
@@ -32307,6 +32366,7 @@ fn launch_prepared_codex_with_target(
         || preparation.session_delete_requested
         || preparation.theme_requested
         || aggregate_picker_requested
+        || codex_chinese_locale_enabled()
         || model_transition_guard_requested
         || api_coding_mode_requested
         || codex_account_balance_enabled()
@@ -32419,6 +32479,7 @@ fn launch_prepared_codex_with_target(
             // a long Runtime.evaluate promise. The watcher discovers the page,
             // starts the local bridge, and verifies injection after this command
             // has returned to the UI.
+            codex_connection::remember_port(debug_port);
             start_codex_runtime_watcher();
             let launch_confirmed = confirm_codex_launch_lightweight(&app_dir);
             codex_background_runtime_launch_result(
@@ -32434,6 +32495,7 @@ fn launch_prepared_codex_with_target(
             // error after the official client has already started. Preserve the
             // requested features and let the watcher probe the selected port.
             log::warn!("Codex CDP launch reported an error after startup; background retry scheduled: {error}");
+            codex_connection::remember_port(debug_port);
             start_codex_runtime_watcher();
             codex_background_runtime_launch_result(
                 &preparation,
@@ -33484,6 +33546,11 @@ async fn gaoge_get_codex_ultra_status() -> Result<Value, String> {
 }
 
 #[tauri::command]
+async fn gaoge_get_codex_connection_status() -> Result<Value, String> {
+    run_blocking_task(|| Ok(codex_connection::status())).await
+}
+
+#[tauri::command]
 async fn gaoge_get_codex_native_fast_status() -> Result<Value, String> {
     run_blocking_task(|| Ok(codex_native_fast_runtime::status())).await
 }
@@ -34526,10 +34593,15 @@ fn gaoge_set_codex_plugins_inner_v2(app: AppHandle, request: Value) -> Result<Va
 }
 
 fn codex_plugin_active_debug_port() -> u16 {
+    codex_runtime_debug_port()
+}
+
+fn restored_codex_debug_port() -> u16 {
+    if let Some(port) = codex_connection::saved_port() { return port; }
     if codex_session_delete_enabled() { codex_session_delete_debug_port() }
     else if codex_plugin_enhancement_enabled() { codex_plugin_debug_port() }
     else if let Some(port) = codex_themes::theme_debug_port() { port }
-    else { codex_runtime_debug_port() }
+    else { CODEX_PLUGIN_CDP_DEBUG_PORT }
 }
 
 #[tauri::command]
@@ -34706,7 +34778,7 @@ fn codex_session_delete_runtime_status(debug_port: u16) -> Value {
 
 fn gaoge_get_codex_session_delete_status_inner() -> Value {
     let enabled = codex_session_delete_enabled();
-    let debug_port = codex_session_delete_debug_port();
+    let debug_port = codex_runtime_debug_port();
     let mut status = if enabled {
         codex_session_delete_runtime_status(debug_port)
     } else {
@@ -34742,7 +34814,7 @@ fn gaoge_set_codex_session_delete_inner(request: Value) -> Result<Value, String>
     let plugin_enhancements_enabled = codex_fuel_pack_active() || codex_plugins_enabled_anywhere();
 
     if !enabled {
-        let debug_port = codex_session_delete_debug_port();
+        let debug_port = codex_runtime_debug_port();
         stop_codex_session_delete_bridge();
         set_codex_session_delete_enabled(false, None)?;
         let mut runtime_removed = false;
@@ -34961,7 +35033,12 @@ fn codex_language_response(enabled: bool, runtime: Value) -> Value {
         && runtime.get("enabled").and_then(Value::as_bool) == Some(enabled);
     let needs_restart = !matches || !json_bool(&runtime, "ready") || json_bool(&runtime, "needsRestart");
     let applied = matches && json_bool(&runtime, "ready") && !needs_restart;
-    let message = if enabled {
+    let unsupported = matches && codex_connection::locale_state(&runtime) == "unsupported";
+    let message = if unsupported {
+        "已保存中文设置，当前版本的语言接口未匹配，请检查高阁更新。"
+    } else if runtime.is_null() && enabled {
+        "已保存中文设置，请从高阁点击「重启 ChatGPT」连接主窗口。"
+    } else if enabled {
         if applied { "已开启强制中文。" } else { "已开启强制中文，重启 Codex 后生效。" }
     } else if needs_restart {
         "已关闭强制中文，重启 Codex 后生效。"
@@ -34969,7 +35046,8 @@ fn codex_language_response(enabled: bool, runtime: Value) -> Value {
         "已关闭强制中文。"
     };
     json!({ "enabled": enabled, "language": CODEX_FORCED_LANGUAGE, "applied": applied,
-        "needsRestart": needs_restart, "message": message, "runtime": runtime,
+        "needsRestart": needs_restart && !unsupported, "message": message, "runtime": runtime,
+        "unsupported": unsupported,
         "codexClosed": false, "warnings": [] })
 }
 
@@ -52231,6 +52309,12 @@ source = "remote:official"
     #[test]
     fn codex_cdp_startup_connection_failures_are_treated_as_transient() {
         for error in [
+            "本地桥接未找到主页面。",
+            "本地桥接等待主页面上下文。",
+            "本地桥接连接已关闭。",
+            "读取本地桥接消息失败。",
+            "本地桥接安装后校验未通过。",
+            "Execution context was destroyed.",
             "由于目标计算机积极拒绝，无法连接。 (os error 10061)",
             "连接尝试失败，因为连接方在一段时间后没有正确答复。 (os error 10060)",
             "读取 Codex CDP 注入结果失败：A connection attempt failed because the connected party did not properly respond after a period of time. (os error 10060)",
@@ -52863,6 +52947,31 @@ source = "remote:official"
 
     #[cfg(target_os = "windows")]
     #[test]
+    fn windows_store_candidates_recover_from_interrupted_upgrade() {
+        let root = tempfile::tempdir().unwrap();
+        let package = |version: &str| {
+            let path = root.path().join("WindowsApps")
+                .join(format!("OpenAI.Codex_{version}_x64__2p2nqsd0c76g0")).join("app");
+            fs::create_dir_all(path.join("resources")).unwrap();
+            fs::write(path.join("ChatGPT.exe"), b"exe").unwrap();
+            fs::write(path.join("resources/app.asar"), b"asar").unwrap();
+            path
+        };
+        let active = package("26.1218.6710.0");
+        let staged = package("26.1220.1000.0");
+        let missing = root.path().join("removed");
+        assert_eq!(windows_store_candidates(vec![missing.clone()], || Some(active.clone())), vec![active.clone()]);
+        fs::rename(active.join("ChatGPT.exe"), active.join("Codex.exe")).unwrap();
+        let mut both = windows_store_candidates(vec![staged.clone(), active.clone()], || Some(active.clone()));
+        order_codex_launch_candidates(&mut both);
+        assert_eq!(both, vec![active.clone(), staged.clone()]);
+        assert_eq!(windows_store_candidates(vec![missing.clone(), staged.clone()], || Some(missing)),
+            vec![staged]);
+        assert_eq!(windows_store_candidates(vec![active.clone()], || panic!("unnecessary registration query")), vec![active]);
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
     fn automatic_and_runtime_relaunches_preserve_the_running_client() {
         with_temp_user_home("codex-running-client-first-launch", |root| {
             let previous_install_override = CODEX_INSTALL_DIR_OVERRIDE
@@ -53304,6 +53413,7 @@ pub fn run() {
                 });
             set_codex_install_dir_override(load_codex_install_dir_override());
             let _ = remove_gaoge_managed_codex_shortcuts();
+            set_codex_runtime_debug_port(restored_codex_debug_port());
             if codex_runtime_enhancements_needed() {
                 start_codex_runtime_watcher();
             }
@@ -53401,6 +53511,7 @@ pub fn run() {
             gaoge_get_codex_launch_target,
             gaoge_get_codex_ultra_status,
             gaoge_get_codex_native_fast_status,
+            gaoge_get_codex_connection_status,
             gaoge_get_codex_api_mode_status,
             gaoge_set_codex_launch_target,
             gaoge_reset_codex_launch_target,

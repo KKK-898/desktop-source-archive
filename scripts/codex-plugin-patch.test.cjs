@@ -139,7 +139,7 @@ test('Codex login commits the core route before optional enhancements and relaun
   assert.match(rust, /fn launch_codex_normally_and_wait\(/)
   assert.match(rust, /wait_for_codex_app_ready\(/)
   assert.match(rust, /fn cdp_page_target_priority\(/)
-  assert.match(rust, /initialroute=%2favatar-overlay/)
+  assert.match(rust, /codex_connection::is_main_document\(&target\.url\)/)
   assert.match(rust, /\.min_by_key\(cdp_page_target_priority\)/)
   const prepareStart = rust.indexOf('fn prepare_codex_enhancements(')
   const prepareEnd = rust.indexOf('fn launch_codex_cdp_target(', prepareStart)

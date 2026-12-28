@@ -141,7 +141,7 @@ export interface UsageLog {
   cache_creation_cost?: number
   cache_read_cost?: number
   total_cost: number
-  actual_cost: number
+  actual_cost?: number | null
   rate_multiplier?: number
   service_tier?: string | null
   request_type?: string
@@ -156,13 +156,37 @@ export interface UsageLog {
   group?: Group
 }
 
-export interface UsageLogQueryOptions {
+export interface UsageFilters {
+  apiKeyId: number | string
+  startDate: string
+  endDate: string
+  timezone: string
+}
+
+export interface UsageLogQueryOptions extends Partial<UsageFilters> {
   page?: number
   pageSize?: number
-  apiKeyId?: number | string
-  startDate?: string
-  endDate?: string
-  timezone?: string
+}
+
+export interface UsageDistributionStat {
+  requests: number
+  total_tokens: number
+  actual_cost?: number | null
+}
+
+export interface UsageTrendPoint {
+  date: string
+  input_tokens: number
+  output_tokens: number
+  cache_creation_tokens: number
+  cache_read_tokens: number
+  actual_cost?: number | null
+}
+
+export interface UsageSnapshot {
+  models: (UsageDistributionStat & { model: string })[]
+  groups: (UsageDistributionStat & { group_id: number; group_name: string })[]
+  trend: UsageTrendPoint[]
 }
 
 export interface UsageStats {
@@ -174,7 +198,8 @@ export interface UsageStats {
   total_cache_read_tokens: number
   total_tokens: number
   total_cost: number
-  total_actual_cost: number
+  total_actual_cost?: number | null
+  endpoints?: (UsageDistributionStat & { endpoint: string })[]
   average_duration_ms?: number
 }
 
@@ -289,6 +314,34 @@ export interface SubmitDesktopFeedbackResponse {
 
 export type DesktopInvoiceApplicationStatus = 'waiting' | 'completed'
 
+export interface InvoiceRecipient {
+  id: string
+  recipientEmail: string
+  remark: string
+  isDefault: boolean
+  verified: boolean
+}
+
+export interface InvoiceRecipientSelection {
+  recipientEmail: string
+  recipientId: string
+  recipientToken: string
+}
+
+export type InvoiceRecipientAction =
+  | { action: 'list' }
+  | { action: 'send_recipient_code'; token: string; id: string; recipientEmail: string }
+  | ({ action: 'verify_save'; token: string; code: string } & Omit<InvoiceRecipient, 'verified'>)
+  | { action: 'default' | 'delete'; token: string; id: string }
+
+interface InvoiceRecipientResult {
+  items: InvoiceRecipient[]
+  hasRecipients: boolean
+  verified: boolean
+  token?: string
+  sent?: boolean
+}
+
 export interface DesktopInvoiceOrderItem {
   orderId: string
   orderNo: string
@@ -308,6 +361,11 @@ export interface DesktopInvoiceOrderItem {
 
 export interface DesktopInvoiceApplication {
   id: string
+  recipientEmail?: string
+  recipient_email?: string
+  mail?: { status?: string; sent_at?: string; sentAt?: string }
+  mailStatus?: string
+  mail_status?: string
   orderId?: string
   orderNo?: string
   orderAmount?: number
@@ -365,10 +423,7 @@ export interface CreateDesktopInvoiceApplicationRequest {
   invoiceKind: string
 }
 
-export interface CreateDesktopInvoiceBatchApplicationRequest {
-  userId: string | number
-  email?: string
-  user?: string
+export interface CreateDesktopInvoiceBatchApplicationRequest extends InvoiceRecipientSelection {
   orders: DesktopInvoiceOrderItem[]
   titleId: string
   titleName: string
@@ -1169,6 +1224,7 @@ function shouldSkipAuthRefresh(path: string) {
 
 function shouldAttemptAuthRefresh(error: unknown, path: string, token: string) {
   const apiError = error as ApiError
+  if (apiError?.reason === 'INVOICE_RECIPIENT_VERIFY') return false
   return apiError?.status === 401 && Boolean(token) && Boolean(getRefreshToken()) && !shouldSkipAuthRefresh(path)
 }
 
@@ -2159,29 +2215,38 @@ export async function ensureNamedApiKey(name: string, groupId: number, token?: s
   return existing || createApiKey(keyName, groupId, token)
 }
 
-export async function getUsageLogs(token?: string, options: UsageLogQueryOptions = {}) {
-  const page = options.page ?? 1
-  const pageSize = options.pageSize ?? 50
-  const params = new URLSearchParams({
-    page: String(page),
-    page_size: String(pageSize),
-    sort_by: 'created_at',
-    sort_order: 'desc',
-  })
-  if (options.apiKeyId && options.apiKeyId !== 'all') params.set('api_key_id', String(options.apiKeyId))
-  if (options.startDate) params.set('start_date', options.startDate)
-  if (options.endDate) params.set('end_date', options.endDate)
-  if (options.timezone) params.set('timezone', options.timezone)
-  return apiRequest<PaginatedResponse<UsageLog>>(`/usage?${params.toString()}`, { method: 'GET' }, token)
-}
-
-export async function getUsageStats(token?: string, options: UsageLogQueryOptions = {}) {
+function usageParams(options: Partial<UsageFilters>) {
   const params = new URLSearchParams()
   if (options.apiKeyId && options.apiKeyId !== 'all') params.set('api_key_id', String(options.apiKeyId))
   if (options.startDate) params.set('start_date', options.startDate)
   if (options.endDate) params.set('end_date', options.endDate)
   if (options.timezone) params.set('timezone', options.timezone)
+  return params
+}
+
+export async function getUsageLogs(token?: string, options: UsageLogQueryOptions = {}) {
+  const params = usageParams(options)
+  params.set('page', String(options.page ?? 1))
+  params.set('page_size', String(options.pageSize ?? 50))
+  params.set('sort_by', 'created_at')
+  params.set('sort_order', 'desc')
+  return apiRequest<PaginatedResponse<UsageLog>>(`/usage?${params.toString()}`, { method: 'GET' }, token)
+}
+
+export async function getUsageStats(token?: string, options: UsageLogQueryOptions = {}) {
+  const params = usageParams(options)
   return apiRequest<UsageStats>(`/usage/stats?${params.toString()}`, { method: 'GET' }, token)
+}
+
+export async function getUsageSnapshot(token: string, filters: UsageFilters) {
+  const params = usageParams(filters)
+  // Date-only strings are parsed as UTC, so daylight-saving changes cannot shift the day count.
+  const span = Date.parse(filters.endDate) - Date.parse(filters.startDate)
+  params.set('granularity', span <= 86_400_000 ? 'hour' : 'day')
+  params.set('include_trend', 'true')
+  params.set('include_model_stats', 'true')
+  params.set('include_group_stats', 'true')
+  return apiRequest<UsageSnapshot>(`/usage/dashboard/snapshot-v2?${params}`, { method: 'GET' }, token)
 }
 
 export async function getUsageDashboardStats(token?: string) {
@@ -2208,6 +2273,14 @@ export async function submitDesktopFeedback(
     method: 'POST',
     body: JSON.stringify(payload),
   }, token)
+}
+
+export function requestInvoiceRecipients(action: InvoiceRecipientAction) {
+  // Login identifies the address book. Only recipientEmail determines where the code goes.
+  return apiRequest<InvoiceRecipientResult>('/user/invoices/recipients', {
+    method: 'POST',
+    body: JSON.stringify(action),
+  }, undefined, { retryPolicy: 'none' })
 }
 
 export async function listDesktopInvoices(
@@ -2275,6 +2348,11 @@ export async function listDesktopInvoiceBatchApplications(
   params: { userId?: string | number; email?: string },
   token?: string,
 ) {
+  try {
+    return await apiRequest<DesktopInvoiceApplication[]>('/user/invoices', { method: 'GET' }, token)
+  } catch (error) {
+    if (!invoiceAccountRouteMissing(error)) throw error
+  }
   const searchParams = new URLSearchParams()
   if (params.userId) searchParams.set('userId', String(params.userId))
   if (params.email) searchParams.set('email', params.email)
@@ -2287,14 +2365,22 @@ export async function listDesktopInvoiceBatchApplications(
   )
 }
 
+function invoiceAccountRouteMissing(error: unknown) {
+  const failure = error as ApiError
+  return failure?.status === 404 && !failure.reason
+}
+
 export async function createDesktopInvoiceBatchApplication(
   payload: CreateDesktopInvoiceBatchApplicationRequest,
   token?: string,
 ) {
-  return apiRequest<DesktopInvoiceApplication>('/v2/desktop/invoices', {
+  if (!payload.recipientId || !payload.recipientEmail || !payload.recipientToken) {
+    throw new Error('请先验证并选择已保存的接收邮箱。')
+  }
+  return apiRequest<DesktopInvoiceApplication>('/user/invoices', {
     method: 'POST',
     body: JSON.stringify(payload),
-  }, token, { baseUrl: getSoftwareAdminApiBaseUrl() })
+  }, token)
 }
 
 export async function listDesktopProjectOutsourcingRequests(

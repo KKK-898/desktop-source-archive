@@ -13,7 +13,7 @@ function browser({ started = false, owns = true } = {}) {
   const elements = [], events = new Map(), storage = new Map(), timers = new Map()
   let timer = 0, reloads = 0
   const document = {
-    documentElement: started ? {} : null, readyState: 'loading', scripts: [],
+    documentElement: started ? {} : null, readyState: started ? 'interactive' : 'loading', scripts: [],
     createElement(tag) {
       const node = { tagName: tag, children: [], parentNode: null,
         relList: { supports: () => true }, appendChild(child) {
@@ -86,6 +86,15 @@ test('installPrepared arms the real upstream import map and only reports ready a
   assert.equal(runtime.status().ready, false)
 })
 
+test('a split registration cannot accidentally fall back to a blob import map or claim success', () => {
+  const b = browser(), runtime = b.install(enabled)
+  const value = { ...prepared(), delivery: 'local-rspack' }
+  assert.equal(runtime.installPrepared(value).diagnostics.reason, 'requires-local-rspack')
+  assert.equal(runtime.status().verified, false)
+  assert.equal(b.elements.length, 0)
+  assert.equal(b.reloads, 0)
+})
+
 test('late document injection requires restart without modifying DOM or reloading', () => {
   const b = browser({ started: true }), runtime = b.install(enabled)
   const result = runtime.installPrepared(prepared())
@@ -145,6 +154,26 @@ test('preparation is single-flight, bounded, never certifies execution and rejec
   assert.equal(runtime.status().ready, false)
 })
 
+test('cold launch waits for the complete script list before choosing the split renderer', async () => {
+  const b = browser(), runtime = b.install(enabled)
+  let oldPlanner = 0, splitPlanner = 0
+  b.context.__codexPlusNativeFastUnlock.prepareDocumentModules = () => { oldPlanner++; return prepared() }
+  runtime.managed.prepare = () => { splitPlanner++; return prepared() }
+  const entries = Array.from({ length: 24 }, (_, i) => ({ src: `app://-/assets/${i}.aa.js` }))
+  b.document.scripts = entries.slice(0, 3)
+  assert.equal((await runtime.prepare()).diagnostics.reason, 'document-loading')
+  assert.equal(runtime.status().phase, 'preparing')
+  assert.equal(runtime.status().ready, false)
+  b.document.scripts = entries
+  b.document.readyState = 'interactive'
+  assert.equal((await runtime.prepare({ location: { href: 'about:blank' } })).diagnostics.reason, 'document-loading')
+  assert.equal((await runtime.prepare()).ok, true)
+  assert.equal(oldPlanner, 0)
+  assert.equal(splitPlanner, 1)
+  assert.equal(runtime.status().ready, false)
+  assert.equal(b.reloads, 0)
+})
+
 test('existing CodexPlusPlus helper keeps its settings and original allow policy through update and dispose', async () => {
   const b = browser({ owns: false }), helper = b.context.__codexPlusNativeFastUnlock
   const settings = { enhancementsEnabled: false, codexAppNativeFastUnlock: false,
@@ -193,6 +222,17 @@ const managedState = {
 }
 const allowed = { requirements: { allowLocal: true, featureRequirements: { fast_mode: true } } }
 const blocked = { requirements: { featureRequirements: { fast_mode: false } } }
+
+test('an older managed adapter is retired while the current version is reused', () => {
+  const b = browser()
+  const old = b.install(managedState)
+  old.managed.revision = 1
+  const next = b.install(managedState)
+  assert.notEqual(next, old)
+  assert.equal(old.disposed, true)
+  assert.equal(next.managed.revision, 2)
+  assert.equal(b.install(managedState), next)
+})
 
 test('split renderer defers to native requirements and only exposes Fast to the owned local API', async () => {
   const b = browser(), runtime = b.install(managedState), { managed } = runtime
@@ -287,6 +327,22 @@ test('managed queue honors an explicit choice, including Standard, and checks pa
   assert.equal(await queued({ serviceTier: 'fast' }), 'fast')
   assert.deepEqual(calls.slice(-2), ['model/list', 'model/list'])
   assert.ok(calls.every(call => ['config/read', 'model/list', 'configRequirements/read'].includes(call)))
+})
+
+test('managed Fast reads either catalog format without overriding a native denial or Standard', async () => {
+  const { queued, settings } = localProvider()
+  for (const [declaration, supported] of [
+    [{ service_tiers: [null, { id: 'priority' }] }, true],
+    [{ additional_speed_tiers: ['fast'] }, true],
+    [{ additionalSpeedTiers: ['fast'] }, true],
+    [{ serviceTiers: [], service_tiers: ['fast'] }, false],
+    [{ serviceTiers: null, additional_speed_tiers: ['fast'] }, false],
+    [{ service_tiers: ['ultrafast'] }, false],
+  ]) {
+    settings.list = () => ({ data: [{ model: settings.model, ...declaration }] })
+    assert.equal(await queued({ serviceTier: 'priority' }), supported ? 'priority' : null)
+    assert.equal(await queued({ serviceTier: 'default' }), null)
+  }
 })
 
 test('managed queue rejects unconfirmed models, invalid policies, remote threads and any identity drift', async () => {

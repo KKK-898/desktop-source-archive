@@ -8,7 +8,7 @@ function installCodexNativeFastRuntime(state) {
   const root = typeof window === 'object' ? window : globalThis;
   const previous = root.__gaogeCodexNativeFastRuntime;
   if (previous?.version === CODEX_NATIVE_FAST_RUNTIME_VERSION && !previous.disposed
-    && (previous.managed || typeof createCodexManagedFast !== 'function')) {
+    && (previous.managed?.revision === 2 || typeof createCodexManagedFast !== 'function')) {
     previous.update(state);
     return previous;
   }
@@ -143,11 +143,18 @@ function installCodexNativeFastRuntime(state) {
         reason = 'native-runtime-unavailable';
         return failure(reason);
       }
+      // During a cold launch a partial script list can look like the old,
+      // single-archive layout. Wait for the parser before choosing a planner.
+      const page = options?.document ?? root.document;
+      if (page?.readyState === 'loading' || (options?.location ?? root.location)?.href === 'about:blank') {
+        reason = 'preparing';
+        return failure('document-loading');
+      }
       const revision = generation;
       reason = 'preparing';
       pending = (async () => {
         try {
-          const result = managed?.usesSplitGraph([...(options?.document ?? root.document)?.scripts ?? []])
+          const result = managed?.usesSplitGraph([...page?.scripts ?? []])
             ? await managed.prepare(options) : await native().prepareDocumentModules(options);
           if (disposed || !current.enabled) return failure('disabled');
           if (revision !== generation) { reason = 'awaiting-restart'; return failure('state-changed'); }
@@ -159,6 +166,7 @@ function installCodexNativeFastRuntime(state) {
           reason = 'prepared';
           prepared = true;
           return { ok: true, version: CODEX_NATIVE_FAST_RUNTIME_VERSION,
+            ...(result.delivery === 'local-rspack' ? { delivery: 'local-rspack' } : {}),
             modules: result.modules.map(item => ({ url: item.url, patchedSource: item.patchedSource })),
             diagnostics: diagnostics(result.diagnostics) };
         } catch (_) {
@@ -171,6 +179,9 @@ function installCodexNativeFastRuntime(state) {
     installPrepared(value) {
       if (disposed || !current.enabled) return failure('disabled');
       if (compiled()) return { ok: true, alreadyCompiled: true, diagnostics: { reason: 'compiled' } };
+      // The split registration chunk must keep its original app:// URL. A
+      // blob import map can be accepted here but rejected by the page's CSP.
+      if (value?.delivery === 'local-rspack') return failure('requires-local-rspack');
       if (!native()?.installModules || value?.ok !== true
         || value.version !== CODEX_NATIVE_FAST_RUNTIME_VERSION
         || value.diagnostics?.rewriters?.fast !== 'patched'

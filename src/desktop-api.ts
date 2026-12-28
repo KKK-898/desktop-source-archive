@@ -320,6 +320,7 @@ export function installTauriDesktopApi() {
     getCodexUltraStatus: () => callDesktop('gaoge_get_codex_ultra_status'),
     getCodexApiModeStatus: () => callDesktop('gaoge_get_codex_api_mode_status'),
     getCodexNativeFastStatus: () => callDesktop('gaoge_get_codex_native_fast_status'),
+    getCodexConnectionStatus: () => callDesktop('gaoge_get_codex_connection_status'),
     getAggregateLoginStatus: () => callDesktop('gaoge_get_aggregate_login_status'),
     selectImageOutputDir: async () => {
       const directory = await open({

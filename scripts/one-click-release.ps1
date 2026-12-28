@@ -207,7 +207,7 @@ function Invoke-LocalReleaseVerification {
     "scripts/codex-api-onboarding-host-receipt.test.cjs", "scripts/codex-projects-native.test.cjs",
     "scripts/codex-project-migration-native.test.cjs", "scripts/codex-api-project-state.test.cjs",
     "scripts/codex-api-project-owner-key.test.cjs", "scripts/codex-api-project-scope.test.cjs")
-  $expectedApiCommand = "node --test " + (($apiUnitFiles + $apiNativeFiles) -join " ")
+  $expectedApiCommand = "node --test --test-concurrency=2 " + (($apiUnitFiles + $apiNativeFiles) -join " ")
   if ([string]$package.scripts.'test:codex-api-mode' -cne $expectedApiCommand) {
     throw "API regression command changed; the $Version duplicate-installed-check exception must be reviewed again."
   }
